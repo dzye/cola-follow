@@ -13,5 +13,9 @@ if [ ! -f "$image" ]; then
 fi
 docker compose version >/dev/null
 docker load -i "$image"
+if ! docker image inspect cola-follow:mcp-dev >/dev/null 2>&1; then
+    echo "安装包中的镜像与当前 Compose 版本不匹配，请使用包含 MCP 的完整安装包。"
+    exit 1
+fi
 docker compose -f compose.yaml up -d
 echo "在浏览器打开 http://你的NAS局域网IP:8787 ，首次管理密码见容器日志。"

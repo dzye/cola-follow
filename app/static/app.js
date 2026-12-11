@@ -14,6 +14,7 @@ const dialog = byId("dialog");
 const confirmDialog = byId("confirm-dialog");
 const settingsForm = byId("settings-form");
 const passwordForm = byId("password-form");
+const agentTokenForm = byId("agent-token-form");
 const subForm = byId("subscribe-form");
 const directoryForm = byId("directory-form");
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
@@ -97,6 +98,8 @@ function showLogin() {
   if (confirmationResolve) finishConfirmation(false);
   shell.hidden = true;
   dashboard = null;
+  byId("agent-token-value").value = "";
+  byId("agent-token-once").hidden = true;
   loginPage.hidden = false;
   byId("password").focus();
 }
@@ -148,6 +151,42 @@ function fillSettings() {
   settingsForm.elements.api_key.required = !cfg.has_key;
   settingsForm.elements.qb_pass.placeholder = cfg.has_pass ? "同一地址与用户名可留空沿用" : "";
   byId("settings-msg").textContent = "";
+  drawAgents();
+}
+
+function drawAgents() {
+  if (!dashboard) return;
+  byId("mcp-address").textContent = "http://" + window.location.hostname + ":" + dashboard.mcp_port + "/mcp";
+  const list = byId("agent-token-list");
+  list.replaceChildren();
+  if (!dashboard.agent_tokens.length) list.append(node("p", "还没有 Agent 令牌。", "empty"));
+  for (const token of dashboard.agent_tokens) {
+    const row = node("article", null, "directory-item");
+    const details = node("div", null, "directory-details");
+    details.append(node("strong", token.name), node("span", token.last_used ? "最近使用 " + timeLabel(token.last_used) : "尚未使用", "meta"));
+    const revoke = makeButton("撤销", "sub-action");
+    revoke.onclick = async () => {
+      if (!(await confirmAction("撤销 Agent 令牌", "撤销「" + token.name + "」的令牌后，该 Agent 将无法继续访问。", "撤销令牌"))) return;
+      revoke.disabled = true;
+      try { const result = await api("agent-token", {action: "revoke", id: token.id}); await refreshDashboard(); notify(result.message); }
+      catch (e) { notify(e.message); }
+      finally { revoke.disabled = false; }
+    };
+    row.append(details, revoke);
+    list.append(row);
+  }
+  const audit = byId("agent-audit-list");
+  audit.replaceChildren();
+  if (!dashboard.agent_audit.length) audit.append(node("p", "还没有调用记录。", "empty"));
+  const names = {search_series: "搜索作品", list_directories: "查看目录", list_subscriptions: "查看订阅",
+    create_subscription: "创建订阅", pause_subscription: "暂停订阅", resume_subscription: "恢复订阅"};
+  for (const item of dashboard.agent_audit) {
+    const row = node("article", null, "directory-item");
+    const details = node("div", null, "directory-details");
+    details.append(node("strong", item.name + " · " + (names[item.operation] || item.operation)),
+      node("span", [timeLabel(item.created), item.success ? "成功" : "未完成", item.target].filter(Boolean).join(" · "), "meta"));
+    row.append(details); audit.append(row);
+  }
 }
 
 function timeLabel(seconds) {
@@ -280,6 +319,7 @@ async function refreshDashboard() {
   dashboard = d;
   drawHome();
   drawDirectories();
+  drawAgents();
   if (previousWarnings && !document.hidden && !dialog.open && !confirmDialog.open && view === "home") {
     const changed = d.subscriptions.find((s) => s.quality_warning && s.quality_warning !== previousWarnings.get(s.id));
     if (changed) notify(changed.title + "：" + changed.quality_warning);
@@ -381,6 +421,36 @@ passwordForm.onsubmit = async (event) => {
     byId("password-msg").textContent = result.message;
   } catch (e) { byId("password-msg").textContent = e.message; }
   finally { button.disabled = false; }
+};
+agentTokenForm.onsubmit = async (event) => {
+  event.preventDefault();
+  if (!byId("agent-token-once").hidden) { notify("请先保存并关闭当前令牌"); return; }
+  const button = byId("agent-token-submit");
+  button.disabled = true;
+  byId("agent-token-msg").textContent = "";
+  try {
+    const result = await api("agent-token", {action: "create", name: agentTokenForm.elements.name.value});
+    agentTokenForm.reset();
+    byId("agent-token-value").value = result.token;
+    byId("agent-token-once").hidden = false;
+    await refreshDashboard();
+    byId("agent-token-msg").textContent = result.message;
+  } catch (e) { byId("agent-token-msg").textContent = e.message; }
+  finally { button.disabled = false; }
+};
+byId("agent-token-copy").onclick = async () => {
+  const field = byId("agent-token-value");
+  field.focus(); field.select();
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(field.value);
+    else if (!document.execCommand("copy")) throw new Error("copy unavailable");
+    notify("令牌已复制");
+  } catch { notify("请手动复制已选中的令牌"); }
+};
+byId("agent-token-close").onclick = () => {
+  byId("agent-token-value").value = "";
+  byId("agent-token-once").hidden = true;
+  byId("agent-token-msg").textContent = "";
 };
 byId("check").onclick = async () => {
   byId("check").disabled = true;

@@ -1,4 +1,8 @@
 **
+!requirements.txt
+!skills/
+!skills/cola-follow/
+!skills/cola-follow/SKILL.md
 !app/
 !app/*.py
 !app/static/

@@ -4,11 +4,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/data \
     PORT=8787
 WORKDIR /opt/cola
+COPY requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
 RUN mkdir -p /data && chown 1000:1000 /data && chmod 700 /data
 COPY app ./app
+COPY skills/cola-follow ./skills/cola-follow
 USER 1000:1000
 VOLUME ["/data"]
-EXPOSE 8787
+EXPOSE 8787 8788
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=3).close()" || exit 1
 CMD ["python", "-m", "app.server"]

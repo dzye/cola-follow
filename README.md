@@ -2,6 +2,8 @@
 
 搜索 COLAPT 的电视剧或番剧，选中一季后订阅新集，并通过 NAS 上现有的 qBittorrent 自动下载到该季指定目录。
 
+1.2.0 支持局域网 Agent 使用 MCP 搜索和管理订阅，Agent 使用单独的访问令牌。旧版 `dist/` 安装包和 1.1.0 及更早的镜像不包含 MCP。实现原理和 Hermes 配置步骤见 [MCP 接入与开发说明](docs/MCP接入与开发说明.md)。
+
 ## 安装
 
 ### 从 Docker Hub 安装
@@ -14,7 +16,7 @@ docker compose -f compose.hub.yaml up -d
 docker logs cola-follow
 ~~~
 
-访问 `http://NAS局域网IP:8787`，首次管理密码在容器日志中。已有 `cola-follow-data` 数据卷会继续保存订阅和连接配置。更新时先将 Compose 文件中的镜像版本改为目标版本，再执行上述 `pull` 和 `up -d`；不要删除数据卷。
+访问 `http://NAS局域网IP:8787`，首次管理密码在容器日志中。升级前确认并备份当前数据卷；若已有容器使用 `cola-follow-data` 数据卷，应继续使用同一个卷。更新时修改原有 Compose 项目的镜像版本并增加 `8788:8788` 映射，再拉取镜像并重新创建容器；不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。
 
 ### 旧版离线安装包
 
@@ -80,6 +82,7 @@ qBittorrent 5.0 及以上支持逐个任务指定“不创建内容子目录”�
 - SQLite 数据库、管理密码和连接设置都保存在 Docker 命名卷 cola-follow-data 中。
 - API Key 和 qBittorrent 凭据保存在此数据卷中。只授予 NAS 管理员访问该卷的权限。
 - Web 管理端口是 8787。默认应在可信的家庭网络中访问。
+- MCP 端口是 8788。需要在管理页为每个 Agent 创建独立令牌；HTTP 令牌会在网络中明文传输，仅在可信局域网使用，外网使用 HTTPS 反向代理或 VPN。
 - 自动检查间隔可在设置页更改，范围为 1 至 1440 分钟。
 - 应用只负责发现新发布的种子并添加到 qBittorrent。实际的路径与文件由 qBittorrent 管理。
 - 计划从外网访问时，使用 HTTPS 反向代理或 VPN；不要直接把 8787 的 HTTP 端口暴露到公网。
@@ -101,14 +104,21 @@ images/
 
 ## 开发
 
-本项目仅用 Python 标准库运行：
+本地运行需要 Python 和项目依赖：
 
 ~~~sh
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+DATA_DIR=/tmp/cola-follow-data
+export DATA_DIR
 python -m app.server
 ~~~
 
 容器构建命令：
 
 ~~~sh
-docker build -t cola-follow:local .
+docker build -t cola-follow:mcp-dev .
 ~~~
+
+源码的 `compose.yaml` 使用这个开发镜像，并开放 8787（网页）和 8788（MCP）。新镜像构建时需要下载依赖，运行时不需要再下载。

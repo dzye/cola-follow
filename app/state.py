@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS auth_failures(
     id INTEGER PRIMARY KEY, remote_ip TEXT NOT NULL, failed_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS auth_failures_window ON auth_failures(remote_ip,failed_at);
+CREATE TABLE IF NOT EXISTS agent_tokens(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+    created REAL NOT NULL, last_used REAL, revoked REAL
+);
+CREATE TABLE IF NOT EXISTS agent_audit(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id INTEGER NOT NULL,
+    operation TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', success INTEGER NOT NULL,
+    created REAL NOT NULL, FOREIGN KEY(agent_id) REFERENCES agent_tokens(id)
+);
+CREATE TABLE IF NOT EXISTS agent_media_cache(
+    media_id TEXT PRIMARY KEY, media_json TEXT NOT NULL, updated REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS subscriptions(
     id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, media_json TEXT NOT NULL,
     season INTEGER NOT NULL, start_ep INTEGER, resolution TEXT NOT NULL, save_path TEXT NOT NULL,
@@ -154,6 +166,51 @@ class Store:
 
     def clear_all_login_failures(self):
         self.write("DELETE FROM auth_failures")
+
+    def create_agent_token(self, name, token_hash):
+        return self.write("INSERT INTO agent_tokens(name,token_hash,created) VALUES(?,?,?)",
+                          (name, token_hash, time.time()))
+
+    def agent_tokens(self):
+        return self.rows("SELECT id,name,created,last_used FROM agent_tokens WHERE revoked IS NULL ORDER BY id DESC")
+
+    def revoke_agent_token(self, token_id):
+        with self.db() as db:
+            cursor = db.execute("UPDATE agent_tokens SET revoked=? WHERE id=? AND revoked IS NULL",
+                                (time.time(), token_id))
+            return bool(cursor.rowcount)
+
+    def authenticate_agent(self, token_hash):
+        now = time.time()
+        with self.db() as db:
+            row = db.execute("SELECT id,last_used FROM agent_tokens WHERE token_hash=? AND revoked IS NULL",
+                             (token_hash,)).fetchone()
+            if not row:
+                return None
+            if row["last_used"] is None or now - row["last_used"] >= 60:
+                db.execute("UPDATE agent_tokens SET last_used=? WHERE id=?", (now, row["id"]))
+            return row["id"]
+
+    def audit_agent(self, agent_id, operation, target, success):
+        self.write("INSERT INTO agent_audit(agent_id,operation,target,success,created) VALUES(?,?,?,?,?)",
+                   (agent_id, operation, target[:200], bool(success), time.time()))
+
+    def agent_audit(self):
+        return self.rows("""SELECT a.operation,a.target,a.success,a.created,t.name
+                            FROM agent_audit a JOIN agent_tokens t ON t.id=a.agent_id
+                            ORDER BY a.id DESC LIMIT 50""")
+
+    def cache_agent_media(self, media):
+        now = time.time()
+        with self.db() as db:
+            db.execute("DELETE FROM agent_media_cache WHERE updated<?", (now - 86400,))
+            db.executemany("INSERT OR REPLACE INTO agent_media_cache(media_id,media_json,updated) VALUES(?,?,?)",
+                           ((item["media_id"], json.dumps(item), now) for item in media))
+
+    def cached_agent_media(self, media_id):
+        rows = self.rows("SELECT media_json FROM agent_media_cache WHERE media_id=? AND updated>=?",
+                         (media_id, time.time() - 86400))
+        return json.loads(rows[0]["media_json"]) if rows else None
 
     def add_sub(self, media, season, start, resolutions, path):
         resolution = ",".join(resolutions)

@@ -165,6 +165,16 @@ wa-checkbox.remember-label { margin: 12px 0 4px; }
 .error { margin: 8px 0; color: var(--color-accent-orange-deep); }
 .error:empty { display: none; }
 .form-foot { margin-top: 16px; }
+.agent-panel { width: min(100%, 780px); margin-top: 24px; }
+.agent-panel > .hint + .hint { margin-top: 8px; }
+.agent-panel .settings-form { margin-top: 16px; }
+.agent-subtitle { margin: 24px 0 8px; font-size: 18px; }
+.agent-token-once { margin-top: 16px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--paper); }
+.agent-token-once label { display: block; margin-bottom: 8px; color: var(--ink); font-weight: 600; }
+.agent-token-once textarea { display: block; width: 100%; min-height: 64px; padding: 10px; border: 1px solid var(--color-input-border); border-radius: var(--radius-xs); background: var(--surface); color: var(--ink); font: 14px/1.5 var(--font-code); overflow-wrap: anywhere; resize: vertical; }
+.agent-token-once .hint { margin-top: 8px; }
+.agent-audit { margin-top: 20px; }
+.agent-audit summary { min-height: 44px; padding: 10px 0; color: var(--ink); cursor: pointer; font-weight: 600; }
 
 .icon { display: block; width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 wa-button { display: inline-flex; max-width: 100%; font-family: var(--font-body); }

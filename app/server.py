@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .clients import Cola, Problem, QB, valid_path, valid_qb_url
-from .episodes import number
+from .episodes import linked_season, number
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -155,7 +155,41 @@ class Application:
         visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
                         "has_pass": bool(config.get("qb_pass"))})
         return {**self.store.dashboard(), **self.tracker.status(), "configured": bool(config),
-                "settings": visible, "directories": self.store.directories()}
+                "settings": visible, "directories": self.store.directories(),
+                "agent_tokens": self.store.agent_tokens(), "agent_audit": self.store.agent_audit(),
+                "mcp_port": int(os.getenv("MCP_PORT", "8788"))}
+
+    def agent_token_action(self, data):
+        action = field(data, "action", 16)
+        if action == "create":
+            name = field(data, "name", 80).strip()
+            if not name:
+                raise Problem("请填写 Agent 名称")
+            token = "cola_mcp_" + secrets.token_urlsafe(32)
+            self.store.create_agent_token(name, self.token_hash(token))
+            return {"token": token, "message": "令牌已创建，只显示这一次"}
+        if action == "revoke":
+            token_id = data.get("id")
+            if type(token_id) is not int or not self.store.revoke_agent_token(token_id):
+                raise Problem("找不到这个有效令牌")
+            return {"message": "令牌已撤销"}
+        raise Problem("未知的令牌操作")
+
+    def subscribe_media(self, media, data):
+        season = number(data.get("season"))
+        start = None if data.get("start") is None else number(data.get("start"))
+        resolutions = data.get("resolutions")
+        if (season is None or (data.get("start") is not None and not start)
+                or not isinstance(resolutions, list) or len(resolutions) > len(RESOLUTIONS) - 1
+                or any(type(value) is not str or value not in RESOLUTIONS[1:] for value in resolutions)):
+            raise Problem("请检查季号、起始集和清晰度选择")
+        linked = linked_season(media)
+        if linked is not None and linked != season:
+            raise Problem("季号与站点作品信息不一致，请重新选择作品")
+        resolutions = sorted(set(resolutions), key=RESOLUTIONS[1:].index)
+        sub_id = self.store.add_sub(media, season, start, resolutions, valid_path(field(data, "save_path", 1024)))
+        self.tracker.wake.set()
+        return sub_id
 
     def directory_action(self, data):
         action = field(data, "action", 16)
@@ -206,6 +240,8 @@ class Application:
         return {"message": message}
 
     def action(self, route, data):
+        if route == "/api/agent-token":
+            return self.agent_token_action(data)
         if route == "/api/settings":
             return self.connection(data)
         if route == "/api/directory":
@@ -229,16 +265,7 @@ class Application:
                 media = self.results.get(field(data, "media_id"))
             if not media:
                 raise Problem("搜索结果已过期，请重新搜索并选择剧集")
-            season = number(data.get("season"))
-            start = None if data.get("start") is None else number(data.get("start"))
-            resolutions = data.get("resolutions")
-            if (season is None or (data.get("start") is not None and not start)
-                    or not isinstance(resolutions, list) or len(resolutions) > len(RESOLUTIONS) - 1
-                    or any(type(value) is not str or value not in RESOLUTIONS[1:] for value in resolutions)):
-                raise Problem("请检查季号、起始集和清晰度选择")
-            resolutions = sorted(set(resolutions), key=RESOLUTIONS[1:].index)
-            self.store.add_sub(media, season, start, resolutions, valid_path(field(data, "save_path", 1024)))
-            self.tracker.wake.set()
+            self.subscribe_media(media, data)
             return {"message": "已添加订阅，正在安排首次检查"}
         if route == "/api/subscription":
             action = data.get("action")
@@ -377,4 +404,9 @@ def serve(app, host, port):
 if __name__ == "__main__":
     os.umask(0o077)
     store = Store(os.getenv("DATA_DIR", "/data"))
-    serve(Application(store, admin_password(store)), os.getenv("BIND", "0.0.0.0"), int(os.getenv("PORT", "8787")))
+    application = Application(store, admin_password(store))
+    from .mcp_server import start_mcp
+    mcp_port = int(os.getenv("MCP_PORT", "8788"))
+    start_mcp(application, os.getenv("MCP_BIND", "0.0.0.0"), mcp_port)
+    print(f"Agent MCP 已启动，端口 {mcp_port}；请在管理页创建访问令牌", flush=True)
+    serve(application, os.getenv("BIND", "0.0.0.0"), int(os.getenv("PORT", "8787")))

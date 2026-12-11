@@ -106,6 +106,26 @@
               <span id="password-msg" role="status"></span></div>
           </fieldset>
         </form>
+        <section class="panel agent-panel" aria-labelledby="agent-title">
+          <div class="section-head"><h2 id="agent-title">Agent 接入</h2><span class="section-note">MCP</span></div>
+          <p class="hint">为每个 Agent 单独创建令牌。Agent 可搜索、查看和管理订阅，站点与下载器的账号密码仍保存在可乐追剧中。</p>
+          <p class="hint">MCP 地址（默认端口映射）：<span id="mcp-address" class="path"></span></p>
+          <form id="agent-token-form" class="settings-form">
+            <wa-input name="name" label="Agent 名称" maxlength="80" placeholder="例如：Hermes" required></wa-input>
+            <div class="form-foot"><wa-button id="agent-token-submit" class="primary" appearance="filled" variant="brand" type="submit">创建令牌</wa-button>
+              <span id="agent-token-msg" role="status"></span></div>
+          </form>
+          <div id="agent-token-once" class="agent-token-once" hidden>
+            <label for="agent-token-value">新令牌（只显示这一次）</label>
+            <textarea id="agent-token-value" rows="2" readonly spellcheck="false"></textarea>
+            <p class="hint">请复制到对应 Agent 的安全配置中；关闭后无法再次查看，可重新创建。</p>
+            <div class="form-foot"><wa-button id="agent-token-copy" appearance="outlined" type="button">复制令牌</wa-button>
+              <wa-button id="agent-token-close" appearance="outlined" type="button">关闭</wa-button></div>
+          </div>
+          <h3 class="agent-subtitle">有效令牌</h3>
+          <div id="agent-token-list"></div>
+          <details class="agent-audit"><summary>最近的 Agent 工具调用</summary><div id="agent-audit-list"></div></details>
+        </section>
       </section>
     </main>
   </div>
