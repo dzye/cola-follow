@@ -227,8 +227,9 @@ function drawHome() {
     const row = node("article", null, "sub");
     const top = node("div", null, "sub-top");
     top.append(node("h3", sub.title), node("span", "第 " + sub.season + " 季", "meta"));
-    const state = !sub.active ? "已暂停" : sub.failed ? "检查异常" : sub.quality_warning ? "清晰度待处理" : "追更中";
-    const stateClass = !sub.active ? "muted" : sub.failed || sub.quality_warning ? "issue" : "active";
+    const retrying = sub.failed && sub.retry_count > 0 && sub.retry_count < 3;
+    const state = !sub.active ? "已暂停" : retrying ? "等待重试" : sub.failed ? "检查异常" : sub.quality_warning ? "清晰度待处理" : "追更中";
+    const stateClass = !sub.active || retrying ? "muted" : sub.failed || sub.quality_warning ? "issue" : "active";
     top.append(node("span", state, "chip " + stateClass));
     const start = sub.start_ep === null ? "正在核对起始集" : "从第 " + sub.start_ep + " 集起";
     let quality;

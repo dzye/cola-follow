@@ -82,7 +82,9 @@ class Tracker:
             try:
                 self.scan(sub, site, qb)
             except Problem as exc:
-                self.store.note(sub["id"], str(exc), True)
+                retryable = exc.code in ("colapt_network", "network_transient", "rate_limited")
+                message = f"{exc} · 下次检查将自动重试" if retryable else str(exc)
+                self.store.note(sub["id"], message, True, retryable=retryable)
                 if exc.code == "rate_limited":
                     break
             except Exception as exc:
@@ -179,7 +181,7 @@ class Tracker:
         key = (sub["media_id"], sub["season"])
         completed, waiting, unknown, overlapping = 0, 0, 0, 0
         unavailable = set()
-        errors = []
+        errors, temporary_errors = [], []
 
         def dispatch(job):
             nonlocal completed, waiting
@@ -194,12 +196,17 @@ class Tracker:
                     unavailable.add(job["torrent_id"])
                     self.store.write("DELETE FROM jobs WHERE id=? AND state='pending'", (job["id"],))
                     errors.append(str(exc))
+                elif exc.code == "colapt_network":
+                    # Keep the reservation and let other episodes make progress.
+                    temporary_errors.append(str(exc))
                 else:
                     raise
 
         for job in self.store.rows("SELECT * FROM jobs WHERE media_id=? AND season=? AND state='pending' ORDER BY id", key):
             if not self.active(sub):
                 return
+            if len(temporary_errors) >= 2:
+                break
             dispatch(job)
 
         candidates = []
@@ -260,6 +267,8 @@ class Tracker:
         for nums, release in candidates:
             if not self.active(sub):
                 return
+            if len(temporary_errors) >= 2:
+                break
             wanted = {n for n in nums if n >= start} - known
             if not wanted:
                 continue
@@ -287,6 +296,8 @@ class Tracker:
         if unknown:
             parts.append(f"{unknown} 个版本的季集不匹配或不明确")
         parts.extend(dict.fromkeys(errors))
+        if temporary_errors:
+            parts.append(f"{len(temporary_errors)} 个任务暂未获取种子，下次检查将自动重试（{temporary_errors[0]}）")
         quality_warning = ""
         if waiting_for_start:
             parts.append(f"等待第 {start} 集的可用版本，以锁定本季清晰度")
@@ -315,7 +326,8 @@ class Tracker:
                 quality_warning = (f"{'、'.join(details)}{more}；本季已锁定 {resolution_label(sub['locked_resolution'])}，"
                                    "不会自动切换清晰度，等待锁定档。")
                 parts.append(quality_warning)
-        self.store.note(sub["id"], " · ".join(parts), bool(errors), quality_warning)
+        self.store.note(sub["id"], " · ".join(parts), bool(errors or temporary_errors), quality_warning,
+                        retryable=bool(temporary_errors) and not errors)
 
 
 def public_media(media):

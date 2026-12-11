@@ -3,6 +3,8 @@ import json
 import os
 import re
 import secrets
+import socket
+import ssl
 import threading
 import time
 from collections import deque
@@ -27,17 +29,43 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
-def open_http(opener, req, label):
-    try:
-        with opener.open(req, timeout=22) as response:
-            data = response.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise Problem(f"{label}应答超过大小限制")
-            return data
-    except error.HTTPError:
-        raise
-    except (OSError, ValueError, HTTPException):
-        raise Problem(f"无法连接{label}，请检查地址、网络或证书", "network") from None
+def network_problem(label, exc):
+    # Never expose exception text: it can contain a signed torrent URL.
+    reason = exc.reason if isinstance(exc, error.URLError) else exc
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return Problem(f"{label}证书验证失败，请检查 NAS 时间和证书", "network")
+    if isinstance(reason, socket.gaierror) and reason.errno != socket.EAI_AGAIN:
+        return Problem(f"无法解析{label}地址，请检查 NAS 的 DNS 设置", "network")
+    if isinstance(reason, ValueError):
+        return Problem(f"无法连接{label}，请检查服务地址", "network")
+    code = "colapt_network" if label.startswith("COLAPT") else "network_transient"
+    if isinstance(reason, TimeoutError):
+        return Problem(f"连接{label}超时，请检查 NAS 网络", code)
+    return Problem(f"无法连接{label}，请检查 NAS 网络", code)
+
+
+def open_http(opener, req, label, retry_get=False, before_attempt=None):
+    # Only GETs opted in by the caller are repeated. In particular, a timed-out
+    # qBittorrent POST might have succeeded and must never be submitted twice.
+    delays = (0, 0.5, 1.5) if retry_get and req.get_method() == "GET" else (0,)
+    timeout = 8 if len(delays) > 1 else 22
+    for index, delay in enumerate(delays):
+        if delay:
+            time.sleep(delay)
+        if before_attempt:
+            before_attempt()
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                data = response.read(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:
+                    raise Problem(f"{label}应答超过大小限制")
+                return data
+        except error.HTTPError:
+            raise
+        except (OSError, ValueError, HTTPException) as exc:
+            problem = network_problem(label, exc)
+            if problem.code not in ("colapt_network", "network_transient") or index == len(delays) - 1:
+                raise problem from None
 
 
 def decode(data, label):
@@ -89,7 +117,8 @@ class Cola:
         self.opener = request.build_opener(NoRedirect(), request.ProxyHandler({}))
 
     def call(self, path, params=None, method="GET"):
-        budget.take("read" if method == "GET" else "download", bool(params and params.get("q")))
+        bucket = "read" if method == "GET" else "download"
+        keyword = bool(params and params.get("q"))
         url = SITE + "/api/v1" + path
         if params:
             url += "?" + parse.urlencode(params)
@@ -99,7 +128,8 @@ class Cola:
             "User-Agent": USER_AGENT,
         })
         try:
-            return decode(open_http(self.opener, req, "COLAPT"), "COLAPT")
+            return decode(open_http(self.opener, req, "COLAPT", retry_get=True,
+                                    before_attempt=lambda: budget.take(bucket, keyword)), "COLAPT")
         except error.HTTPError as exc:
             status = exc.code
             with exc:
@@ -135,7 +165,7 @@ class Cola:
             raise Problem("站点返回了无法识别的种子下载地址")
         try:
             data = open_http(self.opener, request.Request(signed, headers={"User-Agent": USER_AGENT}),
-                             "COLAPT 种子服务")
+                             "COLAPT 种子服务", retry_get=True)
         except error.HTTPError as exc:
             with exc:
                 raise Problem(f"种子下载失败（HTTP {exc.code}），下次将重新签发链接") from None

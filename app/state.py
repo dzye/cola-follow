@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS subscriptions(
     season INTEGER NOT NULL, start_ep INTEGER, resolution TEXT NOT NULL, save_path TEXT NOT NULL,
     created REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0,
     checked REAL, note TEXT NOT NULL DEFAULT '等待首次检查', failed INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
     resolution_mode TEXT NOT NULL DEFAULT 'legacy', locked_resolution TEXT NOT NULL DEFAULT '',
     quality_warning TEXT NOT NULL DEFAULT ''
 );
@@ -72,6 +73,8 @@ class Store:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN locked_resolution TEXT NOT NULL DEFAULT ''")
             if "quality_warning" not in columns:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN quality_warning TEXT NOT NULL DEFAULT ''")
+            if "retry_count" not in columns:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
             job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
             if "layout_warning" not in job_columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN layout_warning TEXT NOT NULL DEFAULT ''")
@@ -227,11 +230,12 @@ class Store:
         rows = self.rows("SELECT * FROM subscriptions WHERE id=? AND removed=0", (sub_id,))
         return rows[0] if rows else None
 
-    def note(self, sub_id, text, failed=False, quality_warning=None):
+    def note(self, sub_id, text, failed=False, quality_warning=None, retryable=False):
         self.write("""
-            UPDATE subscriptions SET checked=?,note=?,failed=?,quality_warning=COALESCE(?,quality_warning)
+            UPDATE subscriptions SET checked=?,note=?,failed=?,quality_warning=COALESCE(?,quality_warning),
+                retry_count=CASE WHEN ? THEN retry_count+1 ELSE 0 END
             WHERE id=?
-        """, (time.time(), text, failed, quality_warning, sub_id))
+        """, (time.time(), text, failed, quality_warning, retryable, sub_id))
 
     def lock_resolution(self, sub_id, resolution):
         self.write("""UPDATE subscriptions SET locked_resolution=?
@@ -240,7 +244,7 @@ class Store:
     def dashboard(self):
         subs = self.rows("""
             SELECT s.id,s.title,s.media_id,s.season,s.start_ep,s.resolution,s.resolution_mode,
-                   s.locked_resolution,s.quality_warning,s.save_path,s.active,s.checked,s.note,s.failed,
+                   s.locked_resolution,s.quality_warning,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
               (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
             FROM subscriptions s WHERE s.removed=0 ORDER BY s.id DESC

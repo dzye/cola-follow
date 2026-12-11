@@ -138,6 +138,57 @@ class TrackerTests(unittest.TestCase):
         self.scan()
         self.assertEqual(self.db.current(sub)["start_ep"], 4)
 
+    def test_transient_failure_keeps_pending_job_and_recovery_does_not_duplicate(self):
+        sub = self.sub(1)
+        self.site.release(1, 1)
+        with patch.object(self.site, "torrent", side_effect=Problem("连接超时", "network_transient")):
+            for count in range(1, 4):
+                self.scan()
+                current = self.db.current(sub)
+                self.assertTrue(current["failed"])
+                self.assertEqual(current["retry_count"], count)
+                self.assertIn("下次检查将自动重试", current["note"])
+                self.assertEqual(self.db.dashboard()["history"][0]["state"], "pending")
+        self.scan()
+        self.scan()
+        current = self.db.current(sub)
+        self.assertFalse(current["failed"])
+        self.assertEqual(current["retry_count"], 0)
+        self.assertEqual(len(self.qb.added), 1)
+        self.assertEqual(self.db.dashboard()["history"][0]["state"], "sent")
+
+    def test_torrent_network_failure_does_not_block_other_episodes(self):
+        sub = self.sub(1)
+        self.site.release(1, 1)
+        self.site.release(2, 2)
+        original_torrent = self.site.torrent
+        def flaky_torrent(rid):
+            if rid == 1:
+                raise Problem("连接 COLAPT 超时", "colapt_network")
+            return original_torrent(rid)
+
+        with patch.object(self.site, "torrent", side_effect=flaky_torrent):
+            self.scan()
+        history = {row["label"]: row["state"] for row in self.db.dashboard()["history"]}
+        self.assertEqual(history, {"1": "pending", "2": "sent"})
+        self.assertEqual(self.db.current(sub)["retry_count"], 1)
+        self.assertIn("下次检查将自动重试", self.db.current(sub)["note"])
+        self.scan()
+        self.scan()
+        self.assertEqual(len(self.qb.added), 2)
+        self.assertEqual(self.db.current(sub)["retry_count"], 0)
+        self.assertTrue(all(row["state"] == "sent" for row in self.db.dashboard()["history"]))
+
+    def test_persistent_torrent_network_failure_is_bounded_per_cycle(self):
+        self.sub(1)
+        for rid in range(1, 6):
+            self.site.release(rid, rid)
+        with patch.object(self.site, "torrent", side_effect=Problem("连接超时", "colapt_network")) as download:
+            self.scan()
+        self.assertEqual(download.call_count, 2)
+        self.assertEqual(len(self.db.dashboard()["history"]), 2)
+        self.assertEqual(self.qb.added, [])
+
     def test_history_survives_lost_ack_and_removed_listing(self):
         self.sub(1)
         self.site.release(7, 1)
