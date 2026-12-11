@@ -1,0 +1,380 @@
+import binascii
+import hmac
+import hashlib
+import json
+import mimetypes
+import os
+import secrets
+import threading
+import time
+import base64
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .clients import Cola, Problem, QB, valid_path, valid_qb_url
+from .episodes import number
+from .state import Store
+from .tracker import RESOLUTIONS, Tracker, public_media, search_media
+
+
+STATIC = Path(__file__).parent / "static"
+ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
+          "/style.css": ("style.css", "text/css; charset=utf-8")}
+PASSWORD_ITERATIONS = 310_000
+SESSION_DEFAULT_IDLE = 12 * 60 * 60
+SESSION_DEFAULT_ABSOLUTE = 24 * 60 * 60
+SESSION_REMEMBER = 7 * 24 * 60 * 60
+
+
+def field(data, key, maximum=512):
+    val = data.get(key, "")
+    if not isinstance(val, str) or len(val) > maximum or any(ord(c) < 32 for c in val):
+        raise Problem("输入格式有误，请检查填写内容")
+    return val
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS)
+    encode = lambda value: base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${encode(salt)}${encode(digest)}"
+
+
+def password_matches(password, stored):
+    if stored.startswith("pbkdf2_sha256$"):
+        try:
+            _, iterations, salt_text, digest_text = stored.split("$", 3)
+            iterations = int(iterations)
+            if not 100_000 <= iterations <= 1_000_000:
+                return False
+            decode = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+            expected = decode(digest_text)
+            actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), decode(salt_text), iterations)
+            return hmac.compare_digest(actual, expected)
+        except (ValueError, TypeError, binascii.Error):
+            return False
+    return hmac.compare_digest(password.encode("utf-8"), stored.encode("utf-8"))
+
+
+def save_admin_password(store, value):
+    target = store.root / "admin-password"
+    temporary = store.root / "admin-password.tmp"
+    with temporary.open("w", encoding="utf-8") as out:
+        out.write(value + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+
+
+def admin_password(store):
+    specified = os.getenv("ADMIN_PASSWORD")
+    if specified:
+        return specified
+    path = store.root / "admin-password"
+    try:
+        with path.open("x") as out:
+            password = secrets.token_urlsafe(16)
+            out.write(password + "\n")
+        store.clear_sessions()
+        store.clear_all_login_failures()
+        print(f"可乐追剧 · 首次管理密码 {password}", flush=True)
+        return password
+    except FileExistsError:
+        password = path.read_text().strip()
+        if not password:
+            raise RuntimeError("管理密码文件为空，请设置 ADMIN_PASSWORD")
+        return password
+
+
+class Application:
+    def __init__(self, store, password, site_factory=Cola, qb_factory=QB):
+        self.store, self.password = store, password
+        self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
+        self.tracker = Tracker(store, site_factory, qb_factory)
+        self.site_factory, self.qb_factory = site_factory, qb_factory
+        self.results = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def token_hash(token):
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def new_session(self, idle_ttl, absolute_ttl):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        self.store.create_session(self.token_hash(token), now, idle_ttl, absolute_ttl)
+        return token, absolute_ttl
+
+    def login(self, key, password, remember=False):
+        with self.lock:
+            now = time.time()
+            if self.store.login_failure_count(key, now) >= 12:
+                raise Problem("密码尝试过多，请在五分钟后重试", status=429)
+            if not password_matches(password, self.password):
+                self.store.add_login_failure(key, now)
+                raise Problem("管理密码不正确")
+            self.store.clear_login_failures(key)
+            if not self.password_from_env and not self.password.startswith("pbkdf2_sha256$"):
+                encoded = hash_password(self.password)
+                save_admin_password(self.store, encoded)
+                self.password = encoded
+        self.store.clear_expired_sessions(time.time())
+        idle_ttl = SESSION_REMEMBER if remember else SESSION_DEFAULT_IDLE
+        absolute_ttl = SESSION_REMEMBER if remember else SESSION_DEFAULT_ABSOLUTE
+        return self.new_session(idle_ttl, absolute_ttl)
+
+    def authenticated(self, token):
+        if not token or len(token) > 128:
+            return False
+        return self.store.valid_session(self.token_hash(token), time.time())
+
+    def logout(self, token):
+        if token:
+            self.store.delete_session(self.token_hash(token))
+
+    def change_password(self, current, new):
+        if self.password_from_env:
+            raise Problem("管理密码由 ADMIN_PASSWORD 环境变量控制，请修改该变量")
+        if len(new) < 12:
+            raise Problem("新密码至少需要 12 个字符，建议使用容易记住的长句")
+        with self.lock:
+            if not password_matches(current, self.password):
+                raise Problem("当前管理密码不正确")
+            encoded = hash_password(new)
+            save_admin_password(self.store, encoded)
+            self.password = encoded
+            self.store.clear_sessions()
+            return self.new_session(SESSION_DEFAULT_IDLE, SESSION_DEFAULT_ABSOLUTE)
+
+    def dashboard(self):
+        config = self.store.config()
+        visible = {k: config.get(k, "") for k in ("qb_url", "qb_user", "save_path")}
+        visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
+                        "has_pass": bool(config.get("qb_pass"))})
+        return {**self.store.dashboard(), **self.tracker.status(), "configured": bool(config),
+                "settings": visible, "directories": self.store.directories()}
+
+    def directory_action(self, data):
+        action = field(data, "action", 16)
+        if action == "delete":
+            directory_id = data.get("id")
+            if type(directory_id) is not int:
+                raise Problem("下载目录编号无效")
+            self.store.delete_directory(directory_id)
+            return {"message": "下载目录已删除；已有订阅路径不受影响"}
+        name = field(data, "name", 80).strip()
+        path = valid_path(field(data, "path", 1024))
+        if not name:
+            raise Problem("请填写目录名称")
+        if action == "add":
+            self.store.add_directory(name, path)
+            return {"message": "下载目录已添加"}
+        if action == "update":
+            directory_id = data.get("id")
+            if type(directory_id) is not int:
+                raise Problem("下载目录编号无效")
+            self.store.update_directory(directory_id, name, path)
+            return {"message": "下载目录已更新"}
+        raise Problem("未知的下载目录操作")
+
+    def connection(self, data):
+        old = self.store.config()
+        url = valid_qb_url(field(data, "qb_url", 1024))
+        user = field(data, "qb_user").strip()
+        password = field(data, "qb_pass", 2048)
+        if old.get("qb_url") == url and old.get("qb_user") == user and not password:
+            password = old.get("qb_pass", "")
+        key = field(data, "api_key", 2048).strip() or old.get("api_key", "")
+        if not key or not key.isascii() or any(c.isspace() for c in key):
+            raise Problem("请填写有效的 COLAPT API Key")
+        interval = number(data.get("interval"), 1440)
+        if not interval or interval < 1:
+            raise Problem("检查间隔须为 1 至 1440 分钟")
+        config = {"api_key": key, "qb_url": url, "qb_user": user, "qb_pass": password,
+                  "interval": interval, "save_path": valid_path(field(data, "save_path", 1024))}
+        self.site_factory(key).page({"view": "torrents", "category": "tv"}, 1, 1)
+        downloader = self.qb_factory(config)
+        downloader.login()
+        self.store.save_config(config)
+        self.tracker.wake.set()
+        message = "已验证站点读取与下载器连接，设置已保存"
+        if getattr(downloader, "version", (0, 0)) < (5, 0):
+            message += "。当前 qBittorrent 版本不支持按任务控制子目录；如需所有集直接放入所选目录，请在 qB 下载设置中关闭“创建子文件夹”（会影响其他任务）"
+        return {"message": message}
+
+    def action(self, route, data):
+        if route == "/api/settings":
+            return self.connection(data)
+        if route == "/api/directory":
+            return self.directory_action(data)
+        cfg = self.store.config()
+        if not cfg:
+            raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")
+        if route == "/api/search":
+            query = field(data, "query", 160).strip()
+            page = number(data.get("page", 1))
+            if not query or not page:
+                raise Problem("请填写剧名")
+            found, pages = search_media(self.site_factory(cfg["api_key"]), query, page)
+            with self.lock:
+                self.results.update((m["media_id"], m) for m in found)
+                while len(self.results) > 1000:
+                    self.results.pop(next(iter(self.results)))
+            return {"items": [public_media(m) for m in found], "pages": pages}
+        if route == "/api/subscribe":
+            with self.lock:
+                media = self.results.get(field(data, "media_id"))
+            if not media:
+                raise Problem("搜索结果已过期，请重新搜索并选择剧集")
+            season = number(data.get("season"))
+            start = None if data.get("start") is None else number(data.get("start"))
+            resolutions = data.get("resolutions")
+            if (season is None or (data.get("start") is not None and not start)
+                    or not isinstance(resolutions, list) or len(resolutions) > len(RESOLUTIONS) - 1
+                    or any(type(value) is not str or value not in RESOLUTIONS[1:] for value in resolutions)):
+                raise Problem("请检查季号、起始集和清晰度选择")
+            resolutions = sorted(set(resolutions), key=RESOLUTIONS[1:].index)
+            self.store.add_sub(media, season, start, resolutions, valid_path(field(data, "save_path", 1024)))
+            self.tracker.wake.set()
+            return {"message": "已添加订阅，正在安排首次检查"}
+        if route == "/api/subscription":
+            action = data.get("action")
+            sub_id = data.get("id")
+            if type(sub_id) is not int or not self.store.current(sub_id):
+                raise Problem("找不到这个订阅")
+            if action in ("pause", "resume"):
+                self.store.write("UPDATE subscriptions SET active=? WHERE id=?", (action == "resume", sub_id))
+                if action == "resume":
+                    self.tracker.wake.set()
+            elif action == "remove":
+                self.store.write("UPDATE subscriptions SET removed=1,active=0 WHERE id=?", (sub_id,))
+            else:
+                raise Problem("未知的订阅操作")
+            return {}
+        if route == "/api/check":
+            self.tracker.wake.set()
+            return {"message": "已安排检查"}
+        raise Problem("找不到这个接口", status=404)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ColaFollow/1.0"
+    sys_version = ""
+
+    def log_message(self, *args):
+        pass
+
+    @property
+    def app(self):
+        return self.server.application
+
+    def token(self):
+        jar = cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except cookies.CookieError:
+            return ""
+        return jar["cola_session"].value if "cola_session" in jar else ""
+
+    def respond(self, status, data, mime="application/json; charset=utf-8", cookie=None):
+        if not isinstance(data, bytes):
+            data = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'sha256-yYIgsiHB3r/LLWR5MWfzB67GFhHFO3SzvuJcHaMqxLE='; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def session_cookie(self, token, max_age):
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        return f"cola_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+
+    def do_GET(self):
+        route = urlsplit(self.path).path
+        if route in ASSETS:
+            filename, mime = ASSETS[route]
+            self.respond(200, (STATIC / filename).read_bytes(), mime)
+        elif route.startswith("/vendor/webawesome/"):
+            asset = (STATIC / route.lstrip("/")).resolve()
+            try:
+                asset.relative_to(STATIC.resolve())
+            except ValueError:
+                self.respond(404, {"error": "页面不存在"})
+                return
+            if asset.is_file():
+                mime = mimetypes.guess_type(asset.name)[0] or "application/octet-stream"
+                self.respond(200, asset.read_bytes(), mime)
+            else:
+                self.respond(404, {"error": "页面不存在"})
+        elif route == "/healthz":
+            self.respond(200, {"ok": True})
+        elif route == "/api/session":
+            self.respond(200, {"authenticated": self.app.authenticated(self.token())})
+        elif route == "/api/dashboard" and self.app.authenticated(self.token()):
+            self.respond(200, self.app.dashboard())
+        elif route == "/api/dashboard":
+            self.respond(401, {"error": "请登录管理页"})
+        else:
+            self.respond(404, {"error": "页面不存在"})
+
+    def do_POST(self):
+        try:
+            route = urlsplit(self.path).path
+            if self.headers.get("X-Cola-Request") != "1" or self.headers.get_content_type() != "application/json":
+                raise Problem("无效的页面请求", status=403)
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 16384:
+                raise Problem("请求大小有误")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise Problem("请求格式有误")
+            if route == "/api/login":
+                remember = data.get("remember") is True
+                token, max_age = self.app.login(self.client_address[0], field(data, "password", 2048), remember)
+                self.respond(200, {"ok": True}, cookie=self.session_cookie(token, max_age))
+            elif not self.app.authenticated(self.token()):
+                raise Problem("请重新登录管理页", status=401)
+            elif route == "/api/logout":
+                self.app.logout(self.token())
+                self.respond(200, {}, cookie=self.session_cookie("", 0))
+            elif route == "/api/password":
+                if data.get("new_password") != data.get("confirm_password"):
+                    raise Problem("两次输入的新密码不一致")
+                token, max_age = self.app.change_password(
+                    field(data, "current_password", 128), field(data, "new_password", 128))
+                self.respond(200, {"message": "管理密码已更新，其他登录会话已退出"},
+                             cookie=self.session_cookie(token, max_age))
+            else:
+                self.respond(200, self.app.action(route, data))
+        except Problem as exc:
+            self.respond(exc.status, {"error": str(exc)})
+        except (ValueError, UnicodeError):
+            self.respond(400, {"error": "输入格式有误"})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            print(f"页面请求出错（{type(exc).__name__}）", flush=True)
+            self.respond(500, {"error": "处理请求时出错，请检查容器日志"})
+
+
+def serve(app, host, port):
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.application = app
+    threading.Thread(target=app.tracker.run_forever, daemon=True, name="cola-poller").start()
+    print(f"可乐追剧已启动，端口 {port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    store = Store(os.getenv("DATA_DIR", "/data"))
+    serve(Application(store, admin_password(store)), os.getenv("BIND", "0.0.0.0"), int(os.getenv("PORT", "8787")))

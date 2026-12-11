@@ -1,0 +1,13 @@
+services:
+  cola-follow:
+    image: cola-follow:1.0.2
+    pull_policy: never
+    container_name: cola-follow
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - state:/data
+volumes:
+  state:
+    name: cola-follow-data

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5f4">
+  <title>可乐追剧</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/webawesome/styles/themes/default.css">
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">
+    {"imports":{"lit":"/vendor/webawesome/runtime/lit/index.js","lit/":"/vendor/webawesome/runtime/lit/","lit-html":"/vendor/webawesome/runtime/lit-html/lit-html.js","lit-html/":"/vendor/webawesome/runtime/lit-html/","lit-element":"/vendor/webawesome/runtime/lit-element/index.js","lit-element/":"/vendor/webawesome/runtime/lit-element/","@lit/reactive-element":"/vendor/webawesome/runtime/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/vendor/webawesome/runtime/@lit/reactive-element/","@lit-labs/ssr-dom-shim":"/vendor/webawesome/runtime/@lit-labs/ssr-dom-shim/index.js","@floating-ui/dom":"/vendor/webawesome/runtime/@floating-ui/dom/dist/floating-ui.dom.esm.js","@floating-ui/core":"/vendor/webawesome/runtime/@floating-ui/core/dist/floating-ui.core.esm.js","@floating-ui/utils":"/vendor/webawesome/runtime/@floating-ui/utils/dist/floating-ui.utils.esm.js","@floating-ui/utils/dom":"/vendor/webawesome/runtime/@floating-ui/utils/dom/floating-ui.utils.dom.esm.js","composed-offset-position":"/vendor/webawesome/runtime/composed-offset-position/dist/composed-offset-position.esm.js","@shoelace-style/localize":"/vendor/webawesome/runtime/@shoelace-style/localize/dist/index.js"}}
+  </script>
+  <script type="module" src="/web-components.js"></script>
+</head>
+<body>
+  <main id="login" class="login-page" hidden>
+    <div class="login-card">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>可乐追剧</div>
+      <h1>登录管理台</h1>
+      <form id="login-form">
+        <wa-input id="password" label="管理密码" type="password" required autocomplete="current-password"></wa-input>
+        <p class="hint">首次管理密码可在飞牛 Docker 的容器日志中查看。</p>
+        <wa-checkbox id="remember" class="remember-label">记住我 7 天</wa-checkbox>
+        <p class="hint">不勾选时，空闲 12 小时或登录满 24 小时后需要重新登录。</p>
+        <wa-button class="primary" appearance="filled" variant="brand" type="submit">登录</wa-button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </div>
+  </main>
+  <div id="shell" class="shell" hidden>
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>可乐追剧</div>
+      <wa-button id="nav-toggle" class="menu-toggle" appearance="plain" type="button" aria-label="打开菜单" aria-controls="main-nav" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="sr">打开菜单</span></wa-button>
+      <div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
+      <nav id="main-nav" aria-label="主导航">
+        <div class="mobile-nav-head"><span>菜单</span><wa-button id="nav-close" appearance="plain" type="button" aria-label="关闭菜单"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="sr">关闭菜单</span></wa-button></div>
+        <wa-button id="nav-home" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="m3 9 2-5 4 1-2 5M10 5l4 1-2 4M16 6l4 1-2 4M7 13h10"/></svg><span class="nav-label">追剧台</span></wa-button>
+        <wa-button id="nav-parameters" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg><span class="nav-label">参数设置</span></wa-button>
+        <wa-button id="nav-settings" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.72"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.72-1.72"/></svg><span class="nav-label">连接设置</span></wa-button>
+        <wa-button id="logout" class="logout" appearance="outlined" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h10"/></svg><span>退出登录</span></wa-button>
+      </nav>
+    </aside>
+    <main class="workspace">
+      <section id="home" hidden>
+        <header class="page-head">
+          <div><h1>追剧台</h1><p id="schedule" class="subtitle"></p></div>
+          <div class="actions"><wa-button id="check" appearance="outlined" type="button">立即检查</wa-button><wa-button id="add" class="primary" appearance="filled" variant="brand" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>添加订阅</span></wa-button></div>
+        </header>
+        <section class="panel">
+          <div class="section-head"><h2>我的订阅</h2><span id="sub-count" class="count"></span></div>
+          <div id="subscriptions"></div>
+        </section>
+        <section class="panel">
+          <div class="section-head"><h2>提交记录</h2><span class="section-note">最近 50 个任务</span></div>
+          <div id="history"></div>
+        </section>
+      </section>
+      <section id="parameters" hidden>
+        <header class="page-head"><div><h1>参数设置</h1><p class="subtitle">集中管理追剧应用的参数；后续配置也会放在这里。</p></div></header>
+        <section id="parameter-download-directories" class="panel parameter-module">
+          <div class="section-head"><h2>下载目录</h2><span class="section-note">订阅时作为剧名文件夹的父目录</span></div>
+          <form id="directory-form" class="settings-form">
+            <fieldset class="panel"><legend id="directory-form-title">添加下载目录</legend>
+              <wa-input name="name" label="目录名称" maxlength="80" placeholder="例如：电视剧、番剧、纪录片" required></wa-input>
+              <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
+              <p class="hint">填写 qBittorrent 容器内看到的绝对路径，不是 NAS 宿主机路径。删除预设不会改变已有订阅的路径。</p>
+              <div class="form-foot"><wa-button id="directory-submit" class="primary" appearance="filled" variant="brand" type="submit">添加目录</wa-button>
+                <wa-button id="directory-cancel" appearance="outlined" type="button" hidden>取消编辑</wa-button>
+                <span id="directory-msg" role="status"></span></div>
+            </fieldset>
+          </form>
+          <div id="directory-list"></div>
+        </section>
+      </section>
+      <section id="settings" hidden>
+        <header class="page-head"><div><h1>连接设置</h1><p class="subtitle">连接站点和 NAS 上的下载器。</p></div></header>
+        <form id="settings-form" class="settings-form">
+          <fieldset class="panel"><legend>COLAPT</legend>
+            <wa-input name="api_key" label="API Key" type="password" autocomplete="off" maxlength="2048"></wa-input>
+            <p class="hint">在 COLAPT 的账号设置中创建密钥，勾选 read 和 download。</p>
+          </fieldset>
+          <fieldset class="panel"><legend>qBittorrent</legend>
+            <wa-input name="qb_url" label="WebUI 地址" type="url" placeholder="http://NAS局域网IP:8085" required></wa-input>
+            <p class="hint">填写追剧容器可以访问的地址。两个独立容器可通过 NAS 的局域网 IP 和已映射端口连接。</p>
+            <div class="field-pair">
+              <wa-input name="qb_user" label="用户名" autocomplete="off"></wa-input>
+              <wa-input name="qb_pass" label="密码" type="password" autocomplete="new-password" maxlength="2048"></wa-input>
+            </div>
+            <wa-input name="save_path" label="默认保存目录" placeholder="/downloads/电视剧" required></wa-input>
+            <p class="hint">使用 qBittorrent 里看到的目录。添加订阅时可以为每部剧单独指定。</p>
+          </fieldset>
+          <fieldset class="panel"><legend>自动检查</legend>
+            <wa-input class="short-field" name="interval" label="检查间隔（分钟）" type="number" min="1" max="1440" value="15" required></wa-input>
+          </fieldset>
+          <div class="form-foot"><wa-button id="save-settings" class="primary" appearance="filled" variant="brand" type="submit">验证连接并保存</wa-button>
+            <span id="settings-msg" role="status"></span></div>
+        </form>
+        <form id="password-form" class="settings-form">
+          <fieldset class="panel"><legend>管理密码</legend>
+            <p class="hint">设置一个容易记住的长密码，至少 12 个字符。修改后其他登录会话会退出。</p>
+            <wa-input name="current_password" label="当前管理密码" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></wa-input>
+            <wa-input name="new_password" label="新管理密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
+            <wa-input name="confirm_password" label="再次输入新密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
+            <div class="form-foot"><wa-button class="primary" appearance="filled" variant="brand" type="submit">修改管理密码</wa-button>
+              <span id="password-msg" role="status"></span></div>
+          </fieldset>
+        </form>
+      </section>
+    </main>
+  </div>
+  <wa-dialog id="dialog" label="添加订阅">
+    <div id="finder">
+      <form id="search-form" class="search-form">
+        <wa-input id="query" class="search-input" label="剧名" placeholder="输入中文名或原名" maxlength="160" required></wa-input>
+        <wa-button class="primary" appearance="filled" variant="brand" type="submit">搜索</wa-button>
+      </form>
+      <p id="search-msg" class="hint" role="status">从 COLAPT 搜索你要追的电视剧或番剧。</p>
+      <div id="results"></div>
+      <div class="pager" id="pager" hidden><wa-button id="prev" appearance="outlined" type="button">上一页</wa-button><span id="page-number"></span><wa-button id="next" appearance="outlined" type="button">下一页</wa-button></div>
+    </div>
+    <form id="subscribe-form" hidden>
+      <wa-button class="back" id="back" appearance="plain" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6M9 12h10"/></svg><span>返回搜索结果</span></wa-button>
+      <h3 id="chosen-title"></h3><p id="chosen-meta" class="hint"></p>
+      <wa-input id="season" name="season" label="季号" type="number" min="0" max="9999" required></wa-input>
+      <fieldset class="quality-fieldset">
+        <legend>清晰度（可多选）</legend>
+        <div class="quality-options">
+          <wa-checkbox name="resolutions" value="2160p">2160p（4K）</wa-checkbox>
+          <wa-checkbox name="resolutions" value="1080p">1080p</wa-checkbox>
+          <wa-checkbox name="resolutions" value="1080i">1080i</wa-checkbox>
+          <wa-checkbox name="resolutions" value="720p">720p</wa-checkbox>
+          <wa-checkbox name="resolutions" value="576p">576p</wa-checkbox>
+          <wa-checkbox name="resolutions" value="576i">576i</wa-checkbox>
+          <wa-checkbox name="resolutions" value="480p">480p</wa-checkbox>
+          <wa-checkbox name="resolutions" value="480i">480i</wa-checkbox>
+        </div>
+      </fieldset>
+      <p class="hint">可多选，系统按画质从高到低选择起始集实际存在的最高档，并锁定整季清晰度。未勾选表示不限；后续集若只有其他清晰度，会提示并等待，不会自动切换画质。</p>
+      <p id="season-hint" class="hint" hidden></p>
+      <wa-select id="mode" label="从哪里开始">
+        <wa-option value="future" selected>只追新集</wa-option>
+        <wa-option value="from">从指定集开始（含已发布）</wa-option>
+      </wa-select>
+      <p id="mode-hint" class="hint">以订阅时站内已发布的最高集数为起点，追踪之后的集数。</p>
+      <div id="start-label" hidden><wa-input id="start-input" name="start" label="起始集" type="number" min="1" max="9999" value="1"></wa-input></div>
+      <wa-select id="directory-picker" label="选择剧集父目录"></wa-select>
+      <wa-input id="subscription-path" name="save_path" label="本次订阅的最终目录" required placeholder="/downloads/电视剧/剧名"></wa-input>
+      <p class="hint">选择父目录后会自动追加作品名作为专属文件夹；每集都使用这个目录。qBittorrent 5+ 会关闭额外顶层子目录，并把种子内部子目录中的文件整理到剧名文件夹；为避免重名，整理后的文件名会加上剧名、季集号和原目录信息。整理失败会在提交记录中提示。</p>
+      <p id="sub-error" class="error" role="alert"></p>
+      <wa-button class="primary" appearance="filled" variant="brand" type="submit">确认订阅</wa-button>
+    </form>
+  </wa-dialog>
+  <wa-dialog id="confirm-dialog" label="确认操作" class="confirm-dialog">
+    <p id="confirm-message" class="confirm-message"></p>
+    <wa-button id="confirm-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>
+    <wa-button id="confirm-accept" class="primary" slot="footer" appearance="filled" variant="brand" type="button">确认</wa-button>
+  </wa-dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>请启用 JavaScript 以使用追剧管理台。</noscript>
+</body>
+</html>

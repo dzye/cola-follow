@@ -1,0 +1,11 @@
+**
+!app/
+!app/*.py
+!app/static/
+!app/static/*.html
+!app/static/*.css
+!app/static/*.js
+!app/static/vendor/
+!app/static/vendor/**
+**/__pycache__
+**/*.pyc

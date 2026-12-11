@@ -1,0 +1,219 @@
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .clients import Problem
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS download_directories(
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, path TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_sessions(
+    token_hash TEXT PRIMARY KEY, created REAL NOT NULL, last_seen REAL NOT NULL,
+    absolute_expires REAL NOT NULL, idle_ttl INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_failures(
+    id INTEGER PRIMARY KEY, remote_ip TEXT NOT NULL, failed_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_failures_window ON auth_failures(remote_ip,failed_at);
+CREATE TABLE IF NOT EXISTS subscriptions(
+    id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, media_json TEXT NOT NULL,
+    season INTEGER NOT NULL, start_ep INTEGER, resolution TEXT NOT NULL, save_path TEXT NOT NULL,
+    created REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0,
+    checked REAL, note TEXT NOT NULL DEFAULT '等待首次检查', failed INTEGER NOT NULL DEFAULT 0,
+    resolution_mode TEXT NOT NULL DEFAULT 'legacy', locked_resolution TEXT NOT NULL DEFAULT '',
+    quality_warning TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS live_sub ON subscriptions(media_id, season) WHERE removed=0;
+CREATE TABLE IF NOT EXISTS jobs(
+    id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, season INTEGER NOT NULL, torrent_id INTEGER NOT NULL,
+    title TEXT NOT NULL, release_name TEXT NOT NULL, label TEXT NOT NULL, hash TEXT NOT NULL,
+    save_path TEXT NOT NULL, actual_path TEXT NOT NULL DEFAULT '', layout_warning TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'pending',
+    tried REAL NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS episodes(
+    media_id TEXT NOT NULL, season INTEGER NOT NULL, n INTEGER NOT NULL,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    PRIMARY KEY(media_id, season, n)
+);
+CREATE INDEX IF NOT EXISTS job_queue ON jobs(media_id,season,state);
+"""
+
+
+class Store:
+    def __init__(self, directory):
+        self.root = Path(directory)
+        self.root.mkdir(exist_ok=True, parents=True)
+        self.file = self.root / "cola.sqlite3"
+        with self.db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(subscriptions)")}
+            if "resolution_mode" not in columns:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN resolution_mode TEXT NOT NULL DEFAULT 'legacy'")
+            if "locked_resolution" not in columns:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN locked_resolution TEXT NOT NULL DEFAULT ''")
+            if "quality_warning" not in columns:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN quality_warning TEXT NOT NULL DEFAULT ''")
+            job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+            if "layout_warning" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN layout_warning TEXT NOT NULL DEFAULT ''")
+
+    @contextmanager
+    def db(self):
+        db = sqlite3.connect(self.file, timeout=15)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def rows(self, sql, args=()):
+        with self.db() as db:
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def write(self, sql, args=()):
+        with self.db() as db:
+            return db.execute(sql, args).lastrowid
+
+    def config(self):
+        with self.db() as db:
+            row = db.execute("SELECT value FROM settings WHERE key='connection'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def save_config(self, config):
+        self.write("INSERT OR REPLACE INTO settings VALUES('connection',?)", (json.dumps(config),))
+
+    def directories(self):
+        return self.rows("SELECT id,name,path FROM download_directories ORDER BY name COLLATE NOCASE,id")
+
+    def add_directory(self, name, path):
+        try:
+            return self.write("INSERT INTO download_directories(name,path) VALUES(?,?)", (name, path))
+        except sqlite3.IntegrityError:
+            raise Problem("已存在同名下载目录，请换一个名称") from None
+
+    def update_directory(self, directory_id, name, path):
+        try:
+            with self.db() as db:
+                cursor = db.execute("UPDATE download_directories SET name=?,path=? WHERE id=?",
+                                    (name, path, directory_id))
+                if not cursor.rowcount:
+                    raise Problem("找不到这个下载目录")
+        except sqlite3.IntegrityError:
+            raise Problem("已存在同名下载目录，请换一个名称") from None
+
+    def delete_directory(self, directory_id):
+        self.write("DELETE FROM download_directories WHERE id=?", (directory_id,))
+
+    def create_session(self, token_hash, now, idle_ttl, absolute_ttl):
+        self.write("""INSERT OR REPLACE INTO auth_sessions(token_hash,created,last_seen,absolute_expires,idle_ttl)
+                    VALUES(?,?,?,?,?)""", (token_hash, now, now, now + absolute_ttl, idle_ttl))
+
+    def valid_session(self, token_hash, now):
+        with self.db() as db:
+            row = db.execute("SELECT last_seen,absolute_expires,idle_ttl FROM auth_sessions WHERE token_hash=?",
+                             (token_hash,)).fetchone()
+            if not row:
+                return False
+            if now >= row["absolute_expires"] or now - row["last_seen"] >= row["idle_ttl"]:
+                db.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+                return False
+            if now - row["last_seen"] >= 60:
+                db.execute("UPDATE auth_sessions SET last_seen=? WHERE token_hash=?", (now, token_hash))
+            return True
+
+    def delete_session(self, token_hash):
+        self.write("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+
+    def clear_sessions(self):
+        self.write("DELETE FROM auth_sessions")
+
+    def clear_expired_sessions(self, now):
+        self.write("DELETE FROM auth_sessions WHERE absolute_expires<=? OR last_seen+idle_ttl<=?", (now, now))
+
+    def login_failure_count(self, remote_ip, now):
+        with self.db() as db:
+            db.execute("DELETE FROM auth_failures WHERE failed_at<=?", (now - 300,))
+            row = db.execute("SELECT COUNT(*) AS count FROM auth_failures WHERE remote_ip=? AND failed_at>?",
+                             (remote_ip, now - 300)).fetchone()
+            return row["count"]
+
+    def add_login_failure(self, remote_ip, now):
+        self.write("INSERT INTO auth_failures(remote_ip,failed_at) VALUES(?,?)", (remote_ip, now))
+
+    def clear_login_failures(self, remote_ip):
+        self.write("DELETE FROM auth_failures WHERE remote_ip=?", (remote_ip,))
+
+    def clear_all_login_failures(self):
+        self.write("DELETE FROM auth_failures")
+
+    def add_sub(self, media, season, start, resolutions, path):
+        resolution = ",".join(resolutions)
+        try:
+            return self.write("""
+                INSERT INTO subscriptions(media_id,title,media_json,season,start_ep,resolution,save_path,created,
+                                          resolution_mode,locked_resolution)
+                VALUES (?,?,?,?,?,?,?,?, 'consistent', '')
+            """, (media["media_id"], media["title"], json.dumps(media), season, start, resolution, path, time.time()))
+        except sqlite3.IntegrityError:
+            raise Problem("已经订阅了这部剧的这一季") from None
+
+    def current(self, sub_id):
+        rows = self.rows("SELECT * FROM subscriptions WHERE id=? AND removed=0", (sub_id,))
+        return rows[0] if rows else None
+
+    def note(self, sub_id, text, failed=False, quality_warning=None):
+        self.write("""
+            UPDATE subscriptions SET checked=?,note=?,failed=?,quality_warning=COALESCE(?,quality_warning)
+            WHERE id=?
+        """, (time.time(), text, failed, quality_warning, sub_id))
+
+    def lock_resolution(self, sub_id, resolution):
+        self.write("""UPDATE subscriptions SET locked_resolution=?
+                    WHERE id=? AND resolution_mode='consistent' AND locked_resolution=''""", (resolution, sub_id))
+
+    def dashboard(self):
+        subs = self.rows("""
+            SELECT s.id,s.title,s.media_id,s.season,s.start_ep,s.resolution,s.resolution_mode,
+                   s.locked_resolution,s.quality_warning,s.save_path,s.active,s.checked,s.note,s.failed,
+              (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
+               WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
+            FROM subscriptions s WHERE s.removed=0 ORDER BY s.id DESC
+        """)
+        history = self.rows("""
+            SELECT title,season,label,release_name,save_path,actual_path,layout_warning,state,updated
+            FROM jobs ORDER BY updated DESC,id DESC LIMIT 50
+        """)
+        return {"subscriptions": subs, "history": history}
+
+    def covered(self, sub):
+        rows = self.rows("SELECT n FROM episodes WHERE media_id=? AND season=?", (sub["media_id"], sub["season"]))
+        return {r["n"] for r in rows}
+
+    def reserve(self, sub, release, numbers, hash_value, label):
+        now = time.time()
+        try:
+            with self.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                live = db.execute("SELECT active,removed FROM subscriptions WHERE id=?", (sub["id"],)).fetchone()
+                if not live or not live["active"] or live["removed"]:
+                    return None
+                cursor = db.execute("""
+                    INSERT INTO jobs(media_id,season,torrent_id,title,release_name,label,hash,save_path,created,updated)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
+                """, (sub["media_id"], sub["season"], release["id"], sub["title"], release["release_name"],
+                      label, hash_value, sub["save_path"], now, now))
+                job_id = cursor.lastrowid
+                db.executemany("INSERT INTO episodes VALUES(?,?,?,?)",
+                               ((sub["media_id"], sub["season"], n, job_id) for n in numbers))
+                return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+        except sqlite3.IntegrityError:
+            return None
