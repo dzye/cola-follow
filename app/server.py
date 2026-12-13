@@ -23,6 +23,9 @@ STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
+          "/icons/register.js": ("icons/register.js", "text/javascript; charset=utf-8"),
+          **{f"/icons/{name}.svg": (f"icons/{name}.svg", "image/svg+xml")
+             for name in ("check", "chevron-down", "xmark")},
           "/style.css": ("style.css", "text/css; charset=utf-8")}
 PASSWORD_ITERATIONS = 310_000
 SESSION_DEFAULT_IDLE = 12 * 60 * 60
@@ -154,7 +157,14 @@ class Application:
         visible = {k: config.get(k, "") for k in ("qb_url", "qb_user", "save_path")}
         visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
                         "has_pass": bool(config.get("qb_pass"))})
-        return {**self.store.dashboard(), **self.tracker.status(), "configured": bool(config),
+        result = self.store.dashboard()
+        hashes = [job["hash"] for job in result["history"] if job["state"] in ("sent", "existing")]
+        statuses, checked, failed = self.tracker.download_statuses(config, hashes)
+        for job in result["history"]:
+            job["download"] = statuses.get(job.pop("hash"))
+            job["download_checked"] = checked
+            job["download_stale"] = failed
+        return {**result, **self.tracker.status(), "configured": bool(config),
                 "settings": visible, "directories": self.store.directories(),
                 "agent_tokens": self.store.agent_tokens(), "agent_audit": self.store.agent_audit(),
                 "mcp_port": int(os.getenv("MCP_PORT", "8788"))}

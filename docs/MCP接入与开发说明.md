@@ -1,6 +1,6 @@
 # 可乐追剧 MCP：实现和接入说明
 
-本文对应 Docker Hub 的 `mikey9302/cola-follow:1.2.1`；1.2.0 也支持 MCP。旧的 `dist/` 安装包以及 1.1.0 和更早的镜像不包含 MCP。发布镜像不会自动更新 NAS 上正在运行的容器。
+本文对应 Docker Hub 的 `mikey9302/cola-follow:1.3.0`；1.2.0 起支持 MCP。旧的 `dist/` 安装包以及 1.1.0 和更早的镜像不包含 MCP。发布镜像不会自动更新 NAS 上正在运行的容器。
 
 ## 第一步：理解各部分
 
@@ -18,9 +18,9 @@ COLAPT → Cola 定时检查 → qBittorrent
 
 ## 第二步：准备支持 MCP 的镜像
 
-在飞牛 Docker 的镜像仓库下载 `mikey9302/cola-follow:1.2.1`，或使用本仓库的 `compose.hub.yaml`。镜像支持 `linux/amd64` 和 `linux/arm64`。网页端口为 8787，MCP 端口为 8788。
+在飞牛 Docker 的镜像仓库下载 `mikey9302/cola-follow:1.3.0`，或使用本仓库的 `compose.hub.yaml`。镜像支持 `linux/amd64` 和 `linux/arm64`。网页端口为 8787，MCP 端口为 8788。
 
-升级已有容器前，先确认并备份现有的数据卷或绑定目录。若原容器使用 `cola-follow-data` 卷，请继续映射该卷到 `/data`。最好编辑原有的 Compose 项目，把镜像改为 `mikey9302/cola-follow:1.2.1`，增加 `8788:8788` 映射，再拉取并重新创建该容器。不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。若原来映射的是其他卷或本地目录，必须保留原来的映射，不要直接换成示例卷名。
+升级已有容器前，先确认并备份现有的数据卷或绑定目录。若原容器使用 `cola-follow-data` 卷，请继续映射该卷到 `/data`。最好编辑原有的 Compose 项目，把镜像改为 `mikey9302/cola-follow:1.3.0`，增加 `8788:8788` 映射，再拉取并重新创建该容器。不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。若原来映射的是其他卷或本地目录，必须保留原来的映射，不要直接换成示例卷名。
 
 源码的 `Dockerfile` 在构建时安装 `requirements.txt` 中固定版本的 MCP SDK 及其依赖，镜像运行时无需下载这些依赖。开发用的 `compose.yaml` 使用本地镜像 `cola-follow:mcp-dev`，映射网页 8787 和 MCP 8788。
 

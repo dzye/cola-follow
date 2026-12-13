@@ -2,6 +2,14 @@ __pycache__/
 *.pyc
 .DS_Store
 dist/
+# The offline import map points directly at these packages' distributed JS.
+!app/static/vendor/webawesome/runtime/**/dist/
+app/static/vendor/webawesome/runtime/**/dist/*
+!app/static/vendor/webawesome/runtime/@floating-ui/core/dist/floating-ui.core.esm.js
+!app/static/vendor/webawesome/runtime/@floating-ui/dom/dist/floating-ui.dom.esm.js
+!app/static/vendor/webawesome/runtime/@floating-ui/utils/dist/floating-ui.utils.esm.js
+!app/static/vendor/webawesome/runtime/composed-offset-position/dist/composed-offset-position.esm.js
+!app/static/vendor/webawesome/runtime/@shoelace-style/localize/dist/index.js
 data/
 .env
 .env.*

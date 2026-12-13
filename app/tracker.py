@@ -1,6 +1,8 @@
 import json
+import math
 import threading
 import time
+from pathlib import PurePosixPath
 
 from .clients import Cola, Problem, QB, info_hash
 from .episodes import coverage, format_episodes, linked_season, number, published_time
@@ -27,6 +29,40 @@ def resolution_label(value):
     return "4K（2160p）" if value == "2160p" else value
 
 
+def download_status(item):
+    if item is None:
+        return {"kind": "missing", "progress": None, "seeds": None}
+    progress = item.get("progress")
+    if type(progress) not in (int, float) or not math.isfinite(progress) or not 0 <= progress <= 1:
+        progress = None
+    seeds = item.get("num_complete")
+    seeds = seeds if type(seeds) is int and seeds >= 0 else None
+    state = item.get("state", "")
+    if state in ("error", "missingFiles"):
+        kind = "error"
+    elif progress is not None and progress >= 1:
+        kind = "complete"
+    elif state in ("stoppedDL", "pausedDL"):
+        kind = "stopped"
+    elif state == "queuedDL":
+        kind = "queued"
+    elif state in ("checkingDL", "checkingResumeData", "checkingUP"):
+        kind = "checking"
+    elif state == "stalledDL":
+        kind = "no_seeds" if seeds == 0 else "waiting"
+    elif state in ("downloading", "forcedDL", "metaDL", "allocating", "moving"):
+        kind = "downloading"
+    else:
+        kind = "unknown"
+    content_path = item.get("content_path")
+    filename = PurePosixPath(content_path).name if isinstance(content_path, str) else ""
+    if PurePosixPath(filename).suffix.lower() not in {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm"}:
+        filename = ""
+    speed = item.get("dlspeed")
+    speed = speed if type(speed) is int and speed >= 0 else None
+    return {"kind": kind, "progress": progress, "seeds": seeds, "filename": filename, "speed": speed}
+
+
 def search_media(site, query, page):
     data = site.page({"view": "media", "q": query, "category": "tv,anime"}, page, size=25)
     media = []
@@ -51,10 +87,44 @@ class Tracker:
         self.running = False
         self.next_check = None
         self.details = {}
+        self.download_lock = threading.Lock()
+        self.download_cache = {}
+        self.download_checked = 0
+        self.download_attempted = 0
+        self.download_refreshing = False
+        self.download_failed = False
 
     def status(self):
         with self.status_lock:
             return {"running": self.running, "next_check": self.next_check}
+
+    def download_statuses(self, config, hashes):
+        """Refresh qB's visible status off the dashboard request path."""
+        wanted = tuple(sorted(set(filter(None, hashes))))
+        if not config or not wanted:
+            return {}, 0, False
+        with self.download_lock:
+            missing = not set(wanted).issubset(self.download_cache)
+            if not self.download_refreshing and (time.time() - self.download_attempted > 12
+                                                   or (missing and not self.download_failed)):
+                self.download_refreshing = True
+                self.download_attempted = time.time()
+                def refresh():
+                    try:
+                        rows = self.qb_factory(config).find_many(wanted)
+                        updated = {value: download_status(rows.get(value)) for value in wanted}
+                        with self.download_lock:
+                            self.download_cache = updated
+                            self.download_checked = time.time()
+                            self.download_failed = False
+                    except Exception:
+                        with self.download_lock:
+                            self.download_failed = True
+                    finally:
+                        with self.download_lock:
+                            self.download_refreshing = False
+                threading.Thread(target=refresh, daemon=True, name="cola-qb-status").start()
+            return dict(self.download_cache), self.download_checked, self.download_failed
 
     def run_forever(self):
         while True:

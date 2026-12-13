@@ -9,6 +9,9 @@
 !app/static/*.html
 !app/static/*.css
 !app/static/*.js
+!app/static/icons/
+!app/static/icons/*.js
+!app/static/icons/*.svg
 !app/static/vendor/
 !app/static/vendor/**
 **/__pycache__

@@ -250,7 +250,7 @@ class Store:
             FROM subscriptions s WHERE s.removed=0 ORDER BY s.id DESC
         """)
         history = self.rows("""
-            SELECT title,season,label,release_name,save_path,actual_path,layout_warning,state,updated
+            SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,updated
             FROM jobs ORDER BY updated DESC,id DESC LIMIT 50
         """)
         return {"subscriptions": subs, "history": history}

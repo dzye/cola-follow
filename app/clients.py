@@ -236,13 +236,24 @@ class QB:
         self.logged_in = True
 
     def find(self, hash_value):
+        return next(iter(self.find_many([hash_value]).values()), None)
+
+    def find_many(self, hashes=None):
         self.login()
-        items = decode(self.call("torrents/info?" + parse.urlencode({"hashes": hash_value})), "qBittorrent")
+        suffix = "?" + parse.urlencode({"hashes": "|".join(hashes)}) if hashes else ""
+        items = decode(self.call("torrents/info" + suffix), "qBittorrent")
         if not isinstance(items, list):
             raise Problem("qBittorrent 任务列表格式异常")
-        return next((row for row in items if hash_value in {
-            str(row.get(k, "")).lower() for k in ("hash", "infohash_v1", "infohash_v2")
-        }), None)
+        result = {}
+        wanted = {value.lower() for value in hashes} if hashes else None
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            for key in ("hash", "infohash_v1", "infohash_v2"):
+                value = str(row.get(key) or "").lower()
+                if value and (wanted is None or value in wanted):
+                    result[value] = row
+        return result
 
     def flatten_files(self, hash_value, title, season, label):
         """Move nested torrent entries to its save-path root via qB's API."""

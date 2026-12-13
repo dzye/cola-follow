@@ -19,6 +19,7 @@ const subForm = byId("subscribe-form");
 const directoryForm = byId("directory-form");
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null;
+let searchPosition = null;
 let toastTimer, refreshing = false, searchGeneration = 0, confirmationResolve = null;
 
 function node(tag, value, className) {
@@ -26,6 +27,13 @@ function node(tag, value, className) {
   if (value !== null && value !== undefined) result.textContent = value;
   if (className) result.className = className;
   return result;
+}
+
+function speedLabel(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return bytes.toFixed(0) + " B/s";
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KiB/s";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MiB/s";
 }
 
 function icon(name, className = "icon") {
@@ -53,6 +61,21 @@ function makeButton(value, className, appearance = "outlined") {
   button.setAttribute("appearance", appearance);
   button.setAttribute("type", "button");
   return button;
+}
+
+function setDisclosure(button, expanded) {
+  byId(button.getAttribute("aria-controls")).hidden = !expanded;
+  button.setAttribute("aria-expanded", String(expanded));
+}
+
+for (const button of document.querySelectorAll("wa-button.disclosure")) {
+  button.onclick = () => setDisclosure(button, button.getAttribute("aria-expanded") !== "true");
+}
+
+function formMessage(id, text, failed = false) {
+  const status = byId(id);
+  status.classList.toggle("failed", failed);
+  status.textContent = text;
 }
 
 function notify(message) {
@@ -129,6 +152,7 @@ function switchView(name) {
   }
   if (name === "settings") fillSettings();
   if (name === "parameters") drawDirectories();
+  window.scrollTo(0, 0);
 }
 
 function closeMobileNav(restoreFocus = false) {
@@ -150,7 +174,7 @@ function fillSettings() {
   settingsForm.elements.api_key.placeholder = cfg.has_key ? "已保存，留空沿用" : "填写站点签发的密钥";
   settingsForm.elements.api_key.required = !cfg.has_key;
   settingsForm.elements.qb_pass.placeholder = cfg.has_pass ? "同一地址与用户名可留空沿用" : "";
-  byId("settings-msg").textContent = "";
+  formMessage("settings-msg", "");
   drawAgents();
 }
 
@@ -201,36 +225,86 @@ function resolutionLabel(value) {
   return value;
 }
 
-function subButton(text, action, sub) {
-  const button = makeButton(text, "sub-action");
+function setRowText(element, text) {
+  const value = String(text ?? "");
+  if (element.textContent !== value) element.textContent = value;
+  if (element.hidden !== !value) element.hidden = !value;
+}
+
+function setRowWarning(warning, message) {
+  warning.hidden = !message;
+  if (warning.lastChild.data !== (message || "")) warning.lastChild.data = message || "";
+}
+
+// Keep the same controls and text nodes across polls, including when a new item is prepended.
+function keyedList(id, emptyMessage, createView) {
+  const list = byId(id);
+  const empty = node("p", emptyMessage, "empty");
+  const views = new Map();
+  return (items) => {
+    const ids = new Set(items.map((item) => item.id));
+    for (const [key, view] of views) {
+      if (!ids.has(key)) { view.row.remove(); views.delete(key); }
+    }
+    if (!items.length) {
+      if (!empty.isConnected) list.append(empty);
+      return;
+    }
+    empty.remove();
+    let next = null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (!views.has(item.id)) views.set(item.id, createView(item.id));
+      const view = views.get(item.id);
+      view.update(item);
+      if (!view.row.isConnected || view.row.nextElementSibling !== next) list.insertBefore(view.row, next);
+      next = view.row;
+    }
+  };
+}
+
+function subButton(id, action, label) {
+  const button = makeButton(label, "sub-action");
+  button.dataset.subAction = action;
   button.onclick = async () => {
+    const sub = dashboard?.subscriptions.find((item) => item.id === id);
+    if (!sub || button.disabled) return;
+    const action = button.dataset.subAction;
     if (action === "remove" && !(await confirmAction("移除订阅", "移除《" + sub.title + "》的这季订阅？下载记录会保留。", "移除订阅"))) return;
+    const focused = document.activeElement === button;
     button.disabled = true;
-    try { await api("subscription", {id: sub.id, action}); await refreshDashboard(); }
+    try { await api("subscription", {id, action}); await refreshDashboard(); }
     catch (e) { notify(e.message); }
-    finally { button.disabled = false; }
+    finally {
+      button.disabled = false;
+      await button.updateComplete;
+      if (focused && button.isConnected && document.activeElement === document.body) button.focus({preventScroll: true});
+    }
   };
   return button;
 }
 
-function drawHome() {
-  const d = dashboard;
-  const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
-    "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
-  byId("schedule").textContent = schedule;
-  byId("check").disabled = !d.configured || !d.subscriptions.some((s) => s.active) || d.running;
-  byId("sub-count").textContent = d.subscriptions.length;
-  const subs = byId("subscriptions");
-  subs.replaceChildren();
-  if (!d.subscriptions.length) subs.append(node("p", "还没有订阅。添加一部剧，选择从哪一集开始追。", "empty"));
-  for (const sub of d.subscriptions) {
-    const row = node("article", null, "sub");
-    const top = node("div", null, "sub-top");
-    top.append(node("h3", sub.title), node("span", "第 " + sub.season + " 季", "meta"));
+function subscriptionView(id) {
+  const row = node("article", null, "sub");
+  row.dataset.subId = id;
+  const top = node("div", null, "sub-top");
+  const title = node("h3"), season = node("span", null, "meta"), chip = node("span");
+  top.append(title, season, chip);
+  const details = node("p", null, "meta"), warning = warningMessage("");
+  const path = node("p", null, "path"), note = node("p", null, "meta");
+  const actions = node("div", null, "sub-actions");
+  const toggle = subButton(id, "pause", "暂停");
+  actions.append(toggle, subButton(id, "remove", "移除"));
+  row.append(top, details, warning, path, note, actions);
+
+  function update(sub) {
+    setRowText(title, sub.title);
+    setRowText(season, "第 " + sub.season + " 季");
     const retrying = sub.failed && sub.retry_count > 0 && sub.retry_count < 3;
     const state = !sub.active ? "已暂停" : retrying ? "等待重试" : sub.failed ? "检查异常" : sub.quality_warning ? "清晰度待处理" : "追更中";
     const stateClass = !sub.active || retrying ? "muted" : sub.failed || sub.quality_warning ? "issue" : "active";
-    top.append(node("span", state, "chip " + stateClass));
+    chip.className = "chip " + stateClass;
+    setRowText(chip, state);
     const start = sub.start_ep === null ? "正在核对起始集" : "从第 " + sub.start_ep + " 集起";
     let quality;
     if (sub.resolution_mode === "consistent") {
@@ -238,38 +312,105 @@ function drawHome() {
       const locked = resolutionLabel(sub.locked_resolution);
       quality = locked ? "整季锁定 " + locked : "清晰度偏好 " + preferences + " · 等起始集确定";
     } else quality = sub.resolution ? "清晰度 " + sub.resolution : "清晰度不限";
-    row.append(top, node("p", [start, quality, "已确认 " + sub.queued + " 集"].join(" · "), "meta"));
-    if (sub.quality_warning) row.append(warningMessage(sub.quality_warning));
-    row.append(node("p", sub.save_path, "path"),
-      node("p", (sub.checked ? timeLabel(sub.checked) + " · " : "") + sub.note, "meta"));
-    const actions = node("div", null, "sub-actions");
-    actions.append(subButton(sub.active ? "暂停" : "继续追更", sub.active ? "pause" : "resume", sub), subButton("移除", "remove", sub));
-    row.append(actions); subs.append(row);
+    setRowText(details, [start, quality, "已提交 " + sub.queued + " 集"].join(" · "));
+    setRowWarning(warning, sub.quality_warning);
+    setRowText(path, sub.save_path);
+    setRowText(note, [sub.checked ? timeLabel(sub.checked) : "", sub.note].filter(Boolean).join(" · "));
+    toggle.dataset.subAction = sub.active ? "pause" : "resume";
+    setRowText(toggle, sub.active ? "暂停" : "继续追更");
   }
-  const history = byId("history");
-  history.replaceChildren();
-  if (!d.history.length) history.append(node("p", "有新集提交给下载器后，记录会出现在这里。", "empty"));
-  const states = {pending: "待确认", sent: "已提交", existing: "下载器已有"};
-  for (const job of d.history) {
-    const row = node("article", null, "record");
-    const top = node("div", null, "record-top");
-    top.append(node("span", states[job.state], "state " + (job.state === "pending" ? "pending" : "")),
-      node("strong", job.title + " · 第 " + job.season + " 季 · 第 " + job.label + " 集"),
-      node("span", timeLabel(job.updated), "stamp"));
-    row.append(top, node("p", job.release_name, "release"), node("p", job.actual_path || job.save_path, "path"));
-    if (job.actual_path && job.actual_path !== job.save_path) row.append(node("p", "订阅指定目录 " + job.save_path, "meta"));
-    if (job.layout_warning) row.append(warningMessage(job.layout_warning));
-    history.append(row);
+  return {row, update};
+}
+
+const submissionStates = {pending: "待提交", sent: "已提交", existing: "下载器已有"};
+const downloadStates = {complete: "已完成", downloading: "下载中", no_seeds: "等待做种",
+  waiting: "等待连接", queued: "排队中", stopped: "已停止", checking: "校验中",
+  error: "下载异常", missing: "下载器中未找到", unknown: "状态待确认"};
+
+function downloadView(id) {
+  const row = node("article", null, "record");
+  row.dataset.jobId = id;
+  const top = node("div", null, "record-top");
+  const badge = node("span"), title = node("strong"), stamp = node("span", null, "stamp");
+  top.append(badge, title, stamp);
+  const line = node("div", null, "download-progress");
+  const track = node("div", null, "download-progress-track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-valuemin", "0"); track.setAttribute("aria-valuemax", "100");
+  const fill = node("span", null, "download-progress-fill");
+  const value = node("span", null, "download-progress-value");
+  track.append(fill);
+  line.append(track, value);
+  const status = node("p", null, "meta");
+  const release = node("p", null, "release"), file = node("p", null, "path");
+  const path = node("p", null, "path"), requested = node("p", null, "path");
+  const warning = warningMessage("");
+  row.append(top, line, status, release, file, path, requested, warning);
+
+  function update(job) {
+    const download = job.download;
+    const issue = ["error", "missing"].includes(download?.kind);
+    const pending = job.state === "pending" || download?.kind === "no_seeds";
+    const state = download ? downloadStates[download.kind] : submissionStates[job.state];
+    const stateText = state || "状态待确认";
+    const stateClass = issue ? "state issue" : job.download_stale ? "state muted" : pending ? "state pending" : "state";
+    row.classList.toggle("stale", Boolean(job.download_stale));
+    if (badge.textContent !== stateText || badge.className !== stateClass) {
+      badge.className = stateClass;
+      badge.textContent = stateText;
+      if (issue) badge.prepend(icon("warning", "icon warning-icon"));
+    }
+    setRowText(title, job.title + " · 第 " + job.season + " 季 · 第 " + job.label + " 集");
+    setRowText(stamp, timeLabel(job.updated));
+    line.hidden = !Number.isFinite(download?.progress);
+    if (!line.hidden) {
+      const percent = Math.max(0, Math.min(100, download.progress * 100));
+      track.setAttribute("aria-label", title.textContent + (job.download_stale ? " 上次下载进度" : " 下载进度"));
+      track.setAttribute("aria-valuenow", percent.toFixed(1));
+      fill.style.width = percent + "%";
+      setRowText(value, percent.toFixed(1) + "%");
+    }
+    const info = [];
+    if (["downloading", "waiting", "no_seeds"].includes(download?.kind) && Number.isFinite(download.speed)) {
+      info.push((job.download_stale ? "上次速度：" : "下载速度：") + speedLabel(download.speed));
+    }
+    if (job.download_checked) info.push("下载状态更新于 " + timeLabel(job.download_checked));
+    setRowText(status, info.join(" · "));
+    setRowText(release, "资源：" + job.release_name);
+    setRowText(file, download?.filename ? "视频文件：" + download.filename : "");
+    setRowText(path, job.actual_path || job.save_path);
+    setRowText(requested, job.actual_path && job.actual_path !== job.save_path ? "订阅指定目录 " + job.save_path : "");
+    setRowWarning(warning, job.layout_warning);
   }
+  return {row, update};
+}
+
+const drawSubscriptions = keyedList("subscriptions", "还没有订阅。添加一部剧开始追更。", subscriptionView);
+const drawHistory = keyedList("history", "有新集提交给下载器后，记录会出现在这里。", downloadView);
+const staleWarning = warningMessage("下载器暂未响应。进度和速度来自上次查询，暂无记录的任务无法确认下载状态。");
+
+function drawHome() {
+  const d = dashboard;
+  const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
+    "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
+  setRowText(byId("schedule"), schedule);
+  byId("check").disabled = !d.configured || !d.subscriptions.some((s) => s.active) || d.running;
+  setRowText(byId("sub-count"), d.subscriptions.length);
+  byId("selection-rule").hidden = !d.subscriptions.length;
+  drawSubscriptions(d.subscriptions);
+  drawHistory(d.history);
+  if (d.history.some((job) => job.download_stale)) {
+    if (!staleWarning.isConnected) byId("history").prepend(staleWarning);
+  } else staleWarning.remove();
 }
 
 function resetDirectoryForm() {
   editingDirectoryId = null;
   directoryForm.reset();
-  byId("directory-form-title").textContent = "添加下载目录";
+  byId("directory-form-title").textContent = "添加目录";
   byId("directory-submit").textContent = "添加目录";
   byId("directory-cancel").hidden = true;
-  byId("directory-msg").textContent = "";
+  formMessage("directory-msg", "");
 }
 
 function drawDirectories() {
@@ -290,10 +431,10 @@ function drawDirectories() {
       editingDirectoryId = directory.id;
       directoryForm.elements.name.value = directory.name;
       directoryForm.elements.path.value = directory.path;
-      byId("directory-form-title").textContent = "编辑下载目录";
+      byId("directory-form-title").textContent = "编辑目录";
       byId("directory-submit").textContent = "保存修改";
       byId("directory-cancel").hidden = false;
-      byId("directory-msg").textContent = "";
+      formMessage("directory-msg", "");
       directoryForm.elements.name.focus();
     };
     const remove = makeButton("删除", "sub-action");
@@ -314,13 +455,17 @@ function drawDirectories() {
   }
 }
 
+let dashboardRequest = 0;
 async function refreshDashboard() {
-  const previousWarnings = dashboard ? new Map(dashboard.subscriptions.map((s) => [s.id, s.quality_warning])) : null;
+  const request = ++dashboardRequest;
   const d = await api("dashboard");
+  // A poll started before a subscription change must not overwrite its result.
+  if (request !== dashboardRequest) return;
+  const previousWarnings = dashboard ? new Map(dashboard.subscriptions.map((s) => [s.id, s.quality_warning])) : null;
   dashboard = d;
   drawHome();
-  drawDirectories();
-  drawAgents();
+  if (view === "parameters") drawDirectories();
+  if (view === "settings") drawAgents();
   if (previousWarnings && !document.hidden && !dialog.open && !confirmDialog.open && view === "home") {
     const changed = d.subscriptions.find((s) => s.quality_warning && s.quality_warning !== previousWarnings.get(s.id));
     if (changed) notify(changed.title + "：" + changed.quality_warning);
@@ -384,13 +529,13 @@ settingsForm.onsubmit = async (event) => {
   event.preventDefault();
   const button = byId("save-settings");
   button.disabled = true;
-  byId("settings-msg").textContent = "正在验证站点和下载器…";
+  formMessage("settings-msg", "正在验证站点和下载器…");
   try {
     const response = await api("settings", Object.fromEntries(new FormData(settingsForm)));
     await refreshDashboard();
     settingsForm.elements.api_key.value = settingsForm.elements.qb_pass.value = "";
     switchView("home"); notify(response.message);
-  } catch (e) { byId("settings-msg").textContent = e.message; }
+  } catch (e) { formMessage("settings-msg", e.message, true); }
   finally { button.disabled = false; }
 };
 directoryForm.onsubmit = async (event) => {
@@ -400,13 +545,13 @@ directoryForm.onsubmit = async (event) => {
   data.action = editingDirectoryId ? "update" : "add";
   if (editingDirectoryId) data.id = editingDirectoryId;
   button.disabled = true;
-  byId("directory-msg").textContent = "正在保存…";
+  formMessage("directory-msg", "正在保存…");
   try {
     const result = await api("directory", data);
     resetDirectoryForm();
     await refreshDashboard();
     notify(result.message);
-  } catch (e) { byId("directory-msg").textContent = e.message; }
+  } catch (e) { formMessage("directory-msg", e.message, true); }
   finally { button.disabled = false; }
 };
 byId("directory-cancel").onclick = resetDirectoryForm;
@@ -415,12 +560,12 @@ passwordForm.onsubmit = async (event) => {
   const button = passwordForm.querySelector("wa-button[type=submit]");
   const data = Object.fromEntries(new FormData(passwordForm));
   button.disabled = true;
-  byId("password-msg").textContent = "正在更新管理密码…";
+  formMessage("password-msg", "正在更新管理密码…");
   try {
     const result = await api("password", data);
     passwordForm.reset();
-    byId("password-msg").textContent = result.message;
-  } catch (e) { byId("password-msg").textContent = e.message; }
+    formMessage("password-msg", result.message);
+  } catch (e) { formMessage("password-msg", e.message, true); }
   finally { button.disabled = false; }
 };
 agentTokenForm.onsubmit = async (event) => {
@@ -428,15 +573,15 @@ agentTokenForm.onsubmit = async (event) => {
   if (!byId("agent-token-once").hidden) { notify("请先保存并关闭当前令牌"); return; }
   const button = byId("agent-token-submit");
   button.disabled = true;
-  byId("agent-token-msg").textContent = "";
+  formMessage("agent-token-msg", "");
   try {
     const result = await api("agent-token", {action: "create", name: agentTokenForm.elements.name.value});
     agentTokenForm.reset();
     byId("agent-token-value").value = result.token;
     byId("agent-token-once").hidden = false;
     await refreshDashboard();
-    byId("agent-token-msg").textContent = result.message;
-  } catch (e) { byId("agent-token-msg").textContent = e.message; }
+    formMessage("agent-token-msg", result.message);
+  } catch (e) { formMessage("agent-token-msg", e.message, true); }
   finally { button.disabled = false; }
 };
 byId("agent-token-copy").onclick = async () => {
@@ -451,7 +596,7 @@ byId("agent-token-copy").onclick = async () => {
 byId("agent-token-close").onclick = () => {
   byId("agent-token-value").value = "";
   byId("agent-token-once").hidden = true;
-  byId("agent-token-msg").textContent = "";
+  formMessage("agent-token-msg", "");
 };
 byId("check").onclick = async () => {
   byId("check").disabled = true;
@@ -474,7 +619,13 @@ function seriesFolderPath(parent, title) {
   const base = String(parent || "").replace(/\/+$/, "");
   return (base || "") + "/" + folder;
 }
-function choose(item) {
+// The dialog body scrolls independently of the document.
+function dialogBody() {
+  return dialog.shadowRoot.querySelector('[part~="body"]');
+}
+
+function choose(item, button) {
+  searchPosition = {button, top: dialogBody().scrollTop};
   chosen = item;
   byId("finder").hidden = true;
   subForm.hidden = false;
@@ -508,7 +659,10 @@ function choose(item) {
   byId("chosen-meta").textContent = [item.year || "年份未标注", hasSeason ? "第 " + item.season + " 季" : "季号未标注", item.id,
     item.episodes ? "共 " + item.episodes + " 集" : "总集数待定"].join(" · ");
   byId("sub-error").textContent = "";
+  setDisclosure(byId("layout-help-toggle"), false);
   modeChanged();
+  dialogBody().scrollTop = 0;
+  byId("chosen-title").focus({preventScroll: true});
 }
 byId("directory-picker").onchange = (event) => {
   const picker = event.currentTarget;
@@ -533,7 +687,7 @@ async function search(term, page) {
       const button = makeButton(null, "result", "plain");
       button.append(node("strong", item.title), node("span", [item.year, item.original_title,
         item.season !== null ? "第 " + item.season + " 季" : "", item.id].filter(Boolean).join(" · ")));
-      button.onclick = () => choose(item); byId("results").append(button);
+      button.onclick = () => choose(item, button); byId("results").append(button);
     }
     byId("pager").hidden = results.pages < 2;
     byId("page-number").textContent = page + " / " + results.pages;
@@ -543,13 +697,23 @@ async function search(term, page) {
 byId("add").onclick = () => {
   if (!dashboard.configured) { switchView("settings"); return; }
   searchGeneration++;
+  searchPosition = null;
   byId("finder").hidden = false; subForm.hidden = true; byId("pager").hidden = true;
   byId("results").replaceChildren(); byId("query").value = "";
   byId("search-msg").textContent = "从 COLAPT 搜索你要追的电视剧或番剧。";
   dialog.open = true;
 };
-dialog.addEventListener("wa-after-show", () => byId("query").focus());
-byId("back").onclick = () => { byId("finder").hidden = false; subForm.hidden = true; };
+dialog.addEventListener("wa-after-show", (event) => {
+  if (event.target !== dialog) return;
+  dialogBody().scrollTop = 0;
+  byId("query").focus({preventScroll: true});
+});
+byId("back").onclick = () => {
+  byId("finder").hidden = false;
+  subForm.hidden = true;
+  dialogBody().scrollTop = searchPosition.top;
+  searchPosition.button.focus({preventScroll: true});
+};
 byId("search-form").onsubmit = (e) => { e.preventDefault(); search(byId("query").value.trim(), 1); };
 byId("prev").onclick = () => search(searchTerm, pageNumber - 1);
 byId("next").onclick = () => search(searchTerm, pageNumber + 1);

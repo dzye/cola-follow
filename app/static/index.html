@@ -50,82 +50,93 @@
         <section class="panel">
           <div class="section-head"><h2>我的订阅</h2><span id="sub-count" class="count"></span></div>
           <div id="subscriptions"></div>
+          <p id="selection-rule" class="hint" hidden>已提交的剧集可在“下载记录”中查看进度。暂停追更不会停止下载器中的任务。</p>
         </section>
         <section class="panel">
-          <div class="section-head"><h2>提交记录</h2><span class="section-note">最近 50 个任务</span></div>
+          <div class="section-head"><h2>下载记录</h2><span class="section-note">最近 50 个任务</span></div>
           <div id="history"></div>
         </section>
       </section>
       <section id="parameters" hidden>
-        <header class="page-head"><div><h1>参数设置</h1><p class="subtitle">集中管理追剧应用的参数；后续配置也会放在这里。</p></div></header>
+        <header class="page-head"><div><h1>参数设置</h1><p class="subtitle">订阅时会在所选目录下创建剧名文件夹。</p></div></header>
         <section id="parameter-download-directories" class="panel parameter-module">
-          <div class="section-head"><h2>下载目录</h2><span class="section-note">订阅时作为剧名文件夹的父目录</span></div>
-          <form id="directory-form" class="settings-form">
-            <fieldset class="panel"><legend id="directory-form-title">添加下载目录</legend>
-              <wa-input name="name" label="目录名称" maxlength="80" placeholder="例如：电视剧、番剧、纪录片" required></wa-input>
-              <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
-              <p class="hint">填写 qBittorrent 容器内看到的绝对路径，不是 NAS 宿主机路径。删除预设不会改变已有订阅的路径。</p>
-              <div class="form-foot"><wa-button id="directory-submit" class="primary" appearance="filled" variant="brand" type="submit">添加目录</wa-button>
-                <wa-button id="directory-cancel" appearance="outlined" type="button" hidden>取消编辑</wa-button>
-                <span id="directory-msg" role="status"></span></div>
-            </fieldset>
-          </form>
-          <div id="directory-list"></div>
+          <div class="section-head"><h2>下载目录</h2></div>
+          <div class="directory-layout">
+            <form id="directory-form" class="settings-form">
+              <fieldset><legend id="directory-form-title">添加目录</legend>
+                <wa-input name="name" label="目录名称" maxlength="80" placeholder="例如：电视剧、番剧、纪录片" required></wa-input>
+                <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
+                <p class="hint">请填写 qBittorrent 容器内的绝对路径。</p>
+                <div class="form-foot"><wa-button id="directory-submit" class="primary" appearance="filled" variant="brand" type="submit">添加目录</wa-button>
+                  <wa-button id="directory-cancel" appearance="outlined" type="button" hidden>取消编辑</wa-button>
+                  <span id="directory-msg" role="status"></span></div>
+              </fieldset>
+            </form>
+            <div class="saved-directories">
+              <h3>已保存的目录</h3>
+              <p class="hint">删除目录预设不会改变已有订阅的路径。</p>
+              <div id="directory-list"></div>
+            </div>
+          </div>
         </section>
       </section>
       <section id="settings" hidden>
         <header class="page-head"><div><h1>连接设置</h1><p class="subtitle">连接站点和 NAS 上的下载器。</p></div></header>
-        <form id="settings-form" class="settings-form">
-          <fieldset class="panel"><legend>COLAPT</legend>
-            <wa-input name="api_key" label="API Key" type="password" autocomplete="off" maxlength="2048"></wa-input>
-            <p class="hint">在 COLAPT 的账号设置中创建密钥，勾选 read 和 download。</p>
-          </fieldset>
-          <fieldset class="panel"><legend>qBittorrent</legend>
-            <wa-input name="qb_url" label="WebUI 地址" type="url" placeholder="http://NAS局域网IP:8085" required></wa-input>
-            <p class="hint">填写追剧容器可以访问的地址。两个独立容器可通过 NAS 的局域网 IP 和已映射端口连接。</p>
-            <div class="field-pair">
-              <wa-input name="qb_user" label="用户名" autocomplete="off"></wa-input>
-              <wa-input name="qb_pass" label="密码" type="password" autocomplete="new-password" maxlength="2048"></wa-input>
-            </div>
-            <wa-input name="save_path" label="默认保存目录" placeholder="/downloads/电视剧" required></wa-input>
-            <p class="hint">使用 qBittorrent 里看到的目录。添加订阅时可以为每部剧单独指定。</p>
-          </fieldset>
-          <fieldset class="panel"><legend>自动检查</legend>
-            <wa-input class="short-field" name="interval" label="检查间隔（分钟）" type="number" min="1" max="1440" value="15" required></wa-input>
-          </fieldset>
-          <div class="form-foot"><wa-button id="save-settings" class="primary" appearance="filled" variant="brand" type="submit">验证连接并保存</wa-button>
-            <span id="settings-msg" role="status"></span></div>
-        </form>
-        <form id="password-form" class="settings-form">
-          <fieldset class="panel"><legend>管理密码</legend>
-            <p class="hint">设置一个容易记住的长密码，至少 12 个字符。修改后其他登录会话会退出。</p>
-            <wa-input name="current_password" label="当前管理密码" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></wa-input>
-            <wa-input name="new_password" label="新管理密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
-            <wa-input name="confirm_password" label="再次输入新密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
-            <div class="form-foot"><wa-button class="primary" appearance="filled" variant="brand" type="submit">修改管理密码</wa-button>
-              <span id="password-msg" role="status"></span></div>
-          </fieldset>
-        </form>
-        <section class="panel agent-panel" aria-labelledby="agent-title">
-          <div class="section-head"><h2 id="agent-title">Agent 接入</h2><span class="section-note">MCP</span></div>
-          <p class="hint">为每个 Agent 单独创建令牌。Agent 可搜索、查看和管理订阅，站点与下载器的账号密码仍保存在可乐追剧中。</p>
-          <p class="hint">MCP 地址（默认端口映射）：<span id="mcp-address" class="path"></span></p>
-          <form id="agent-token-form" class="settings-form">
-            <wa-input name="name" label="Agent 名称" maxlength="80" placeholder="例如：Hermes" required></wa-input>
-            <div class="form-foot"><wa-button id="agent-token-submit" class="primary" appearance="filled" variant="brand" type="submit">创建令牌</wa-button>
-              <span id="agent-token-msg" role="status"></span></div>
+        <div class="settings-layout">
+          <form id="settings-form" class="settings-form">
+            <fieldset class="panel"><legend>COLAPT</legend>
+              <wa-input name="api_key" label="API Key" type="password" autocomplete="off" maxlength="2048"></wa-input>
+              <p class="hint">在 COLAPT 的账号设置中创建密钥，勾选 read 和 download。</p>
+            </fieldset>
+            <fieldset class="panel"><legend>qBittorrent</legend>
+              <wa-input name="qb_url" label="WebUI 地址" type="url" placeholder="http://NAS局域网IP:8085" required></wa-input>
+              <p class="hint">填写追剧容器可以访问的地址。两个独立容器可通过 NAS 的局域网 IP 和已映射端口连接。</p>
+              <div class="field-pair">
+                <wa-input name="qb_user" label="用户名" autocomplete="off"></wa-input>
+                <wa-input name="qb_pass" label="密码" type="password" autocomplete="new-password" maxlength="2048"></wa-input>
+              </div>
+              <wa-input name="save_path" label="默认保存目录" placeholder="/downloads/电视剧" required></wa-input>
+              <p class="hint">使用 qBittorrent 里看到的目录。添加订阅时可以为每部剧单独指定。</p>
+            </fieldset>
+            <fieldset class="panel"><legend>自动检查</legend>
+              <wa-input class="short-field" name="interval" label="检查间隔（分钟）" type="number" min="1" max="1440" value="15" required></wa-input>
+            </fieldset>
+            <div class="form-foot"><wa-button id="save-settings" class="primary" appearance="filled" variant="brand" type="submit">验证连接并保存</wa-button>
+              <span id="settings-msg" role="status"></span></div>
           </form>
-          <div id="agent-token-once" class="agent-token-once" hidden>
-            <label for="agent-token-value">新令牌（只显示这一次）</label>
-            <textarea id="agent-token-value" rows="2" readonly spellcheck="false"></textarea>
-            <p class="hint">请复制到对应 Agent 的安全配置中；关闭后无法再次查看，可重新创建。</p>
-            <div class="form-foot"><wa-button id="agent-token-copy" appearance="outlined" type="button">复制令牌</wa-button>
-              <wa-button id="agent-token-close" appearance="outlined" type="button">关闭</wa-button></div>
+          <div class="access-settings">
+            <form id="password-form" class="settings-form">
+              <fieldset class="panel"><legend>管理密码</legend>
+                <p class="hint">设置一个容易记住的长密码，至少 12 个字符。修改后其他登录会话会退出。</p>
+                <wa-input name="current_password" label="当前管理密码" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></wa-input>
+                <wa-input name="new_password" label="新管理密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
+                <wa-input name="confirm_password" label="再次输入新密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
+                <div class="form-foot"><wa-button appearance="outlined" type="submit">修改管理密码</wa-button>
+                  <span id="password-msg" role="status"></span></div>
+              </fieldset>
+            </form>
+            <section class="panel agent-panel" aria-labelledby="agent-title">
+              <div class="section-head"><h2 id="agent-title">Agent 接入</h2><span class="section-note">MCP</span></div>
+              <p class="hint">为每个 Agent 单独创建令牌。Agent 可搜索、查看和管理订阅，站点与下载器的账号密码仍保存在可乐追剧中。</p>
+              <p class="hint">MCP 地址（默认端口映射）：<span id="mcp-address" class="path"></span></p>
+              <form id="agent-token-form" class="settings-form">
+                <wa-input name="name" label="Agent 名称" maxlength="80" placeholder="例如：Hermes" required></wa-input>
+                <div class="form-foot"><wa-button id="agent-token-submit" appearance="outlined" type="submit">创建令牌</wa-button>
+                  <span id="agent-token-msg" role="status"></span></div>
+              </form>
+              <div id="agent-token-once" class="agent-token-once" hidden>
+                <wa-textarea id="agent-token-value" rows="2" resize="auto" label="新令牌（只显示这一次）" readonly spellcheck="false" autocomplete="off"></wa-textarea>
+                <p class="hint">请复制到对应 Agent 的安全配置中。关闭后无法再次查看。</p>
+                <div class="form-foot"><wa-button id="agent-token-copy" appearance="outlined" type="button">复制令牌</wa-button>
+                  <wa-button id="agent-token-close" appearance="outlined" type="button">关闭</wa-button></div>
+              </div>
+              <h3 class="agent-subtitle">有效令牌</h3>
+              <div id="agent-token-list"></div>
+              <wa-button id="agent-audit-toggle" class="disclosure" appearance="plain" type="button" aria-expanded="false" aria-controls="agent-audit-list"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>最近的 Agent 工具调用</wa-button>
+              <div id="agent-audit-list" hidden></div>
+            </section>
           </div>
-          <h3 class="agent-subtitle">有效令牌</h3>
-          <div id="agent-token-list"></div>
-          <details class="agent-audit"><summary>最近的 Agent 工具调用</summary><div id="agent-audit-list"></div></details>
-        </section>
+        </div>
       </section>
     </main>
   </div>
@@ -141,8 +152,9 @@
     </div>
     <form id="subscribe-form" hidden>
       <wa-button class="back" id="back" appearance="plain" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6M9 12h10"/></svg><span>返回搜索结果</span></wa-button>
-      <h3 id="chosen-title"></h3><p id="chosen-meta" class="hint"></p>
+      <h3 id="chosen-title" tabindex="-1"></h3><p id="chosen-meta" class="hint"></p>
       <wa-input id="season" name="season" label="季号" type="number" min="0" max="9999" required></wa-input>
+      <p id="season-hint" class="hint" hidden></p>
       <fieldset class="quality-fieldset">
         <legend>清晰度（可多选）</legend>
         <div class="quality-options">
@@ -156,8 +168,7 @@
           <wa-checkbox name="resolutions" value="480i">480i</wa-checkbox>
         </div>
       </fieldset>
-      <p class="hint">可多选，系统按画质从高到低选择起始集实际存在的最高档，并锁定整季清晰度。未勾选表示不限；后续集若只有其他清晰度，会提示并等待，不会自动切换画质。</p>
-      <p id="season-hint" class="hint" hidden></p>
+      <p class="hint">未勾选时不限清晰度，起始集确定后锁定整季画质。同一集有多种可选画质时优先选择较高的一档。</p>
       <wa-select id="mode" label="从哪里开始">
         <wa-option value="future" selected>只追新集</wa-option>
         <wa-option value="from">从指定集开始（含已发布）</wa-option>
@@ -166,7 +177,9 @@
       <div id="start-label" hidden><wa-input id="start-input" name="start" label="起始集" type="number" min="1" max="9999" value="1"></wa-input></div>
       <wa-select id="directory-picker" label="选择剧集父目录"></wa-select>
       <wa-input id="subscription-path" name="save_path" label="本次订阅的最终目录" required placeholder="/downloads/电视剧/剧名"></wa-input>
-      <p class="hint">选择父目录后会自动追加作品名作为专属文件夹；每集都使用这个目录。qBittorrent 5+ 会关闭额外顶层子目录，并把种子内部子目录中的文件整理到剧名文件夹；为避免重名，整理后的文件名会加上剧名、季集号和原目录信息。整理失败会在提交记录中提示。</p>
+      <p class="hint">每集都保存到所选父目录下的剧名文件夹。可直接修改最终目录。</p>
+      <wa-button id="layout-help-toggle" class="disclosure" appearance="plain" type="button" aria-controls="layout-help" aria-expanded="false"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>文件整理规则</wa-button>
+      <p id="layout-help" class="hint" hidden>qBittorrent 5 及以上版本会关闭额外的顶层子目录，将种子子目录中的文件移至剧名文件夹。文件名会加上剧名、季集号和原目录信息，以免重名。整理失败时请查看“下载记录”。</p>
       <p id="sub-error" class="error" role="alert"></p>
       <wa-button class="primary" appearance="filled" variant="brand" type="submit">确认订阅</wa-button>
     </form>

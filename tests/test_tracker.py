@@ -11,7 +11,7 @@ from app.episodes import coverage, episode_range
 from app.metainfo import verify_torrent
 from app.server import Application
 from app.state import Store
-from app.tracker import Tracker
+from app.tracker import Tracker, download_status
 
 
 WORK = {"media_id": "rc-demo", "title": "测试剧", "year": 2026, "original_title": "Test Series",
@@ -246,6 +246,13 @@ class TrackerTests(unittest.TestCase):
 
 
 class FormatTests(unittest.TestCase):
+    def test_download_status_uses_progress_and_distinguishes_no_seeds(self):
+        self.assertEqual(download_status({"state": "stalledDL", "progress": 0.25, "num_complete": 0})["kind"], "no_seeds")
+        self.assertEqual(download_status({"state": "stalledDL", "progress": 0.25, "num_complete": 2})["kind"], "waiting")
+        self.assertEqual(download_status({"state": "stalledUP", "progress": 1})["kind"], "complete")
+        self.assertEqual(download_status({"state": "downloading", "progress": 0.1, "dlspeed": 15360})["speed"], 15360)
+        self.assertEqual(download_status(None)["kind"], "missing")
+
     def test_scopes_and_legacy_titles(self):
         self.assertEqual(episode_range("1–3,E6"), {1, 2, 3, 6})
         self.assertEqual(episode_range("1-3,broken"), set())
