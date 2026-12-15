@@ -105,6 +105,78 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(store.current(1)["retry_count"], 0)
             self.assertEqual(store.dashboard()["history"][0]["state"], "pending")
 
+    def test_old_database_keeps_download_history_during_selection_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = f"{directory}/cola.sqlite3"
+            old = SCHEMA.replace("quality_warning TEXT NOT NULL DEFAULT '', preferred_group TEXT NOT NULL DEFAULT ''",
+                                 "quality_warning TEXT NOT NULL DEFAULT ''")
+            old = old.replace("    start_mode TEXT NOT NULL DEFAULT 'legacy',\n", "")
+            old = old.replace("state TEXT NOT NULL DEFAULT 'pending', replacement_json TEXT NOT NULL DEFAULT '', selection_note TEXT NOT NULL DEFAULT '',\n    prepare_new INTEGER NOT NULL DEFAULT 0, name_checked INTEGER NOT NULL DEFAULT 0,",
+                              "state TEXT NOT NULL DEFAULT 'pending',")
+            old = old.replace("    speed_json TEXT NOT NULL DEFAULT '',\n", "")
+            with closing(sqlite3.connect(database)) as db:
+                db.executescript(old)
+                self.assertNotIn("start_mode", [row[1] for row in db.execute("PRAGMA table_info(subscriptions)")])
+                db.execute("""INSERT INTO subscriptions
+                    (id,media_id,title,media_json,season,start_ep,resolution,save_path,created,active,locked_resolution)
+                    VALUES(1,'series','Example','{}',2,1,'1080p','/downloads/Example',1,1,'1080p'),
+                          (2,'paused','Paused','{}',1,13,'','/downloads/Paused',2,0,''),
+                          (3,'pending','Pending','{}',1,NULL,'','/downloads/Pending',3,1,'')""")
+                db.execute("""INSERT INTO jobs
+                    (media_id,season,torrent_id,title,release_name,label,hash,save_path,created,updated,state)
+                    VALUES('series',2,10,'Example','release','2','hash','/downloads/Example',1,1,'sent')""")
+                db.execute("INSERT INTO episodes VALUES('series',2,2,1)")
+                db.commit()
+            store = Store(directory)
+            self.assertEqual(
+                [(s["start_mode"], s["start_ep"], s["active"], s["locked_resolution"])
+                 for s in store.dashboard()["subscriptions"]],
+                [("legacy", None, 1, ""), ("legacy", 13, 0, ""), ("legacy", 1, 1, "1080p")])
+            self.assertEqual(store.current(1)["preferred_group"], "")
+            self.assertEqual(store.covered(store.current(1)), {2})
+            history = store.dashboard()["history"]
+            self.assertEqual((history[0]["state"], history[0]["replacement_json"]), ("sent", ""))
+            self.assertEqual(store.rows("SELECT speed_json FROM jobs")[0]["speed_json"], "")
+
+    def test_video_rename_preserves_extension_and_refuses_shared_paths(self):
+        qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
+        current = [{"name": "Signal.S02E03.HHWEB.mkv"}]
+        other_files = [{"name": "unrelated.mkv"}]
+        def files(value):
+            return current if value == "one" else other_files
+        def rename(value, old, new):
+            self.assertEqual(value, "one")
+            self.assertEqual(current[0]["name"], old)
+            current[0]["name"] = new
+        qb.files = files
+        qb.find = lambda _: {"hash": "one", "save_path": "/shows"}
+        qb.find_many = lambda: {"one": {"hash": "one", "save_path": "/shows"},
+                               "two": {"hash": "two", "save_path": "/shows"}}
+        qb.rename_file = rename
+        self.assertEqual(qb.standardize_video("one", "第二个信号", 2, "3"), "")
+        self.assertEqual(current[0]["name"], "第二个信号 - S02E03.mkv")
+        current[0]["name"] = "Signal.S02E03.HHWEB.mkv"
+        other_files[0]["name"] = "Signal.S02E03.HHWEB.mkv"
+        self.assertIn("其他下载任务", qb.standardize_video("one", "第二个信号", 2, "3"))
+        self.assertEqual(current[0]["name"], "Signal.S02E03.HHWEB.mkv")
+        current[0]["name"] = other_files[0]["name"] = "第二个信号 - S02E03.mkv"
+        self.assertIn("其他下载任务", qb.standardize_video("one", "第二个信号", 2, "3"))
+
+    def test_video_rename_does_not_break_external_subtitles(self):
+        qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
+        qb.files = lambda _: [{"name": "episode.mp4"}, {"name": "episode.zh.srt"}]
+        self.assertIn("外置字幕", qb.standardize_video("one", "剧名", 1, "1"))
+
+    def test_multi_episode_video_names_keep_episode_numbers(self):
+        qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
+        files = [{"name": "pack/Test.S02E01-Group.mkv"}, {"name": "pack/Test.S02E02-Group.mkv"}]
+        qb.files = lambda _: files
+        qb.find = lambda _: {"hash": "one", "save_path": "/shows"}
+        qb.find_many = lambda: {"one": {"hash": "one", "save_path": "/shows"}}
+        qb.rename_file = lambda _, old, new: next(item for item in files if item["name"] == old).update(name=new)
+        self.assertEqual(qb.standardize_video("one", "第二个信号", 2, "1–2"), "")
+        self.assertEqual([item["name"] for item in files], ["第二个信号 - S02E01.mkv", "第二个信号 - S02E02.mkv"])
+
 
 if __name__ == "__main__":
     unittest.main()

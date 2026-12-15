@@ -52,10 +52,10 @@ class AgentOperations:
         media = self.store.cached_agent_media(media_id)
         if not media:
             raise Problem("搜索结果不存在或已过期，请重新搜索")
-        if mode not in ("future", "from"):
-            raise Problem("请选择只追新集或从指定集开始")
-        if mode == "future" and start is not None:
-            raise Problem("只追新集时起始集必须留空")
+        if mode not in ("future", "latest", "from"):
+            raise Problem("请选择只追后续更新、从最新一集开始或从指定集开始")
+        if mode in ("future", "latest") and start is not None:
+            raise Problem("只追后续更新或从最新一集开始时，起始集必须留空")
         if mode == "from" and (type(start) is not int or not 1 <= start <= 9999):
             raise Problem("从指定集开始时，起始集须为 1 至 9999")
         if type(directory_id) is not int or directory_id < 0:
@@ -65,7 +65,7 @@ class AgentOperations:
         if not directory:
             raise Problem("找不到选择的下载目录，请重新查询")
         path = series_folder_path(valid_path(directory["path"]), media["title"])
-        sub_id = self.app.subscribe_media(media, {"season": season, "start": start,
+        sub_id = self.app.subscribe_media(media, {"season": season, "mode": mode, "start": start,
                                                   "resolutions": resolutions, "save_path": path})
         return {"id": sub_id, "media_id": media_id, "title": media["title"], "season": season,
                 "mode": mode, "start": start, "resolutions": resolutions,

@@ -1,0 +1,12 @@
+services:
+  cola-follow:
+    environment:
+      COLA_BROWSE_ROOT: /browse
+      COLA_BROWSE_QB_ROOT: "${COLA_BROWSE_QB_ROOT:?请指定授权目录在 qBittorrent 中的绝对路径}"
+    volumes:
+      - type: bind
+        source: "${COLA_BROWSE_NAS_ROOT:?请指定要只读挂载的 NAS 文件夹绝对路径}"
+        target: /browse
+        read_only: true
+        bind:
+          create_host_path: false

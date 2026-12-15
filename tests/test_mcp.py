@@ -76,7 +76,10 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(duplicate.isError)
                     listed = await session.call_tool("list_subscriptions", {})
                     self.assertEqual(len(listed.structuredContent["subscriptions"]), 1)
-                    sub_id = listed.structuredContent["subscriptions"][0]["id"]
+                    sub = listed.structuredContent["subscriptions"][0]
+                    self.assertEqual(sub["start_mode"], "from")
+                    self.assertEqual(sub["start_ep"], 1)
+                    sub_id = sub["id"]
                     self.assertFalse((await session.call_tool("pause_subscription", {"subscription_id": sub_id})).isError)
                     self.assertFalse(self.store.current(sub_id)["active"])
                     self.assertFalse((await session.call_tool("resume_subscription", {"subscription_id": sub_id})).isError)
@@ -87,12 +90,34 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(row["operation"] == "create_subscription" and row["success"] for row in history), 1)
         self.assertTrue(all(row["name"] == "Hermes" for row in history))
 
+    async def test_latest_mode_and_start_validation(self):
+        self.store.cache_agent_media([MEDIA])
+        args = {"media_id": MEDIA["media_id"], "season": 1, "resolutions": [], "directory_id": 0}
+        async with self.asgi.inner.router.lifespan_context(self.asgi.inner):
+            async with streamable_http_client("http://cola/mcp", http_client=self.http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    for mode, start in (("future", 1), ("latest", 1), ("from", None), ("from", 0), ("from", 10000)):
+                        invalid = await session.call_tool("create_subscription", {**args, "mode": mode, "start": start})
+                        self.assertTrue(invalid.isError, (mode, start))
+                    self.assertEqual(self.store.dashboard()["subscriptions"], [])
+                    created = await session.call_tool("create_subscription", {**args, "mode": "latest", "start": None})
+                    self.assertFalse(created.isError, str(created))
+                    self.assertEqual(created.structuredContent["mode"], "latest")
+                    listed = await session.call_tool("list_subscriptions", {})
+                    sub = listed.structuredContent["subscriptions"][0]
+                    self.assertEqual(sub["start_mode"], "latest")
+                    self.assertIsNone(sub["start_ep"])
+
     async def test_cache_survives_application_restart(self):
         from app.agent import AgentOperations
         AgentOperations(self.application).search("测试剧", 1)
         restarted = Application(Store(self.tmp.name), "admin", site_factory=lambda _: FakeSite())
         result = AgentOperations(restarted).create(MEDIA["media_id"], 1, "future", None, [], 0)
         self.assertEqual(result["save_path"], "/downloads/电视剧/测试剧_第一季")
+        sub = self.store.current(result["id"])
+        self.assertEqual(sub["start_mode"], "future")
+        self.assertIsNone(sub["start_ep"])
 
 
 if __name__ == "__main__":

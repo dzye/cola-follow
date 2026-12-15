@@ -3,7 +3,7 @@ import { getIconLibrary, registerIconLibrary } from "../vendor/webawesome/chunks
 
 // Register before components upgrade. The built-in data: URLs cannot be fetched under our CSP.
 const system = getIconLibrary("system");
-const localIcons = new Set(["check", "chevron-down", "xmark"]);
+const localIcons = new Set(["check", "chevron-down", "chevron-right", "xmark"]);
 registerIconLibrary("system", {
   ...system,
   resolver(name, ...args) {

@@ -38,15 +38,18 @@ CREATE TABLE IF NOT EXISTS subscriptions(
     created REAL NOT NULL, active INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0,
     checked REAL, note TEXT NOT NULL DEFAULT '等待首次检查', failed INTEGER NOT NULL DEFAULT 0,
     retry_count INTEGER NOT NULL DEFAULT 0,
+    start_mode TEXT NOT NULL DEFAULT 'legacy',
     resolution_mode TEXT NOT NULL DEFAULT 'legacy', locked_resolution TEXT NOT NULL DEFAULT '',
-    quality_warning TEXT NOT NULL DEFAULT ''
+    quality_warning TEXT NOT NULL DEFAULT '', preferred_group TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS live_sub ON subscriptions(media_id, season) WHERE removed=0;
 CREATE TABLE IF NOT EXISTS jobs(
     id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, season INTEGER NOT NULL, torrent_id INTEGER NOT NULL,
     title TEXT NOT NULL, release_name TEXT NOT NULL, label TEXT NOT NULL, hash TEXT NOT NULL,
     save_path TEXT NOT NULL, actual_path TEXT NOT NULL DEFAULT '', layout_warning TEXT NOT NULL DEFAULT '',
-    state TEXT NOT NULL DEFAULT 'pending',
+    state TEXT NOT NULL DEFAULT 'pending', replacement_json TEXT NOT NULL DEFAULT '', selection_note TEXT NOT NULL DEFAULT '',
+    prepare_new INTEGER NOT NULL DEFAULT 0, name_checked INTEGER NOT NULL DEFAULT 0,
+    speed_json TEXT NOT NULL DEFAULT '',
     tried REAL NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS episodes(
@@ -54,7 +57,24 @@ CREATE TABLE IF NOT EXISTS episodes(
     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     PRIMARY KEY(media_id, season, n)
 );
+CREATE INDEX IF NOT EXISTS episodes_per_job ON episodes(job_id,n);
 CREATE INDEX IF NOT EXISTS job_queue ON jobs(media_id,season,state);
+CREATE TABLE IF NOT EXISTS cleanup_rules(
+    subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id),
+    days INTEGER NOT NULL, keep INTEGER NOT NULL, seed_hours INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1
+);
+-- A legacy association permits preview only. It never grants deletion authority.
+CREATE TABLE IF NOT EXISTS cleanup_files(
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+    included INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, extend_until REAL,
+    owner_tag TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '',
+    downloader TEXT NOT NULL DEFAULT '', registered_hash TEXT NOT NULL DEFAULT '',
+    legacy INTEGER NOT NULL DEFAULT 0, piece_length INTEGER, pieces_digest TEXT, snapshot TEXT, reason TEXT NOT NULL DEFAULT '', free_before INTEGER,
+    requested REAL, deleted REAL, freed_bytes INTEGER
+);
+CREATE INDEX IF NOT EXISTS cleanup_by_sub ON cleanup_files(subscription_id, job_id);
 """
 
 
@@ -66,7 +86,19 @@ class Store:
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            # Existing subscriptions get the initial preset for FUTURE reservations only.
+            # Never attach jobs from removed/recreated subscriptions or imported qB tasks.
+            db.execute("""INSERT OR IGNORE INTO cleanup_files(job_id,subscription_id,included,legacy)
+                SELECT j.id,s.id,j.tried=0,j.tried>0 FROM subscriptions s JOIN jobs j
+                ON j.media_id=s.media_id AND j.season=s.season AND j.created>=s.created
+                WHERE s.removed=0 AND (j.state='pending' OR (j.state='sent' AND j.tried>0)) AND s.save_path=j.save_path
+                AND NOT EXISTS (SELECT 1 FROM cleanup_rules WHERE subscription_id=s.id)""")
+            db.execute("""INSERT OR IGNORE INTO cleanup_rules(subscription_id,days,keep,seed_hours)
+                          SELECT id,30,0,0 FROM subscriptions WHERE removed=0""")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(subscriptions)")}
+            if "start_mode" not in columns:
+                # An existing start_ep may be user-selected or computed. Never infer or reset it.
+                db.execute("ALTER TABLE subscriptions ADD COLUMN start_mode TEXT NOT NULL DEFAULT 'legacy'")
             if "resolution_mode" not in columns:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN resolution_mode TEXT NOT NULL DEFAULT 'legacy'")
             if "locked_resolution" not in columns:
@@ -75,9 +107,21 @@ class Store:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN quality_warning TEXT NOT NULL DEFAULT ''")
             if "retry_count" not in columns:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
+            if "preferred_group" not in columns:
+                db.execute("ALTER TABLE subscriptions ADD COLUMN preferred_group TEXT NOT NULL DEFAULT ''")
             job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
             if "layout_warning" not in job_columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN layout_warning TEXT NOT NULL DEFAULT ''")
+            if "replacement_json" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN replacement_json TEXT NOT NULL DEFAULT ''")
+            if "selection_note" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN selection_note TEXT NOT NULL DEFAULT ''")
+            if "prepare_new" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN prepare_new INTEGER NOT NULL DEFAULT 0")
+            if "name_checked" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN name_checked INTEGER NOT NULL DEFAULT 0")
+            if "speed_json" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN speed_json TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def db(self):
@@ -215,14 +259,25 @@ class Store:
                          (media_id, time.time() - 86400))
         return json.loads(rows[0]["media_json"]) if rows else None
 
-    def add_sub(self, media, season, start, resolutions, path):
+    def add_sub(self, media, season, start, resolutions, path, cleanup=None, *, start_mode=None):
+        if start_mode is None:
+            # Older clients only sent start (null for future, a number for from).
+            start_mode = "future" if start is None else "from"
+        if start_mode not in ("future", "latest", "from") or (start_mode == "from") != (start is not None):
+            raise Problem("请检查追更方式和起始集，只有从指定集开始时需要填写起始集")
         resolution = ",".join(resolutions)
         try:
-            return self.write("""
-                INSERT INTO subscriptions(media_id,title,media_json,season,start_ep,resolution,save_path,created,
-                                          resolution_mode,locked_resolution)
-                VALUES (?,?,?,?,?,?,?,?, 'consistent', '')
-            """, (media["media_id"], media["title"], json.dumps(media), season, start, resolution, path, time.time()))
+            with self.db() as db:
+                sid = db.execute("""
+                    INSERT INTO subscriptions(media_id,title,media_json,season,start_mode,start_ep,resolution,save_path,created,
+                                              resolution_mode,locked_resolution)
+                    VALUES (?,?,?,?,?,?,?,?,?, 'consistent', '')
+                """, (media["media_id"], media["title"], json.dumps(media), season, start_mode, start,
+                      resolution, path, time.time())).lastrowid
+                policy = cleanup or {"days": 30, "keep": 0, "seed_hours": 0}
+                db.execute("INSERT INTO cleanup_rules(subscription_id,days,keep,seed_hours) VALUES(?,?,?,?)",
+                           (sid, policy["days"], policy["keep"], policy["seed_hours"]))
+                return sid
         except sqlite3.IntegrityError:
             raise Problem("已经订阅了这部剧的这一季") from None
 
@@ -243,14 +298,14 @@ class Store:
 
     def dashboard(self):
         subs = self.rows("""
-            SELECT s.id,s.title,s.media_id,s.season,s.start_ep,s.resolution,s.resolution_mode,
-                   s.locked_resolution,s.quality_warning,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
+            SELECT s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
+                   s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
               (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
             FROM subscriptions s WHERE s.removed=0 ORDER BY s.id DESC
         """)
         history = self.rows("""
-            SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,updated
+            SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,updated,replacement_json,selection_note,prepare_new
             FROM jobs ORDER BY updated DESC,id DESC LIMIT 50
         """)
         return {"subscriptions": subs, "history": history}
@@ -273,6 +328,9 @@ class Store:
                 """, (sub["media_id"], sub["season"], release["id"], sub["title"], release["release_name"],
                       label, hash_value, sub["save_path"], now, now))
                 job_id = cursor.lastrowid
+                db.execute("""INSERT INTO cleanup_files(job_id,subscription_id,included)
+                              VALUES(?,?,EXISTS(SELECT 1 FROM cleanup_rules WHERE subscription_id=? AND days>0))""",
+                           (job_id, sub["id"], sub["id"]))
                 db.executemany("INSERT INTO episodes VALUES(?,?,?,?)",
                                ((sub["media_id"], sub["season"], n, job_id) for n in numbers))
                 return dict(db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())

@@ -116,17 +116,18 @@ def make_mcp_app(app):
 
     @server.tool(annotations=read_only)
     async def list_subscriptions(ctx: Context) -> dict[str, Any]:
-        """查询现有订阅、状态和保存路径；确认是否已订阅或写入结果不明时使用。"""
+        """查询现有订阅、起始方式、状态和保存路径。start_mode 为 legacy 表示原起始方式未知，起始集以 start_ep 为准。"""
         return await invoke(ctx, "list_subscriptions", "", operations.subscriptions)
 
     @server.tool(annotations=write_once)
-    async def create_subscription(media_id: str, season: int, mode: Literal["future", "from"],
+    async def create_subscription(media_id: str, season: int, mode: Literal["future", "latest", "from"],
                                   start: int | None,
                                   resolutions: list[Literal["2160p", "1080p", "1080i", "720p", "576p", "576i", "480p", "480i"]],
                                   directory_id: int, ctx: Context) -> dict[str, Any]:
         """创建一季订阅。先搜索、查目录并请用户确认全部参数。
 
-        mode=future 表示只追新集，此时 start 必须为 null；mode=from 表示从指定集补齐，start 为起始集。
+        mode=future 只追后续更新（网页默认，不含订阅时的最新集），mode=latest 从订阅时的最新一集开始（含当前集）。
+        这两种方式的 start 必须为 null。mode=from 从指定集开始（含已发布），start 为 1 至 9999 的起始集号。
         resolutions 为空数组表示不限；否则按画质由高到低选择起始集实际存在的档位并锁定整季。
         directory_id 来自 list_directories；Cola 自动创建剧名子目录。创建后可能触发下载。
         """

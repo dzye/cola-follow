@@ -1,6 +1,6 @@
 # 可乐追剧 MCP：实现和接入说明
 
-本文对应 Docker Hub 的 `mikey9302/cola-follow:1.3.0`；1.2.0 起支持 MCP。旧的 `dist/` 安装包以及 1.1.0 和更早的镜像不包含 MCP。发布镜像不会自动更新 NAS 上正在运行的容器。
+本文的部署示例使用 Docker Hub 的 `mikey9302/cola-follow:1.4.0`。1.4.0 新增了含当前集的 `latest` 模式。使用前请查看 `create_subscription` 的 `mode` 参数是否列出 `latest`，1.3.0 只支持 `future` 和 `from`。1.2.0 起支持 MCP。旧的 `dist/` 安装包以及 1.1.0 和更早的镜像不包含 MCP。发布镜像不会自动更新 NAS 上正在运行的容器。
 
 ## 第一步：理解各部分
 
@@ -18,9 +18,9 @@ COLAPT → Cola 定时检查 → qBittorrent
 
 ## 第二步：准备支持 MCP 的镜像
 
-在飞牛 Docker 的镜像仓库下载 `mikey9302/cola-follow:1.3.0`，或使用本仓库的 `compose.hub.yaml`。镜像支持 `linux/amd64` 和 `linux/arm64`。网页端口为 8787，MCP 端口为 8788。
+在飞牛 Docker 的镜像仓库下载 `mikey9302/cola-follow:1.4.0`，或使用本仓库的 `compose.hub.yaml`。镜像支持 `linux/amd64` 和 `linux/arm64`。网页端口为 8787，MCP 端口为 8788。
 
-升级已有容器前，先确认并备份现有的数据卷或绑定目录。若原容器使用 `cola-follow-data` 卷，请继续映射该卷到 `/data`。最好编辑原有的 Compose 项目，把镜像改为 `mikey9302/cola-follow:1.3.0`，增加 `8788:8788` 映射，再拉取并重新创建该容器。不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。若原来映射的是其他卷或本地目录，必须保留原来的映射，不要直接换成示例卷名。
+升级已有容器前，先确认并备份现有的数据卷或绑定目录。若原容器使用 `cola-follow-data` 卷，请继续映射该卷到 `/data`。最好编辑原有的 Compose 项目，把镜像改为 `mikey9302/cola-follow:1.4.0`，增加 `8788:8788` 映射，再拉取并重新创建该容器。不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。若原来映射的是其他卷或本地目录，必须保留原来的映射，不要直接换成示例卷名。
 
 源码的 `Dockerfile` 在构建时安装 `requirements.txt` 中固定版本的 MCP SDK 及其依赖，镜像运行时无需下载这些依赖。开发用的 `compose.yaml` 使用本地镜像 `cola-follow:mcp-dev`，映射网页 8787 和 MCP 8788。
 
@@ -72,7 +72,7 @@ mcp_servers:
 
 将项目中的 `skills/cola-follow/SKILL.md` 复制到 Hermes 实例的 `~/.hermes/skills/cola-follow/SKILL.md`，然后刷新 Skills 或开始新会话。1.2.0 及之后的镜像内也包含 `/opt/cola/skills/cola-follow/SKILL.md`，可用 Docker 文件复制功能取出。Skill 不包含令牌。对应路径在容器中的位置取决于 Hermes 的卷映射；不要把文件放到一个重建容器后会消失的位置。
 
-可以先对 Hermes 说：“请使用 cola-follow 技能，搜索《某部剧》，让我选择一季后再订阅。” Hermes 应先搜索作品和目录，明确季号、追新或起始集、清晰度、父目录，复述后等待确认。
+可以先对 Hermes 说：“请使用 cola-follow 技能，搜索《某部剧》，让我选择一季后再订阅。” Hermes 应先搜索作品和目录，明确季号、起始方式、清晰度和父目录，复述后等待确认。
 
 ## 工具与实现对应关系
 
@@ -85,6 +85,16 @@ mcp_servers:
 | `pause_subscription` | 暂停现有订阅 | 是 |
 | `resume_subscription` | 恢复现有订阅 | 是 |
 
+`create_subscription` 需要明确传入 `mode` 和 `start`。假设订阅时站内已发布至第 12 集，各选项的行为如下。
+
+| 追更方式 | `mode` | `start` | 首次检查及后续行为 |
+| --- | --- | --- | --- |
+| 只追后续更新（不含当前集，网页默认） | `future` | `null` | 从第 13 集起追更 |
+| 从最新一集开始（含当前集） | `latest` | `null` | 先尝试下载第 12 集，继续追更第 13 集及后续集数 |
+| 从指定集开始（含已发布） | `from` | 1 至 9999 的整数 | 填 `8` 时从第 8 集补齐并继续追更 |
+
+`list_subscriptions` 返回起始方式 `start_mode` 与实际起始集 `start_ep`。自动确定起点时，首次完整检查前 `start_ep` 可能为 `null`。旧订阅的 `start_mode` 为 `legacy`，保留原有起点，不能根据集号推断原先的选项。
+
 订阅使用作品 ID 与季号去重。站点已标注季号时，提交的季号必须与站点一致。只能选择 Cola 已配置的父目录，Cola 根据剧名生成子目录；Agent 不能直接指定任意文件路径。清晰度为空数组表示不限，具体锁定行为与网页一致。查询结果过期时重新搜索。调用创建或恢复时如果超时，应先查询现有订阅，再考虑重试。
 
 核心代码位于 `app/mcp_server.py`（协议、令牌认证和工具定义）、`app/agent.py`（Agent 业务适配）、`app/server.py`（网页 API 和共享订阅校验）、`app/state.py`（令牌摘要、搜索缓存和操作记录）。
@@ -95,6 +105,6 @@ mcp_servers:
 - **401**：核对令牌是否完整、环境变量是否被 Hermes 加载、令牌是否已撤销。不要把令牌粘贴到聊天记录或日志中。
 - **403**：此 MCP 接口拒绝带 `Origin` 的浏览器请求；请用 Agent 的服务器端 MCP 客户端连接。
 - **没有搜索结果或订阅失败**：先在 Cola 网页确认 COLAPT 与 qBittorrent 已配置，作品和季号正确。
-- **已经创建但下载器没有任务**：创建订阅不等于立即下载。只追新集会先确定起点；还要看站点是否有符合季集与清晰度条件的新版本，以及 Cola 的订阅状态。
+- **已经创建但下载器没有任务**：先用 `list_subscriptions` 查看实际起始集和检查结果。`future` 会等待下一集，`latest` 会尝试下载订阅时的最新一集。还要检查是否有符合季集、清晰度和做种条件的版本。
 
 参考：[MCP Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)、[Hermes MCP 配置](https://hermesagent.com/docs/user-guide/features/mcp)、[Hermes Skills 说明](https://hermesagent.com/docs/user-guide/features/skills)。

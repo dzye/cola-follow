@@ -50,7 +50,7 @@
         <section class="panel">
           <div class="section-head"><h2>我的订阅</h2><span id="sub-count" class="count"></span></div>
           <div id="subscriptions"></div>
-          <p id="selection-rule" class="hint" hidden>已提交的剧集可在“下载记录”中查看进度。暂停追更不会停止下载器中的任务。</p>
+          <p id="selection-rule" class="hint" hidden>单集无做种或持续低速时会自动查找其他版本。已完成、排队或手动停止的任务不会更换。</p>
         </section>
         <section class="panel">
           <div class="section-head"><h2>下载记录</h2><span class="section-note">最近 50 个任务</span></div>
@@ -65,8 +65,11 @@
             <form id="directory-form" class="settings-form">
               <fieldset><legend id="directory-form-title">添加目录</legend>
                 <wa-input name="name" label="目录名称" maxlength="80" placeholder="例如：电视剧、番剧、纪录片" required></wa-input>
-                <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
-                <p class="hint">请填写 qBittorrent 容器内的绝对路径。</p>
+                <div class="folder-field">
+                  <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
+                  <wa-button id="browse-preset" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
+                </div>
+                <p class="hint">选择已授权的文件夹，或手动填写 qBittorrent 里的绝对路径。</p>
                 <div class="form-foot"><wa-button id="directory-submit" class="primary" appearance="filled" variant="brand" type="submit">添加目录</wa-button>
                   <wa-button id="directory-cancel" appearance="outlined" type="button" hidden>取消编辑</wa-button>
                   <span id="directory-msg" role="status"></span></div>
@@ -95,7 +98,10 @@
                 <wa-input name="qb_user" label="用户名" autocomplete="off"></wa-input>
                 <wa-input name="qb_pass" label="密码" type="password" autocomplete="new-password" maxlength="2048"></wa-input>
               </div>
-              <wa-input name="save_path" label="默认保存目录" placeholder="/downloads/电视剧" required></wa-input>
+              <div class="folder-field">
+                <wa-input name="save_path" label="默认保存目录" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
+                <wa-button id="browse-default" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
+              </div>
               <p class="hint">使用 qBittorrent 里看到的目录。添加订阅时可以为每部剧单独指定。</p>
             </fieldset>
             <fieldset class="panel"><legend>自动检查</legend>
@@ -168,24 +174,91 @@
           <wa-checkbox name="resolutions" value="480i">480i</wa-checkbox>
         </div>
       </fieldset>
-      <p class="hint">未勾选时不限清晰度，起始集确定后锁定整季画质。同一集有多种可选画质时优先选择较高的一档。</p>
-      <wa-select id="mode" label="从哪里开始">
-        <wa-option value="future" selected>只追新集</wa-option>
+      <p class="hint">未勾选时不限清晰度，起始集确定后锁定整季画质。优先选有做种的版本，并尽量沿用同一发布组。</p>
+      <wa-select id="mode" name="mode" label="从哪里开始" value="future" required>
+        <wa-option value="future" selected>只追后续更新（不含当前集）</wa-option>
+        <wa-option value="latest">从最新一集开始（含当前集）</wa-option>
         <wa-option value="from">从指定集开始（含已发布）</wa-option>
       </wa-select>
-      <p id="mode-hint" class="hint">以订阅时站内已发布的最高集数为起点，追踪之后的集数。</p>
-      <div id="start-label" hidden><wa-input id="start-input" name="start" label="起始集" type="number" min="1" max="9999" value="1"></wa-input></div>
-      <wa-select id="directory-picker" label="选择剧集父目录"></wa-select>
+      <p id="mode-hint" class="hint" aria-live="polite"></p>
+      <div id="start-label" hidden><wa-input id="start-input" name="start" label="起始集" type="number" min="1" max="9999" value="1" required disabled></wa-input></div>
+      <div class="folder-field">
+        <wa-select id="directory-picker" label="选择剧集父目录"></wa-select>
+        <wa-button id="browse-subscription" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
+      </div>
       <wa-input id="subscription-path" name="save_path" label="本次订阅的最终目录" required placeholder="/downloads/电视剧/剧名"></wa-input>
-      <p class="hint">每集都保存到所选父目录下的剧名文件夹。可直接修改最终目录。</p>
+      <p class="hint">默认在父目录下追加剧名。已有剧集文件夹时，可直接选择或修改最终目录。</p>
       <wa-button id="layout-help-toggle" class="disclosure" appearance="plain" type="button" aria-controls="layout-help" aria-expanded="false"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>文件整理规则</wa-button>
       <p id="layout-help" class="hint" hidden>qBittorrent 5 及以上版本会关闭额外的顶层子目录，将种子子目录中的文件移至剧名文件夹。文件名会加上剧名、季集号和原目录信息，以免重名。整理失败时请查看“下载记录”。</p>
+      <div id="new-cleanup"></div>
       <p id="sub-error" class="error" role="alert"></p>
       <wa-button class="primary" appearance="filled" variant="brand" type="submit">确认订阅</wa-button>
     </form>
   </wa-dialog>
+  <template id="cleanup-fields">
+    <wa-select class="cleanup-days" label="本季每集保留时间" value="30">
+      <wa-option value="0">不自动删除</wa-option>
+      <wa-option value="3">3 天</wa-option>
+      <wa-option value="7">7 天</wa-option>
+      <wa-option value="15">15 天</wa-option>
+      <wa-option value="30" selected>30 天</wa-option>
+      <wa-option value="60">60 天</wa-option>
+      <wa-option value="90">90 天</wa-option>
+      <wa-option value="custom">自定义</wa-option>
+    </wa-select>
+    <wa-input class="cleanup-custom" label="自定义保留天数" type="number" min="1" max="3650" step="1" required hidden disabled></wa-input>
+    <p class="cleanup-hint hint" hidden></p>
+    <div class="cleanup-options" hidden>
+      <div class="cleanup-limits">
+        <wa-input class="cleanup-keep" label="保留最新（集）" type="number" min="0" max="999" step="1" value="0" required></wa-input>
+        <wa-input class="cleanup-seed" label="最少做种（小时）" type="number" min="0" max="8760" step="1" value="0" required></wa-input>
+      </div>
+      <p class="hint">每集下载完成后单独计时。最新集数和做种时长填 0 表示不限制。</p>
+      <p class="cleanup-notice">到期后会删除 qBittorrent 任务和 NAS 上的对应文件，无法撤销。暂停追更后仍会清理。</p>
+    </div>
+  </template>
+  <wa-dialog id="cleanup-dialog" label="管理订阅">
+    <h3 id="cleanup-title"></h3>
+    <form id="cleanup-form">
+      <div id="cleanup-settings"></div>
+      <wa-checkbox id="cleanup-history" hidden>将符合条件的历史单集也纳入清理</wa-checkbox>
+    </form>
+    <div class="section-head cleanup-heading">
+      <h3>本季清理计划</h3><span class="count" id="cleanup-count"></span>
+    </div>
+    <p id="cleanup-summary" class="hint"></p>
+    <div id="cleanup-items"></div>
+    <span id="cleanup-msg" role="status" slot="footer"></span>
+    <wa-button id="cleanup-close" slot="footer" appearance="outlined" type="button">关闭</wa-button>
+    <wa-button id="cleanup-save" slot="footer" appearance="filled" variant="brand" class="primary" type="button">保存设置</wa-button>
+  </wa-dialog>
+  <wa-dialog id="folder-dialog" label="选择 NAS 文件夹">
+    <div id="folder-setup" hidden>
+      <p>尚未授权 NAS 文件夹。可在 Docker 中为 Cola 设置只读访问，也可以继续手填路径。</p>
+      <ol>
+        <li>只将要浏览的父目录挂载到 Cola 容器的 <code>/browse</code>，设为只读。</li>
+        <li>设置 <code>COLA_BROWSE_ROOT=/browse</code>，将 <code>COLA_BROWSE_QB_ROOT</code> 设为该目录在 qBittorrent 中的路径，例如 <code>/downloads/电视剧</code>。</li>
+        <li>保留原数据卷，重新创建容器后刷新页面。</li>
+      </ol>
+    </div>
+    <div class="folder-tools">
+      <p class="hint">点箭头展开，点名称选中。</p>
+      <wa-button id="folder-refresh" appearance="plain" type="button">刷新</wa-button>
+    </div>
+    <p id="folder-message" class="hint" role="status"></p>
+    <div id="folder-list"></div>
+    <wa-checkbox id="folder-append" hidden>在所选目录下追加剧名文件夹</wa-checkbox>
+    <div id="folder-preview" aria-live="polite">
+      <p>qBittorrent 保存路径</p>
+      <p id="folder-path" class="path"></p>
+    </div>
+    <wa-button id="folder-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>
+    <wa-button id="folder-accept" class="primary" slot="footer" appearance="filled" variant="brand" type="button" disabled>使用此目录</wa-button>
+  </wa-dialog>
   <wa-dialog id="confirm-dialog" label="确认操作" class="confirm-dialog">
     <p id="confirm-message" class="confirm-message"></p>
+    <div id="confirm-items" hidden></div>
+    <wa-input id="extend-days" label="延期天数" type="number" min="1" max="3650" step="1" value="7" required hidden></wa-input>
     <wa-button id="confirm-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>
     <wa-button id="confirm-accept" class="primary" slot="footer" appearance="filled" variant="brand" type="button">确认</wa-button>
   </wa-dialog>

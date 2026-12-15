@@ -14,7 +14,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .clients import Cola, Problem, QB, valid_path, valid_qb_url
+from .cleanup import policy
 from .episodes import linked_season, number
+from .folders import list_folders
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -25,7 +27,7 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
           "/icons/register.js": ("icons/register.js", "text/javascript; charset=utf-8"),
           **{f"/icons/{name}.svg": (f"icons/{name}.svg", "image/svg+xml")
-             for name in ("check", "chevron-down", "xmark")},
+             for name in ("check", "chevron-down", "chevron-right", "xmark")},
           "/style.css": ("style.css", "text/css; charset=utf-8")}
 PASSWORD_ITERATIONS = 310_000
 SESSION_DEFAULT_IDLE = 12 * 60 * 60
@@ -97,6 +99,7 @@ class Application:
         self.store, self.password = store, password
         self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
         self.tracker = Tracker(store, site_factory, qb_factory)
+        self.cleanup = self.tracker.cleanup
         self.site_factory, self.qb_factory = site_factory, qb_factory
         self.results = {}
         self.lock = threading.Lock()
@@ -158,13 +161,18 @@ class Application:
         visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
                         "has_pass": bool(config.get("qb_pass"))})
         result = self.store.dashboard()
+        self.cleanup.dashboard(result)
         hashes = [job["hash"] for job in result["history"] if job["state"] in ("sent", "existing")]
         statuses, checked, failed = self.tracker.download_statuses(config, hashes)
         for job in result["history"]:
-            job["download"] = statuses.get(job.pop("hash"))
+            value = job.pop("hash")
+            job["download"] = statuses.get(value) if job["state"] in ("sent", "existing") else None
             job["download_checked"] = checked
             job["download_stale"] = failed
+            replacement, preparing = job.pop("replacement_json"), job.pop("prepare_new")
+            job["reselecting"] = bool(replacement or preparing)
         return {**result, **self.tracker.status(), "configured": bool(config),
+                "folder_browsing": bool(os.getenv("COLA_BROWSE_ROOT") and os.getenv("COLA_BROWSE_QB_ROOT")),
                 "settings": visible, "directories": self.store.directories(),
                 "agent_tokens": self.store.agent_tokens(), "agent_audit": self.store.agent_audit(),
                 "mcp_port": int(os.getenv("MCP_PORT", "8788"))}
@@ -187,6 +195,7 @@ class Application:
 
     def subscribe_media(self, media, data):
         season = number(data.get("season"))
+        mode = field(data, "mode", 16) if "mode" in data else None
         start = None if data.get("start") is None else number(data.get("start"))
         resolutions = data.get("resolutions")
         if (season is None or (data.get("start") is not None and not start)
@@ -197,7 +206,9 @@ class Application:
         if linked is not None and linked != season:
             raise Problem("季号与站点作品信息不一致，请重新选择作品")
         resolutions = sorted(set(resolutions), key=RESOLUTIONS[1:].index)
-        sub_id = self.store.add_sub(media, season, start, resolutions, valid_path(field(data, "save_path", 1024)))
+        sub_id = self.store.add_sub(media, season, start, resolutions, valid_path(field(data, "save_path", 1024)),
+                                    cleanup=policy(data["cleanup"]) if "cleanup" in data else None,
+                                    start_mode=mode)
         self.tracker.wake.set()
         return sub_id
 
@@ -242,7 +253,8 @@ class Application:
         self.site_factory(key).page({"view": "torrents", "category": "tv"}, 1, 1)
         downloader = self.qb_factory(config)
         downloader.login()
-        self.store.save_config(config)
+        with self.cleanup.lock:
+            self.store.save_config(config)
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"
         if getattr(downloader, "version", (0, 0)) < (5, 0):
@@ -250,12 +262,16 @@ class Application:
         return {"message": message}
 
     def action(self, route, data):
+        if route == "/api/cleanup":
+            return self.cleanup.action(data)
         if route == "/api/agent-token":
             return self.agent_token_action(data)
         if route == "/api/settings":
             return self.connection(data)
         if route == "/api/directory":
             return self.directory_action(data)
+        if route == "/api/folders":
+            return list_folders(field(data, "path", 1024))
         cfg = self.store.config()
         if not cfg:
             raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")
@@ -287,7 +303,8 @@ class Application:
                 if action == "resume":
                     self.tracker.wake.set()
             elif action == "remove":
-                self.store.write("UPDATE subscriptions SET removed=1,active=0 WHERE id=?", (sub_id,))
+                with self.cleanup.lock:
+                    self.store.write("UPDATE subscriptions SET removed=1,active=0 WHERE id=?", (sub_id,))
             else:
                 raise Problem("未知的订阅操作")
             return {}
@@ -403,10 +420,16 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(500, {"error": "处理请求时出错，请检查容器日志"})
 
 
+class ColaServer(ThreadingHTTPServer):
+    # A cold page load requests dozens of self-hosted component modules in parallel.
+    request_queue_size = 128
+
+
 def serve(app, host, port):
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = ColaServer((host, port), Handler)
     server.application = app
     threading.Thread(target=app.tracker.run_forever, daemon=True, name="cola-poller").start()
+    threading.Thread(target=app.cleanup.run_forever, daemon=True, name="cola-cleanup").start()
     print(f"可乐追剧已启动，端口 {port}", flush=True)
     server.serve_forever()
 

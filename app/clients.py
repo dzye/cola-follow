@@ -9,7 +9,10 @@ import threading
 import time
 from collections import deque
 from http.client import HTTPException
+from pathlib import PurePosixPath
 from urllib import error, parse, request
+
+from .episodes import coverage, episode_range
 
 
 SITE = "https://www.colapt.com"
@@ -201,6 +204,14 @@ def info_hash(value):
     return value if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value) else ""
 
 
+def standard_video_name(title, season, episode, extension):
+    safe_title = re.sub(r"[\\/:*?\"<>|\x00-\x1f\x7f]", "_", str(title or "剧集")).strip(" .") or "剧集"
+    suffix = f" - S{int(season):02d}E{episode:02d}{extension}"
+    limit = 220 - len(suffix.encode("utf-8"))
+    short_title = safe_title.encode("utf-8")[:limit].decode("utf-8", "ignore")
+    return (short_title or "剧集") + suffix
+
+
 class QB:
     def __init__(self, config):
         self.base = valid_qb_url(config["qb_url"])
@@ -254,6 +265,71 @@ class QB:
                 if value and (wanted is None or value in wanted):
                     result[value] = row
         return result
+
+    def all_for_cleanup(self):
+        """Ownership checks must also see invalid rows, not just indexed hashes."""
+        self.login()
+        rows = decode(self.call("torrents/info"), "qBittorrent")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and info_hash(r.get("hash")) for r in rows):
+            raise Problem("无法核对全部下载任务，已跳过清理")
+        return rows
+
+    def files(self, hash_value):
+        self.login()
+        items = decode(self.call("torrents/files?" + parse.urlencode({"hash": hash_value})), "qBittorrent")
+        if not isinstance(items, list):
+            raise Problem("qBittorrent 文件清单格式异常", "qb_error")
+        return items
+
+    def download_limit(self):
+        """Return the effective global download limit in bytes/s, or fail closed."""
+        self.login()
+        value = self.call("transfer/downloadLimit").strip()
+        if not re.fullmatch(rb"\d+", value):
+            raise Problem("qBittorrent 未返回可确认的下载限速", "qb_error")
+        return int(value)
+
+    def stop(self, hash_value):
+        self.login()
+        endpoint = "torrents/stop" if self.version >= (5, 0) else "torrents/pause"
+        self.call(endpoint, parse.urlencode({"hashes": hash_value}).encode(), "application/x-www-form-urlencoded")
+
+    def start(self, hash_value):
+        self.login()
+        endpoint = "torrents/start" if self.version >= (5, 0) else "torrents/resume"
+        self.call(endpoint, parse.urlencode({"hashes": hash_value}).encode(), "application/x-www-form-urlencoded")
+
+    def remove_without_files(self, hash_value):
+        self.login()
+        self.call("torrents/delete", parse.urlencode({"hashes": hash_value, "deleteFiles": "false"}).encode(),
+                  "application/x-www-form-urlencoded")
+
+    def export_torrent(self, hash_value):
+        self.login()
+        return self.call("torrents/export?" + parse.urlencode({"hash": hash_value}))
+
+    def mark_for_cleanup(self, hash_value, tag):
+        if not hash_value or info_hash(hash_value) != hash_value or not re.fullmatch(r"cola-[a-f0-9]{32}", tag):
+            raise Problem("历史任务标识无效")
+        self.login()
+        self.call("torrents/addTags", parse.urlencode({"hashes": hash_value, "tags": tag}).encode(),
+                  "application/x-www-form-urlencoded")
+
+    def remove_with_files(self, hash_value):
+        # Absolutely no lists, partial hashes or qB's special "all" value.
+        if not hash_value or info_hash(hash_value) != hash_value:
+            raise Problem("拒绝清理无效的任务编号")
+        self.login()
+        result = self.call("torrents/delete", parse.urlencode({"hashes": hash_value, "deleteFiles": "true"}).encode(),
+                           "application/x-www-form-urlencoded")
+        if result.strip().lower().startswith(b"fails"):
+            raise Problem("下载器未接受清理请求")
+
+    def rename_file(self, hash_value, old_path, new_path):
+        payload = parse.urlencode({"hash": hash_value, "oldPath": old_path, "newPath": new_path}).encode()
+        result = self.call("torrents/renameFile", payload, "application/x-www-form-urlencoded")
+        if result.strip().lower().startswith(b"fails"):
+            raise Problem("qBittorrent 未接受文件重命名", "qb_error")
 
     def flatten_files(self, hash_value, title, season, label):
         """Move nested torrent entries to its save-path root via qB's API."""
@@ -309,14 +385,88 @@ class QB:
             return f"有 {warnings} 个文件未能展平；请检查 qBittorrent 中此任务的文件路径"
         return ""
 
-    def add(self, torrent, save_path):
+    def standardize_video(self, hash_value, title, season, label):
+        """Rename videos only when every file maps unambiguously to one episode."""
+        episodes = episode_range(label)
+        if not episodes:
+            return "季集范围不明确，未自动重命名"
+        try:
+            files = self.files(hash_value)
+        except Problem:
+            return "qB 未返回文件清单，视频文件名未统一"
+        video_exts = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm"}
+        videos = [entry.get("name") for entry in files if isinstance(entry, dict)
+                  and isinstance(entry.get("name"), str)
+                  and os.path.splitext(entry["name"])[1].lower() in video_exts]
+        if len(videos) != len(episodes):
+            return "视频文件与集数无法一一对应，未自动重命名"
+        # External subtitle/sidecar names can depend on the old video name.
+        if any(isinstance(entry, dict) and str(entry.get("name", "")).lower().endswith(
+                (".srt", ".ass", ".ssa", ".sub", ".vtt")) for entry in files):
+            return "种子含外置字幕，未自动修改视频文件名"
+        renames, mapped = [], set()
+        for name in videos:
+            old = name.replace("\\", "/")
+            path = PurePosixPath(old)
+            if path.is_absolute() or ".." in path.parts:
+                return "视频文件路径异常，未自动重命名"
+            found = episodes if len(episodes) == 1 else coverage({"release_name": path.name}, {}, int(season))
+            if len(found) != 1 or not found.issubset(episodes) or found & mapped:
+                return "视频文件与集数无法一一对应，未自动重命名"
+            episode = next(iter(found))
+            mapped.add(episode)
+            new = standard_video_name(title, season, episode, os.path.splitext(path.name)[1])
+            renames.append((old, new))
+        if mapped != episodes:
+            return "视频文件与集数无法一一对应，未自动重命名"
+        names = {str(entry.get("name", "")).replace("\\", "/") for entry in files if isinstance(entry, dict)}
+        if any(new in names and new != old for old, new in renames):
+            return "目标文件名已在种子中使用，未自动重命名"
+        try:
+            current_torrent = self.find(hash_value)
+            if not current_torrent:
+                return "找不到下载任务，视频文件名未统一"
+            all_torrents = {str(row.get("hash") or ""): row for row in self.find_many().values()
+                            if isinstance(row, dict)}
+            for other_hash, other in all_torrents.items():
+                same_torrent = hash_value in {str(other.get(key) or "").lower() for key in ("hash", "infohash_v1", "infohash_v2")}
+                if (not other_hash or same_torrent
+                        or other.get("save_path") != current_torrent.get("save_path")):
+                    continue
+                other_names = {str(entry.get("name") or "").replace("\\", "/").casefold()
+                               for entry in self.files(other_hash) if isinstance(entry, dict)}
+                if any(old.casefold() in other_names or new.casefold() in other_names for old, new in renames):
+                    return "文件被其他下载任务使用或目标文件名冲突，未自动重命名"
+            for old, new in renames:
+                if old == new:
+                    continue
+                self.rename_file(hash_value, old, new)
+                # qB moves files asynchronously. Only report success after it reflects the new path.
+                for _ in range(3):
+                    current = {str(entry.get("name", "")).replace("\\", "/") for entry in self.files(hash_value)
+                               if isinstance(entry, dict)}
+                    if new in current and old not in current:
+                        break
+                    time.sleep(0.2)
+                else:
+                    return "视频文件重命名未确认，请检查 qBittorrent"
+            return ""
+        except Problem:
+            pass
+        return "视频文件重命名未确认，请检查 qBittorrent"
+
+    def add(self, torrent, save_path, stopped=False, tag=None):
         self.login()
         boundary = secrets.token_hex(24)
         body = bytearray()
         fields = [("savepath", save_path), ("autoTMM", "false"),
-                  ("paused", "false"), ("stopped", "false")]
+                  ("paused", "true" if stopped else "false"), ("stopped", "true" if stopped else "false")]
         if self.version >= (5, 0):
             fields.append(("contentLayout", "NoSubfolder"))
+        if tag:
+            if not re.fullmatch(r"cola-[a-f0-9]{32}", tag):
+                raise Problem("任务归属标记无效")
+            fields.append(("tags", tag))
         for key, value in fields:
             body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
         body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="torrents"; filename="episode.torrent"\r\nContent-Type: application/x-bittorrent\r\n\r\n'.encode())
@@ -325,6 +475,9 @@ class QB:
         response = self.call("torrents/add", bytes(body), "multipart/form-data; boundary=" + boundary)
         if response.strip().lower().startswith(b"fails"):
             raise Problem("qBittorrent 未接受该种子，将在下次检查时核对")
+
+    def add_stopped(self, torrent, save_path):
+        self.add(torrent, save_path, stopped=True)
 
 
 def _limit_filename(value, max_bytes):

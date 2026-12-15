@@ -1,0 +1,13 @@
+# Overlay for compose.hub.yaml or compose.yaml. Mount exactly the directory qBittorrent sees at COLA_QB_ROOT.
+services:
+  cola-follow:
+    environment:
+      COLA_QB_ROOT: ${COLA_QB_ROOT:?请填入 qBittorrent 容器中的下载根目录}
+      COLA_MEDIA_ROOT: /media/cola
+    volumes:
+      - type: bind
+        source: ${COLA_NAS_DIR:?请填入 NAS 上同一下载根目录的绝对路径}
+        target: /media/cola
+        read_only: true
+        bind:
+          create_host_path: false

@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const svgNamespace = "http://www.w3.org/2000/svg";
 const iconParts = {
+  folder: [["path", {d: "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"}]],
   warning: [
     ["path", {d: "m10.3 3.86-8.1 14a2 2 0 0 0 1.73 3h16.14a2 2 0 0 0 1.73-3l-8.07-14a2 2 0 0 0-3.46 0Z"}],
     ["path", {d: "M12 9v4M12 17h.01"}]
@@ -11,11 +12,19 @@ const iconParts = {
 const loginPage = byId("login");
 const shell = byId("shell");
 const dialog = byId("dialog");
+const folderDialog = byId("folder-dialog");
 const confirmDialog = byId("confirm-dialog");
+const cleanupDialog = byId("cleanup-dialog");
+const cleanupForm = byId("cleanup-form");
 const settingsForm = byId("settings-form");
 const passwordForm = byId("password-form");
 const agentTokenForm = byId("agent-token-form");
 const subForm = byId("subscribe-form");
+const startModes = {
+  future: {label: "只追后续更新", hint: "如果订阅时站内已更新到第 12 集，将从第 13 集开始追更。"},
+  latest: {label: "含订阅时最新集", hint: "如果订阅时站内已更新到第 12 集，首次检查就会尝试下载第 12 集，之后继续追更。"},
+  from: {label: "指定起始集", hint: "从填写的这一集开始补齐已发布的集数，之后继续追更。"}
+};
 const directoryForm = byId("directory-form");
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null;
@@ -94,10 +103,18 @@ function finishConfirmation(confirmed) {
   resolve(confirmed);
 }
 
-function confirmAction(title, message, acceptLabel = "确认") {
+function confirmAction(title, message, acceptLabel = "确认", {affected = [], extend = false} = {}) {
   if (confirmationResolve) finishConfirmation(false);
   confirmDialog.setAttribute("label", title);
   byId("confirm-message").textContent = message;
+  const items = byId("confirm-items");
+  items.hidden = !affected.length;
+  items.replaceChildren(...affected.map((item) => node("p", [
+    "第 " + item.label + " 集", item.name, fileSize(item.size),
+    item.protection || (!item.due_at ? "等待确认" : item.due_at * 1000 <= Date.now() ? "已到期" : cleanupTime(item.due_at) + " 到期")
+  ].filter(Boolean).join(" · "), "meta")));
+  byId("extend-days").hidden = !extend;
+  if (extend) byId("extend-days").value = "7";
   byId("confirm-accept").textContent = acceptLabel;
   return new Promise((resolve) => {
     confirmationResolve = resolve;
@@ -106,7 +123,10 @@ function confirmAction(title, message, acceptLabel = "确认") {
 }
 
 byId("confirm-cancel").onclick = () => finishConfirmation(false);
-byId("confirm-accept").onclick = () => finishConfirmation(true);
+byId("confirm-accept").onclick = () => {
+  const days = byId("extend-days");
+  if (days.hidden || days.reportValidity()) finishConfirmation(true);
+};
 confirmDialog.addEventListener("wa-hide", () => {
   if (confirmationResolve) {
     const resolve = confirmationResolve;
@@ -117,7 +137,9 @@ confirmDialog.addEventListener("wa-hide", () => {
 
 function showLogin() {
   closeMobileNav(false);
+  if (folderDialog.open) folderDialog.open = false;
   if (dialog.open) dialog.open = false;
+  if (cleanupDialog.open) cleanupDialog.open = false;
   if (confirmationResolve) finishConfirmation(false);
   shell.hidden = true;
   dashboard = null;
@@ -263,6 +285,248 @@ function keyedList(id, emptyMessage, createView) {
   };
 }
 
+function fileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return bytes.toLocaleString("zh-CN", {maximumFractionDigits: 2}) + " " + units[unit];
+}
+
+function cleanupTime(seconds) {
+  return new Date(seconds * 1000).toLocaleString("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false
+  });
+}
+
+function cleanupSummary(policy) {
+  if (!policy?.days) return "";
+  return ["每集保留 " + policy.days + " 天", policy.keep && "保留最新 " + policy.keep + " 集",
+    policy.seed_hours && "做种至少 " + policy.seed_hours + " 小时",
+    policy.next_at && "下次到期 " + cleanupTime(policy.next_at),
+    policy.planned_bytes && "计划清理 " + fileSize(policy.planned_bytes)].filter(Boolean).join(" · ");
+}
+
+function cleanupFields(root, history) {
+  root.append(byId("cleanup-fields").content.cloneNode(true));
+  const days = root.querySelector(".cleanup-days");
+  const custom = root.querySelector(".cleanup-custom");
+  const keep = root.querySelector(".cleanup-keep");
+  const seed = root.querySelector(".cleanup-seed");
+  const options = root.querySelector(".cleanup-options");
+  const hint = root.querySelector(".cleanup-hint");
+  let hasHistory = false;
+  function update() {
+    custom.hidden = custom.disabled = days.value !== "custom";
+    options.hidden = keep.disabled = seed.disabled = days.value === "0";
+    hint.hidden = !hint.textContent || options.hidden;
+    if (history) {
+      history.hidden = options.hidden || !hasHistory || !dashboard.cleanup_ready;
+      if (history.hidden) history.checked = false;
+    }
+  }
+  days.onchange = update;
+  return {
+    reset(policy = {days: 30}, items = []) {
+      const preset = [...days.querySelectorAll("wa-option")].some((option) => option.value === String(policy.days));
+      days.value = preset ? String(policy.days) : "custom";
+      custom.value = preset ? "" : String(policy.days);
+      keep.value = String(policy.keep || 0);
+      seed.value = String(policy.seed_hours || 0);
+      setRowText(hint, dashboard.cleanup_ready ? "" : dashboard.cleanup_hint || "下载目录未就绪。设置可以保存，完成只读挂载前不会清理文件。");
+      if (history) {
+        history.checked = false;
+        hasHistory = items.some((item) => item.cleanup?.eligible_history);
+      }
+      update();
+    },
+    read() {
+      if (days.value === "0") return {days: 0, keep: 0, seed_hours: 0};
+      const value = Number(days.value === "custom" ? custom.value : days.value);
+      if (!Number.isInteger(value) || value < 1 || value > 3650) throw new Error("请填写 1 至 3650 之间的整数天数。");
+      return {days: value, keep: Number(keep.value), seed_hours: Number(seed.value)};
+    }
+  };
+}
+
+const newCleanup = cleanupFields(byId("new-cleanup"));
+const editCleanup = cleanupFields(byId("cleanup-settings"), byId("cleanup-history"));
+const cleanupStates = {
+  unmanaged: "未纳入清理", waiting: "等待下载确认", scheduled: "已计划清理", protected: "暂不清理",
+  pinned: "永久保留", blocked: "已跳过", disabled: "自动清理已关闭", deleting: "正在清理",
+  deleted: "已清理", unverified: "清理结果待核实"
+};
+let cleanupSession = null;
+
+function cleanupDetails(c) {
+  const parts = [];
+  if (c.size) parts.push("文件 " + fileSize(c.size));
+  if (c.deleted_at) parts.push(cleanupTime(c.deleted_at));
+  if (c.state === "deleted") {
+    if (c.freed_bytes > 0) parts.push("可用空间增加 " + fileSize(c.freed_bytes));
+    else parts.push("未确认空间增加");
+  } else if (c.due_at && !c.pinned && !["disabled", "unverified", "protected"].includes(c.state)) {
+    parts.push(cleanupTime(c.due_at) + " 到期");
+  }
+  return parts.join(" · ");
+}
+
+async function jobAction(item, action, button) {
+  const c = item.cleanup;
+  const sub = dashboard.subscriptions.find((s) => s.id === c.subscription_id);
+  if (!sub || button.disabled) return;
+  const session = cleanupSession;
+  const episode = "《" + sub.title + "》第 " + sub.season + " 季第 " + item.label + " 集";
+  const data = {id: sub.id, action, job_id: item.id, version: c.version};
+  if (action === "delete") {
+    const message = [episode, (item.actual_path || item.save_path || sub.save_path) + "/" + c.filename, fileSize(c.size),
+      "将立即删除 qBittorrent 任务和 NAS 上的对应文件，无法撤销。记录会保留，不会自动补下。"].filter(Boolean).join("\n");
+    if (!(await confirmAction("立即删除这一集？", message, "删除任务和文件"))) return;
+  } else if (action === "extend") {
+    if (!(await confirmAction("延期清理", episode, "确认延期", {extend: true}))) return;
+    data.days = Number(byId("extend-days").value);
+  } else if (action === "unpin" && !(await confirmAction("取消永久保留？",
+    episode + " 将按本季规则清理。已到期的文件可能在下一次检查时被删除。", "取消保留"))) return;
+  if (session !== cleanupSession || !dashboard) return;
+  button.disabled = true;
+  if (session) formMessage("cleanup-msg", action === "delete" ? "正在校验视频内容，请稍候…" : "正在处理…");
+  else if (action === "delete") notify("正在核对视频内容，较大的文件需要一些时间。");
+  try {
+    const response = await api("cleanup", data);
+    await refreshDashboard();
+    if (session && session === cleanupSession) {
+      await loadCleanup(session, false);
+      formMessage("cleanup-msg", response.message);
+    } else notify(response.message);
+  } catch (e) {
+    if (session && session === cleanupSession) formMessage("cleanup-msg", e.message, true);
+    else notify(e.message);
+  } finally { button.disabled = false; }
+}
+
+// The dashboard and the full season list share the same per-episode controls.
+function cleanupView(row, inDialog) {
+  const info = node("p", null, "cleanup-info");
+  const reason = node("p", null, "hint");
+  const actions = node("div", null, "cleanup-actions");
+  row.append(info, reason, actions);
+  let current, pin, extend, remove;
+  function actionButton(action, label, appearance) {
+    const button = makeButton(label, "sub-action", appearance);
+    button.dataset.cleanupAction = action;
+    button.onclick = () => jobAction(current, button.dataset.cleanupAction, button);
+    actions.append(button);
+    return button;
+  }
+  return (item) => {
+    current = item;
+    const c = item.cleanup;
+    const hidden = !c || (!inDialog && ["disabled", "unmanaged"].includes(c.state));
+    info.hidden = reason.hidden = actions.hidden = hidden;
+    if (hidden) return;
+    const state = cleanupStates[c.state];
+    const terminal = ["deleted", "deleting", "unverified"].includes(c.state);
+    setRowText(info, [!inDialog && terminal ? "" : state, cleanupDetails(c)].filter(Boolean).join(" · "));
+    setRowText(reason, c.reason === state ? "" : c.reason);
+    reason.classList.toggle("cleanup-issue", c.state === "blocked" || c.state === "unverified");
+    actions.hidden = terminal || (!c.can_manage && !c.can_delete);
+    if (actions.hidden) return;
+    if (!pin) {
+      pin = actionButton("pin", "永久保留");
+      extend = actionButton("extend", "延期");
+      remove = actionButton("delete", "立即删除", "plain");
+    }
+    pin.dataset.cleanupAction = c.pinned ? "unpin" : "pin";
+    setRowText(pin, c.pinned ? "取消保留" : "永久保留");
+    pin.hidden = !c.can_manage;
+    extend.hidden = !c.can_manage || c.pinned || !c.due_at;
+    remove.hidden = !c.can_delete || !dashboard.cleanup_ready || c.pinned;
+  };
+}
+
+function cleanupItemView(id) {
+  const row = node("article", null, "record");
+  row.dataset.jobId = id;
+  const label = node("strong"), release = node("p", null, "release");
+  row.append(label, release);
+  const draw = cleanupView(row, true);
+  return {row, update(item) {
+    setRowText(label, "第 " + item.label + " 集");
+    setRowText(release, item.release_name);
+    draw(item);
+  }};
+}
+const drawCleanupItems = keyedList("cleanup-items", "本季还没有下载记录。", cleanupItemView);
+
+async function loadCleanup(session, reset) {
+  const result = await api("cleanup", {action: "list", id: session.id});
+  if (session !== cleanupSession) return;
+  if (reset) {
+    editCleanup.reset(result.cleanup, result.items);
+    cleanupForm.hidden = false;
+    byId("cleanup-save").disabled = false;
+  }
+  setRowText(byId("cleanup-count"), result.items.length);
+  setRowText(byId("cleanup-summary"), "当前设置 · " + (cleanupSummary(result.cleanup) || "不自动删除"));
+  drawCleanupItems(result.items);
+}
+
+async function openCleanup(sub) {
+  const session = {id: sub.id};
+  cleanupSession = session;
+  byId("cleanup-title").textContent = sub.title + " · 第 " + sub.season + " 季";
+  cleanupForm.hidden = true;
+  byId("cleanup-save").disabled = true;
+  byId("cleanup-items").hidden = true;
+  setRowText(byId("cleanup-count"), "");
+  setRowText(byId("cleanup-summary"), "正在读取清理计划…");
+  formMessage("cleanup-msg", "");
+  cleanupDialog.open = true;
+  try {
+    await loadCleanup(session, true);
+    if (session === cleanupSession) byId("cleanup-items").hidden = false;
+  } catch (e) {
+    if (session === cleanupSession) setRowText(byId("cleanup-summary"), e.message);
+  }
+}
+
+cleanupDialog.addEventListener("wa-hide", (event) => {
+  if (event.target === cleanupDialog) cleanupSession = null;
+});
+cleanupDialog.addEventListener("wa-after-show", (event) => {
+  if (event.target !== cleanupDialog) return;
+  cleanupDialog.shadowRoot.querySelector('[part~="body"]').scrollTop = 0;
+});
+byId("cleanup-close").onclick = () => { cleanupDialog.open = false; };
+byId("cleanup-save").onclick = () => cleanupForm.requestSubmit();
+cleanupForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const session = cleanupSession;
+  const save = byId("cleanup-save");
+  if (!session || save.disabled) return;
+  save.disabled = true;
+  formMessage("cleanup-msg", "");
+  try {
+    const data = {id: session.id, ...editCleanup.read(), include_history: byId("cleanup-history").checked};
+    const preview = await api("cleanup", {...data, action: "preview"});
+    if (session !== cleanupSession) return;
+    const title = !data.days ? "关闭自动清理？" : data.include_history ? "纳入历史单集？" : "确认清理计划";
+    const message = [byId("cleanup-title").textContent, preview.message,
+      data.days && !dashboard.cleanup_ready && dashboard.cleanup_hint,
+      data.days ? "到期后会删除任务和 NAS 文件，无法撤销。" : "尚未执行的清理将停止。"].filter(Boolean).join("\n");
+    if (!(await confirmAction(title, message, "确认保存", preview)) || session !== cleanupSession) return;
+    const result = await api("cleanup", {...data, action: "save", token: preview.token});
+    if (session === cleanupSession) cleanupDialog.open = false;
+    await refreshDashboard();
+    notify(result.message || "清理设置已保存");
+  } catch (e) {
+    if (session === cleanupSession) formMessage("cleanup-msg", e.message, true);
+    else notify(e.message);
+  } finally {
+    if (session === cleanupSession) save.disabled = false;
+  }
+};
+
 function subButton(id, action, label) {
   const button = makeButton(label, "sub-action");
   button.dataset.subAction = action;
@@ -270,10 +534,15 @@ function subButton(id, action, label) {
     const sub = dashboard?.subscriptions.find((item) => item.id === id);
     if (!sub || button.disabled) return;
     const action = button.dataset.subAction;
-    if (action === "remove" && !(await confirmAction("移除订阅", "移除《" + sub.title + "》的这季订阅？下载记录会保留。", "移除订阅"))) return;
+    if (action === "manage") return openCleanup(sub);
+    if (action === "remove" && !(await confirmAction("移除订阅", "移除《" + sub.title + "》的这季订阅？后续清理计划将取消，已下载的文件和记录会保留。", "移除订阅"))) return;
     const focused = document.activeElement === button;
     button.disabled = true;
-    try { await api("subscription", {id, action}); await refreshDashboard(); }
+    try {
+      await api("subscription", {id, action});
+      await refreshDashboard();
+      if (action === "pause" && sub.cleanup?.days) notify("已暂停追更。自动清理仍会执行，可在「管理」中关闭。");
+    }
     catch (e) { notify(e.message); }
     finally {
       button.disabled = false;
@@ -294,8 +563,9 @@ function subscriptionView(id) {
   const path = node("p", null, "path"), note = node("p", null, "meta");
   const actions = node("div", null, "sub-actions");
   const toggle = subButton(id, "pause", "暂停");
-  actions.append(toggle, subButton(id, "remove", "移除"));
-  row.append(top, details, warning, path, note, actions);
+  const plan = node("p", null, "cleanup-info");
+  actions.append(toggle, subButton(id, "manage", "管理"), subButton(id, "remove", "移除"));
+  row.append(top, details, warning, path, note, plan, actions);
 
   function update(sub) {
     setRowText(title, sub.title);
@@ -312,10 +582,14 @@ function subscriptionView(id) {
       const locked = resolutionLabel(sub.locked_resolution);
       quality = locked ? "整季锁定 " + locked : "清晰度偏好 " + preferences + " · 等起始集确定";
     } else quality = sub.resolution ? "清晰度 " + sub.resolution : "清晰度不限";
-    setRowText(details, [start, quality, "已提交 " + sub.queued + " 集"].join(" · "));
+    const group = sub.preferred_group ? "优先 " + sub.preferred_group : "优先同一发布组";
+    setRowText(details, [startModes[sub.start_mode]?.label, start, quality, group, "已提交 " + sub.queued + " 集"]
+      .filter(Boolean).join(" · "));
     setRowWarning(warning, sub.quality_warning);
     setRowText(path, sub.save_path);
     setRowText(note, [sub.checked ? timeLabel(sub.checked) : "", sub.note].filter(Boolean).join(" · "));
+    setRowText(plan, sub.cleanup?.days ? (dashboard.cleanup_ready ? "自动清理" : "清理未就绪") +
+      " · " + cleanupSummary(sub.cleanup) : "");
     toggle.dataset.subAction = sub.active ? "pause" : "resume";
     setRowText(toggle, sub.active ? "暂停" : "继续追更");
   }
@@ -341,17 +615,21 @@ function downloadView(id) {
   const value = node("span", null, "download-progress-value");
   track.append(fill);
   line.append(track, value);
-  const status = node("p", null, "meta");
+  const status = node("p", null, "meta"), note = node("p", null, "meta");
   const release = node("p", null, "release"), file = node("p", null, "path");
   const path = node("p", null, "path"), requested = node("p", null, "path");
   const warning = warningMessage("");
-  row.append(top, line, status, release, file, path, requested, warning);
+  row.append(top, line, status, note, release, file, path, requested, warning);
+  const drawCleanup = cleanupView(row, false);
 
   function update(job) {
-    const download = job.download;
-    const issue = ["error", "missing"].includes(download?.kind);
+    const cleanupState = job.cleanup?.state;
+    const terminal = ["deleted", "deleting", "unverified"].includes(cleanupState);
+    const download = terminal ? null : job.download;
+    const issue = cleanupState === "unverified" || (!job.reselecting && ["error", "missing"].includes(download?.kind));
     const pending = job.state === "pending" || download?.kind === "no_seeds";
-    const state = download ? downloadStates[download.kind] : submissionStates[job.state];
+    const state = terminal ? cleanupStates[cleanupState] : job.reselecting ? "正在更换版本" :
+      download ? downloadStates[download.kind] : submissionStates[job.state];
     const stateText = state || "状态待确认";
     const stateClass = issue ? "state issue" : job.download_stale ? "state muted" : pending ? "state pending" : "state";
     row.classList.toggle("stale", Boolean(job.download_stale));
@@ -374,13 +652,15 @@ function downloadView(id) {
     if (["downloading", "waiting", "no_seeds"].includes(download?.kind) && Number.isFinite(download.speed)) {
       info.push((job.download_stale ? "上次速度：" : "下载速度：") + speedLabel(download.speed));
     }
-    if (job.download_checked) info.push("下载状态更新于 " + timeLabel(job.download_checked));
+    if (!terminal && job.download_checked) info.push("下载状态更新于 " + timeLabel(job.download_checked));
     setRowText(status, info.join(" · "));
+    setRowText(note, terminal ? "" : job.selection_note);
     setRowText(release, "资源：" + job.release_name);
     setRowText(file, download?.filename ? "视频文件：" + download.filename : "");
     setRowText(path, job.actual_path || job.save_path);
     setRowText(requested, job.actual_path && job.actual_path !== job.save_path ? "订阅指定目录 " + job.save_path : "");
-    setRowWarning(warning, job.layout_warning);
+    setRowWarning(warning, terminal ? "" : job.layout_warning);
+    drawCleanup(job);
   }
   return {row, update};
 }
@@ -403,6 +683,158 @@ function drawHome() {
     if (!staleWarning.isConnected) byId("history").prepend(staleWarning);
   } else staleWarning.remove();
 }
+
+const folderList = byId("folder-list");
+const folderAccept = byId("folder-accept");
+const folderAppend = byId("folder-append");
+// A single NAS directory can contain thousands of shows. Build only the
+// first batch of tree items until the user approaches the end of the list.
+const folderBatches = new WeakMap();
+const folderObserver = new IntersectionObserver((entries) => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting || !target.isConnected) continue;
+    folderObserver.unobserve(target);
+    folderBatches.get(target)?.();
+    folderBatches.delete(target);
+  }
+}, {root: folderList, rootMargin: "160px 0px"});
+
+function folderItem(name, path) {
+  const item = node("wa-tree-item");
+  item.dataset.path = path;
+  item.lazy = !!path;
+  item.append(icon("folder"), node("span", name));
+  return item;
+}
+
+function fillFolders(parent, names, error = "") {
+  parent.lazy = false;
+  if (!names.length) {
+    const note = node("wa-tree-item", error || "没有子文件夹", "folder-note");
+    note.disabled = true;
+    parent.append(note);
+    return;
+  }
+  const prefix = parent.dataset.path ? parent.dataset.path + "/" : "";
+  function appendBatch(start) {
+    const batch = names.slice(start, start + 100).map((name) => folderItem(name, prefix + name));
+    parent.append(...batch);
+    const next = start + batch.length;
+    if (next < names.length) {
+      const last = batch[batch.length - 1];
+      folderBatches.set(last, () => appendBatch(next));
+      folderObserver.observe(last);
+    }
+  }
+  appendBatch(0);
+}
+
+async function openFolders(input) {
+  const subscription = input === subForm.elements.save_path;
+  const enabled = dashboard.folder_browsing;
+  byId("folder-setup").hidden = enabled;
+  folderDialog.querySelector(".folder-tools").hidden = !enabled;
+  byId("folder-preview").hidden = folderAccept.hidden = !enabled;
+  folderAppend.hidden = !enabled || !subscription;
+  if (!folderDialog.open) folderAppend.checked = subscription;
+  folderAccept.disabled = true;
+  byId("folder-cancel").textContent = enabled ? "取消" : "关闭";
+  byId("folder-path").textContent = "请选择文件夹";
+  formMessage("folder-message", enabled ? "正在读取目录…" : "");
+  folderDialog.open = true;
+  if (!enabled) return;
+
+  // Refresh and reopen both replace the tree. Ignore late responses from
+  // detached trees, including those for a different form.
+  const tree = node("wa-tree");
+  tree.setAttribute("aria-label", "已授权的 NAS 文件夹");
+  folderObserver.disconnect();
+  folderList.replaceChildren(tree);
+  folderList.scrollTop = 0;
+  byId("folder-refresh").onclick = () => openFolders(input);
+  let selected = null, root;
+  const parentPath = () => selected.dataset.path ? root + "/" + selected.dataset.path : root;
+  const savePath = () => subscription && folderAppend.checked ? seriesFolderPath(parentPath(), chosen.title) : parentPath();
+  function preview() {
+    if (!selected || !tree.isConnected) return;
+    const path = savePath();
+    const tooLong = Array.from(path).length > 1024;
+    const previewPath = byId("folder-path");
+    previewPath.textContent = path;
+    previewPath.scrollTop = previewPath.scrollHeight;
+    folderAccept.disabled = selected.lazy || selected.disabled || tooLong;
+    formMessage("folder-message", tooLong ? "保存路径超过 1024 个字符，请选择上级目录。" : "", tooLong);
+  }
+
+  tree.addEventListener("wa-lazy-load", async (event) => {
+    const item = event.target;
+    if (item.dataset.requested) return;
+    item.dataset.requested = "true";
+    try {
+      const listing = await api("folders", {path: item.dataset.path});
+      if (!tree.isConnected) return;
+      if (listing.root !== root) throw new Error("目录映射已更改，请刷新后重新选择。");
+      fillFolders(item, listing.folders);
+    } catch (e) {
+      if (!tree.isConnected) return;
+      item.disabled = true;
+      fillFolders(item, [], e.message);
+    }
+    if (selected === item) preview();
+  });
+  tree.addEventListener("wa-selection-change", (event) => {
+    selected = event.detail.selection[0];
+    if (selected?.lazy) selected.expanded = true;
+    preview();
+  });
+  folderAppend.onchange = preview;
+  folderAccept.onclick = () => {
+    if (folderAccept.disabled || !tree.isConnected) return;
+    input.value = savePath();
+    if (input === directoryForm.elements.path && !directoryForm.elements.name.value?.trim()) {
+      directoryForm.elements.name.value = Array.from(parentPath().split("/").pop()).slice(0, 80).join("");
+    }
+    if (subscription) {
+      const picker = byId("directory-picker");
+      picker.querySelector('[value="__nas__"]')?.remove();
+      if (folderAppend.checked) {
+        const option = node("wa-option", "NAS · " + parentPath());
+        option.setAttribute("value", "__nas__");
+        option.dataset.path = parentPath();
+        picker.insertBefore(option, picker.lastElementChild);
+      }
+      picker.value = folderAppend.checked ? "__nas__" : "__custom__";
+    }
+    folderDialog.open = false;
+  };
+  try {
+    const listing = await api("folders", {});
+    if (!tree.isConnected) return;
+    root = listing.root;
+    const item = folderItem(root, "");
+    item.expanded = true;
+    fillFolders(item, listing.folders);
+    tree.append(item);
+    formMessage("folder-message", "");
+  } catch (e) {
+    if (tree.isConnected) formMessage("folder-message", e.message, true);
+  }
+}
+
+for (const button of document.querySelectorAll(".folder-field wa-button")) {
+  const glyph = icon("folder");
+  glyph.slot = "start";
+  button.prepend(glyph);
+}
+byId("browse-default").onclick = () => openFolders(settingsForm.elements.save_path);
+byId("browse-preset").onclick = () => openFolders(directoryForm.elements.path);
+byId("browse-subscription").onclick = () => openFolders(subForm.elements.save_path);
+byId("folder-cancel").onclick = () => { folderDialog.open = false; };
+folderDialog.addEventListener("wa-hide", () => {
+  folderObserver.disconnect();
+  folderList.replaceChildren();
+  folderAccept.onclick = folderAppend.onchange = byId("folder-refresh").onclick = null;
+});
 
 function resetDirectoryForm() {
   editingDirectoryId = null;
@@ -466,7 +898,7 @@ async function refreshDashboard() {
   drawHome();
   if (view === "parameters") drawDirectories();
   if (view === "settings") drawAgents();
-  if (previousWarnings && !document.hidden && !dialog.open && !confirmDialog.open && view === "home") {
+  if (previousWarnings && !document.hidden && !dialog.open && !cleanupDialog.open && !confirmDialog.open && view === "home") {
     const changed = d.subscriptions.find((s) => s.quality_warning && s.quality_warning !== previousWarnings.get(s.id));
     if (changed) notify(changed.title + "：" + changed.quality_warning);
   }
@@ -605,11 +1037,10 @@ byId("check").onclick = async () => {
 };
 
 function modeChanged() {
-  const future = byId("mode").value === "future";
-  byId("start-label").hidden = future;
-  subForm.elements.start.disabled = future;
-  byId("mode-hint").textContent = future ? "以订阅时站内已发布的最高集数为起点，追踪之后的集数。" :
-    "将补齐指定集及之后站内可用的版本，并继续追更新。";
+  const mode = byId("mode").value;
+  byId("start-label").hidden = mode !== "from";
+  subForm.elements.start.disabled = mode !== "from";
+  byId("mode-hint").textContent = startModes[mode].hint;
 }
 byId("mode").onchange = modeChanged;
 function seriesFolderPath(parent, title) {
@@ -630,6 +1061,8 @@ function choose(item, button) {
   byId("finder").hidden = true;
   subForm.hidden = false;
   subForm.reset();
+  byId("mode").value = "future";
+  newCleanup.reset();
   const hasSeason = Number.isInteger(item.season) && item.season >= 0;
   subForm.elements.season.value = hasSeason ? item.season : "";
   byId("season").toggleAttribute("readonly", hasSeason);
@@ -724,8 +1157,16 @@ subForm.onsubmit = async (e) => {
   const formData = new FormData(subForm);
   const data = Object.fromEntries(formData);
   data.resolutions = formData.getAll("resolutions");
-  data.media_id = chosen.id; data.start = byId("mode").value === "future" ? null : data.start;
+  data.media_id = chosen.id;
+  if (data.mode !== "from") data.start = null;
   try {
+    data.cleanup = newCleanup.read();
+    if (data.cleanup.days) {
+      const message = [byId("chosen-title").textContent + " · 第 " + data.season + " 季", cleanupSummary(data.cleanup),
+        !dashboard.cleanup_ready && dashboard.cleanup_hint,
+        "到期后会删除 qBittorrent 任务和 NAS 上的对应文件，无法撤销。"].filter(Boolean).join("\n");
+      if (!(await confirmAction("开启自动清理？", message, "开启并订阅"))) return;
+    }
     const result = await api("subscribe", data);
     dialog.open = false; notify(result.message); await refreshDashboard();
   } catch (err) { byId("sub-error").textContent = err.message; }
@@ -733,7 +1174,7 @@ subForm.onsubmit = async (e) => {
 };
 
 setInterval(async () => {
-  if (refreshing || document.hidden || shell.hidden || dialog.open || confirmDialog.open || view !== "home") return;
+  if (refreshing || document.hidden || shell.hidden || dialog.open || cleanupDialog.open || confirmDialog.open || view !== "home") return;
   refreshing = true;
   try { await refreshDashboard(); }
   catch (e) { if (dashboard) byId("schedule").textContent = e.message; }
