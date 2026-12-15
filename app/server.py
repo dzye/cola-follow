@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from .clients import Cola, Problem, QB, valid_path, valid_qb_url
 from .cleanup import policy
 from .episodes import linked_season, number
-from .folders import list_folders
+from .folders import folder_settings, list_folders, save_folder_start
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -172,7 +172,7 @@ class Application:
             replacement, preparing = job.pop("replacement_json"), job.pop("prepare_new")
             job["reselecting"] = bool(replacement or preparing)
         return {**result, **self.tracker.status(), "configured": bool(config),
-                "folder_browsing": bool(os.getenv("COLA_BROWSE_ROOT") and os.getenv("COLA_BROWSE_QB_ROOT")),
+                **folder_settings(self.store),
                 "settings": visible, "directories": self.store.directories(),
                 "agent_tokens": self.store.agent_tokens(), "agent_audit": self.store.agent_audit(),
                 "mcp_port": int(os.getenv("MCP_PORT", "8788"))}
@@ -272,6 +272,10 @@ class Application:
             return self.directory_action(data)
         if route == "/api/folders":
             return list_folders(field(data, "path", 1024))
+        if route == "/api/folder-start":
+            if "root" not in data or "path" not in data:
+                raise Problem("请选择浏览起点")
+            return save_folder_start(self.store, field(data, "root", 1024), field(data, "path", 1024))
         cfg = self.store.config()
         if not cfg:
             raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")

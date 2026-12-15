@@ -61,6 +61,13 @@
         <header class="page-head"><div><h1>参数设置</h1><p class="subtitle">订阅时会在所选目录下创建剧名文件夹。</p></div></header>
         <section id="parameter-download-directories" class="panel parameter-module">
           <div class="section-head"><h2>下载目录</h2></div>
+          <div class="folder-start">
+            <div class="directory-details">
+              <strong>NAS 浏览起点</strong>
+              <span id="folder-start-path" class="path"></span>
+            </div>
+            <wa-button id="folder-start-edit" appearance="outlined" type="button" aria-haspopup="dialog">更改起点</wa-button>
+          </div>
           <div class="directory-layout">
             <form id="directory-form" class="settings-form">
               <fieldset><legend id="directory-form-title">添加目录</legend>
@@ -236,12 +243,13 @@
     <div id="folder-setup" hidden>
       <p>尚未授权 NAS 文件夹。可在 Docker 中为 Cola 设置只读访问，也可以继续手填路径。</p>
       <ol>
-        <li>只将要浏览的父目录挂载到 Cola 容器的 <code>/browse</code>，设为只读。</li>
-        <li>设置 <code>COLA_BROWSE_ROOT=/browse</code>，将 <code>COLA_BROWSE_QB_ROOT</code> 设为该目录在 qBittorrent 中的路径，例如 <code>/downloads/电视剧</code>。</li>
-        <li>保留原数据卷，重新创建容器后刷新页面。</li>
+        <li>选择要浏览的几个文件夹共同的父目录，只读挂载到 Cola 容器的 <code>/browse</code>。</li>
+        <li>设置 <code>COLA_BROWSE_ROOT=/browse</code>，将 <code>COLA_BROWSE_QB_ROOT</code> 设为同一个父目录在 qBittorrent 中的绝对路径。</li>
+        <li>保留原数据卷，重建容器并刷新页面。之后可在「参数设置」中更改浏览起点。</li>
       </ol>
     </div>
     <div class="folder-tools">
+      <wa-button id="folder-up" appearance="plain" type="button" hidden>上一级</wa-button>
       <p class="hint">点箭头展开，点名称选中。</p>
       <wa-button id="folder-refresh" appearance="plain" type="button">刷新</wa-button>
     </div>
@@ -249,7 +257,7 @@
     <div id="folder-list"></div>
     <wa-checkbox id="folder-append" hidden>在所选目录下追加剧名文件夹</wa-checkbox>
     <div id="folder-preview" aria-live="polite">
-      <p>qBittorrent 保存路径</p>
+      <p id="folder-path-label">qBittorrent 保存路径</p>
       <p id="folder-path" class="path"></p>
     </div>
     <wa-button id="folder-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>

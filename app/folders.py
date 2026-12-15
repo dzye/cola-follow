@@ -23,6 +23,21 @@ def _root(key):
     return value
 
 
+def _roots():
+    # Browsing is independent of the mapping used to verify cleanup jobs.
+    return _root("COLA_BROWSE_ROOT"), _root("COLA_BROWSE_QB_ROOT")
+
+
+def folder_settings(store):
+    # Dashboard polling must not open or enumerate the NAS.
+    try:
+        local, remote = _roots()
+    except Problem:
+        return {"folder_browsing": False, "folder_root": "", "folder_start": ""}
+    return {"folder_browsing": True, "folder_root": remote,
+            "folder_start": store.folder_start(local, remote)}
+
+
 @contextmanager
 def _open_directory(parts):
     # Anchor each lookup to the previous directory, even if a name is swapped
@@ -41,21 +56,37 @@ def _open_directory(parts):
         os.close(fd)
 
 
-def list_folders(path):
-    # Browsing is independent of the mapping used to verify cleanup jobs.
-    local = _root("COLA_BROWSE_ROOT")
-    remote = _root("COLA_BROWSE_QB_ROOT")
+@contextmanager
+def _browse_directory(local, remote, path):
     parts = path.split("/") if path else []
     length = len(remote) + (1 + len(path) if path else 0)
     if length > 1024 or not all(map(_visible, parts)):
         raise Problem("请选择授权范围内的文件夹")
     try:
-        with _open_directory(local[1:].split("/") + parts) as fd, os.scandir(fd) as entries:
-            names = [entry.name for entry in entries
-                     if length + 1 + len(entry.name) <= 1024 and _visible(entry.name)
-                     and entry.is_dir(follow_symlinks=False)]
+        with _open_directory(local[1:].split("/") + parts) as fd:
+            yield fd, length
     except PermissionError:
         raise Problem("无法读取此目录，请检查 Cola 容器用户的目录读取和进入权限") from None
     except OSError:
         raise Problem("目录不可用，请检查只读挂载，或刷新后重新选择。不能打开符号链接。") from None
+
+
+def save_folder_start(store, root, path):
+    local, remote = _roots()
+    if root != remote:
+        raise Problem("目录映射已更改，请刷新后重新选择。")
+    with _browse_directory(local, remote, path) as (fd, _):
+        if not os.access(".", os.X_OK, dir_fd=fd):
+            raise PermissionError
+    store.save_folder_start(local, remote, path)
+    return {"message": "已设置浏览起点" if path else "已恢复到授权根目录",
+            "folder_root": remote, "folder_start": path}
+
+
+def list_folders(path):
+    local, remote = _roots()
+    with _browse_directory(local, remote, path) as (fd, length), os.scandir(fd) as entries:
+        names = [entry.name for entry in entries
+                 if length + 1 + len(entry.name) <= 1024 and _visible(entry.name)
+                 and entry.is_dir(follow_symlinks=False)]
     return {"root": remote, "folders": sorted(names, key=str.casefold)}

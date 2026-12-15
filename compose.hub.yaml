@@ -1,6 +1,6 @@
 services:
   cola-follow:
-    image: mikey9302/cola-follow:1.4.0
+    image: mikey9302/cola-follow:1.5.0
     container_name: cola-follow
     restart: unless-stopped
     ports:

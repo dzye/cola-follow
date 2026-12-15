@@ -687,6 +687,7 @@ function drawHome() {
 const folderList = byId("folder-list");
 const folderAccept = byId("folder-accept");
 const folderAppend = byId("folder-append");
+const folderUp = byId("folder-up");
 // A single NAS directory can contain thousands of shows. Build only the
 // first batch of tree items until the user approaches the end of the list.
 const folderBatches = new WeakMap();
@@ -729,14 +730,32 @@ function fillFolders(parent, names, error = "") {
   appendBatch(0);
 }
 
-async function openFolders(input) {
+function folderPath(root, path) {
+  return path ? root + "/" + path : root;
+}
+
+function drawFolderStart() {
+  const enabled = dashboard.folder_browsing;
+  byId("folder-start-path").textContent = enabled
+    ? folderPath(dashboard.folder_root, dashboard.folder_start) : "尚未在 Docker 中授权文件夹";
+  byId("folder-start-edit").textContent = enabled ? "更改起点" : "配置说明";
+}
+
+async function openFolders(input, start = dashboard.folder_start) {
+  const settingStart = input === null;
   const subscription = input === subForm.elements.save_path;
   const enabled = dashboard.folder_browsing;
+  folderDialog.setAttribute("label", !enabled ? "配置 NAS 目录浏览" : settingStart ? "选择 NAS 浏览起点" : "选择 NAS 文件夹");
   byId("folder-setup").hidden = enabled;
   folderDialog.querySelector(".folder-tools").hidden = !enabled;
+  folderUp.hidden = !start;
+  folderDialog.querySelector(".folder-tools .hint").textContent = settingStart
+    ? "起点只影响目录浏览。要看到更上层的文件夹，请在 Docker 中调整只读挂载。" : "点箭头展开，点名称选中。";
+  byId("folder-path-label").textContent = settingStart ? "NAS 浏览起点" : "qBittorrent 保存路径";
   byId("folder-preview").hidden = folderAccept.hidden = !enabled;
   folderAppend.hidden = !enabled || !subscription;
   if (!folderDialog.open) folderAppend.checked = subscription;
+  folderAccept.textContent = settingStart ? "设为起点" : "使用此目录";
   folderAccept.disabled = true;
   byId("folder-cancel").textContent = enabled ? "取消" : "关闭";
   byId("folder-path").textContent = "请选择文件夹";
@@ -751,9 +770,10 @@ async function openFolders(input) {
   folderObserver.disconnect();
   folderList.replaceChildren(tree);
   folderList.scrollTop = 0;
-  byId("folder-refresh").onclick = () => openFolders(input);
-  let selected = null, root;
-  const parentPath = () => selected.dataset.path ? root + "/" + selected.dataset.path : root;
+  byId("folder-refresh").onclick = () => openFolders(input, start);
+  folderUp.onclick = () => openFolders(input, start.split("/").slice(0, -1).join("/"));
+  let selected = null, root, savingStart = false;
+  const parentPath = () => folderPath(root, selected.dataset.path);
   const savePath = () => subscription && folderAppend.checked ? seriesFolderPath(parentPath(), chosen.title) : parentPath();
   function preview() {
     if (!selected || !tree.isConnected) return;
@@ -762,7 +782,7 @@ async function openFolders(input) {
     const previewPath = byId("folder-path");
     previewPath.textContent = path;
     previewPath.scrollTop = previewPath.scrollHeight;
-    folderAccept.disabled = selected.lazy || selected.disabled || tooLong;
+    folderAccept.disabled = savingStart || selected.lazy || selected.disabled || tooLong;
     formMessage("folder-message", tooLong ? "保存路径超过 1024 个字符，请选择上级目录。" : "", tooLong);
   }
 
@@ -788,8 +808,28 @@ async function openFolders(input) {
     preview();
   });
   folderAppend.onchange = preview;
-  folderAccept.onclick = () => {
+  folderAccept.onclick = async () => {
     if (folderAccept.disabled || !tree.isConnected) return;
+    if (settingStart) {
+      savingStart = true;
+      folderAccept.disabled = true;
+      try {
+        const result = await api("folder-start", {root, path: selected.dataset.path});
+        if (!dashboard) return;
+        ++dashboardRequest; // Ignore a dashboard poll that began before the save.
+        dashboard.folder_root = result.folder_root;
+        dashboard.folder_start = result.folder_start;
+        drawFolderStart();
+        if (tree.isConnected) folderDialog.open = false;
+        notify(result.message);
+      } catch (e) {
+        if (!tree.isConnected) return;
+        savingStart = false;
+        preview();
+        formMessage("folder-message", e.message, true);
+      }
+      return;
+    }
     input.value = savePath();
     if (input === directoryForm.elements.path && !directoryForm.elements.name.value?.trim()) {
       directoryForm.elements.name.value = Array.from(parentPath().split("/").pop()).slice(0, 80).join("");
@@ -808,16 +848,20 @@ async function openFolders(input) {
     folderDialog.open = false;
   };
   try {
-    const listing = await api("folders", {});
+    const listing = await api("folders", {path: start});
     if (!tree.isConnected) return;
     root = listing.root;
-    const item = folderItem(root, "");
+    if (root !== dashboard.folder_root) throw new Error("目录映射已更改，请重新加载页面。");
+    const item = folderItem(folderPath(root, start), start);
     item.expanded = true;
     fillFolders(item, listing.folders);
     tree.append(item);
     formMessage("folder-message", "");
   } catch (e) {
-    if (tree.isConnected) formMessage("folder-message", e.message, true);
+    if (tree.isConnected) {
+      const hint = start ? "可返回上一级，或在「参数设置」中更改起点。" : "";
+      formMessage("folder-message", [e.message, hint].filter(Boolean).join(" "), true);
+    }
   }
 }
 
@@ -829,11 +873,12 @@ for (const button of document.querySelectorAll(".folder-field wa-button")) {
 byId("browse-default").onclick = () => openFolders(settingsForm.elements.save_path);
 byId("browse-preset").onclick = () => openFolders(directoryForm.elements.path);
 byId("browse-subscription").onclick = () => openFolders(subForm.elements.save_path);
+byId("folder-start-edit").onclick = () => openFolders(null, "");
 byId("folder-cancel").onclick = () => { folderDialog.open = false; };
 folderDialog.addEventListener("wa-hide", () => {
   folderObserver.disconnect();
   folderList.replaceChildren();
-  folderAccept.onclick = folderAppend.onchange = byId("folder-refresh").onclick = null;
+  folderAccept.onclick = folderAppend.onchange = folderUp.onclick = byId("folder-refresh").onclick = null;
 });
 
 function resetDirectoryForm() {
@@ -846,6 +891,7 @@ function resetDirectoryForm() {
 }
 
 function drawDirectories() {
+  drawFolderStart();
   const list = byId("directory-list");
   list.replaceChildren();
   const directories = dashboard?.directories || [];

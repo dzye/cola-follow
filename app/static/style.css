@@ -124,6 +124,10 @@ h3 { color: var(--ink); font-size: 22px; line-height: 1.27; font-weight: 700; }
 .directory-item:last-child { border-bottom: 0; }
 .directory-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
 .directory-details strong { color: var(--ink); overflow-wrap: anywhere; }
+.folder-start { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0 16px; border-bottom: 1px solid var(--line); }
+#folder-start-path, #folder-path, #folder-list wa-tree > wa-tree-item > span { word-break: keep-all; overflow-wrap: anywhere; }
+.folder-start wa-button, .folder-tools wa-button { flex: none; }
+.folder-start wa-button::part(button) { font-size: 14px; white-space: nowrap; }
 .folder-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 .folder-field :is(wa-input, wa-select) { min-width: 0; margin-top: 16px; }
 .folder-field wa-button { margin-bottom: 4px; }
@@ -258,7 +262,7 @@ wa-dialog#folder-dialog { --width: min(560px, calc(100vw - 24px)); }
 #folder-setup li + li { margin-top: 8px; }
 #folder-setup code { font: 14px var(--font-code); color: var(--ink); }
 .folder-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-#folder-refresh::part(button) { border-color: transparent; font-size: 14px; color: var(--primary-active); }
+.folder-tools wa-button::part(button) { border-color: transparent; font-size: 14px; color: var(--primary-active); }
 #folder-message:not(:empty) { padding: 12px 0; }
 #folder-message.failed { color: var(--color-accent-orange-deep); }
 #folder-list:has(wa-tree-item) {
@@ -367,6 +371,9 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
   .settings-form .panel { padding: 12px 16px 16px; }
   .folder-field wa-button::part(button) { padding-inline: 8px; }
   .folder-field wa-button > [slot="start"] { display: none; }
+  .folder-start { gap: 8px; }
+  .folder-tools wa-button::part(button) { padding-inline: 8px; }
+  #folder-up:not([hidden]) + .hint { display: none; }
   #folder-dialog::part(header), #folder-dialog::part(footer) { padding: 8px 16px; }
   #folder-dialog::part(body) { padding: 8px 12px 16px; }
   #folder-list wa-tree { --indent-size: 14px; }

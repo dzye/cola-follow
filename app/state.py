@@ -150,6 +150,20 @@ class Store:
     def save_config(self, config):
         self.write("INSERT OR REPLACE INTO settings VALUES('connection',?)", (json.dumps(config),))
 
+    def folder_start(self, local, remote):
+        rows = self.rows("SELECT value FROM settings WHERE key='folder_start'")
+        if not rows:
+            return ""
+        saved = json.loads(rows[0]["value"])
+        return saved["path"] if (saved["local"], saved["remote"]) == (local, remote) else ""
+
+    def save_folder_start(self, local, remote, path):
+        if not path:
+            self.write("DELETE FROM settings WHERE key='folder_start'")
+            return
+        value = json.dumps({"local": local, "remote": remote, "path": path})
+        self.write("INSERT OR REPLACE INTO settings VALUES('folder_start',?)", (value,))
+
     def directories(self):
         return self.rows("SELECT id,name,path FROM download_directories ORDER BY name COLLATE NOCASE,id")
 

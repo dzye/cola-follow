@@ -2,7 +2,9 @@
 
 搜索 COLAPT 的电视剧或番剧，选中一季后订阅新集，并通过 NAS 上现有的 qBittorrent 自动下载到该季指定目录。
 
-**1.4.0** 支持按集清理、浏览 NAS 目录、从最新一集开始追更，并加入自动换源和视频文件重命名。
+**1.5.0** 新增「参数设置 → NAS 浏览起点」。可以选择常用文件夹，点击「上一级」切换到同级目录。起点在电脑和手机间共享，不改变默认下载路径、已有订阅或清理范围。[目录配置说明](#可选--在目录树中选择-nas-文件夹)和 [.env.example](.env.example) 提供部署示例。
+
+1.4.0 支持按集清理、浏览 NAS 目录、从最新一集开始追更，并加入自动换源和视频文件重命名。
 
 **升级前请留意**，历史文件默认不会自动删除。启用清理目录映射后，新下载按每集完成时间预选保留 30 天，可在「我的订阅 → 管理」调整或关闭。暂停追更仍会按计划清理。启用中的订阅会检查符合条件的旧单集任务，可能规范化已完成视频的文件名。自动换源可能停止并替换下载任务，保留原文件。建议升级前先备份原数据卷。
 
@@ -14,7 +16,7 @@
 
 ### 从 Docker Hub 安装
 
-本版镜像为 `mikey9302/cola-follow:1.4.0`，支持 `linux/amd64` 和 `linux/arm64`，Docker 会自动选择当前机器的架构。下载本仓库的 `compose.hub.yaml` 后，在文件所在目录执行：
+本版镜像为 `mikey9302/cola-follow:1.5.0`，支持 `linux/amd64` 和 `linux/arm64`，Docker 会自动选择当前机器的架构。下载本仓库的 `compose.hub.yaml` 后，在文件所在目录执行：
 
 ~~~sh
 docker compose -f compose.hub.yaml pull
@@ -22,7 +24,9 @@ docker compose -f compose.hub.yaml up -d
 docker logs cola-follow
 ~~~
 
-访问 `http://NAS局域网IP:8787`，首次管理密码在容器日志中。升级前确认并备份当前数据卷；若已有容器使用 `cola-follow-data` 数据卷，应继续使用同一个卷。更新时修改原有 Compose 项目的镜像版本并增加 `8788:8788` 映射，再拉取镜像并重新创建容器；不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。
+访问 `http://NAS局域网IP:8787`，首次管理密码在容器日志中。
+
+**已有项目升级**　请先备份数据卷，在原项目中更新镜像版本，保留 `/data` 对应的原数据卷、端口映射和环境变量。已启用目录浏览或按集清理时，拉取镜像和重建容器仍要带上原有的 Compose 配置文件及目录挂载。不要删除数据卷，也不要同时运行两个使用相同数据的 Cola 容器。
 
 ### 旧版离线安装包
 
@@ -63,7 +67,7 @@ docker restart cola-follow
 
 推荐从 Docker → Compose 创建项目，并使用本项目的 compose.yaml。它会创建一个由 Docker 管理的数据卷 cola-follow-data，映射到容器 /data；不需要再通过容器创建向导添加本地路径。
 
-如果要手动创建容器并绑定 NAS 文件夹，镜像进程使用 UID/GID 1000:1000，适合绑定到 /vol2/1000 下由该用户拥有的目录。Docker 界面中的“读写”只是挂载模式，不会自动修改 NAS 文件夹的所有者或 Unix 权限。
+如果手动创建容器并绑定 NAS 文件夹，请确认镜像进程（UID/GID `1000:1000`）对数据目录有读写权限。Docker 界面中的“读写”只控制挂载模式，不会自动修改 NAS 文件夹的所有者或 Unix 权限。
 
 1.0.2 会忽略容器继承的 HTTP 代理设置，直接连接 COLAPT 和 qBittorrent WebUI，避免代理环境变量导致 TLS 握手失败。
 
@@ -75,29 +79,36 @@ docker restart cola-follow
 
 1.4.0 起支持目录浏览。未配置目录浏览时，仍可手填路径或选择已保存的目录。
 
-假设只想浏览 NAS 上的 `/vol2/1000/下载/电视剧`，同一文件夹在 qBittorrent 中是 `/downloads/电视剧`。只需挂载「电视剧」这一级，无需共享整个下载目录。下面两种配置方式任选一种。
+**先选浏览范围。** 想在「电影」「电视剧」「番剧」之间切换，就只读挂载这几个文件夹共同的父目录。如果只挂载「电视剧」，就只能看到它和它的子目录。不要挂载整个磁盘。每台 NAS 独立配置以下两个路径，它们必须指向同一文件夹。
 
-**飞牛 Docker 界面**　在 Cola 容器配置中保留原有的 `/data` 数据卷，添加文件夹映射，将 `/vol2/1000/下载/电视剧` 以**只读**方式挂载到 `/browse`。添加两个环境变量 `COLA_BROWSE_ROOT=/browse` 和 `COLA_BROWSE_QB_ROOT=/downloads/电视剧`，保存并重建容器。
+| Compose 变量 | 填写内容 | qBittorrent 直接使用 NAS 路径 | qBittorrent 有独立挂载 |
+| --- | --- | --- | --- |
+| `COLA_BROWSE_NAS_ROOT` | NAS 上已存在的父目录 | `/volume1/影音` | `/volume1/影音` |
+| `COLA_BROWSE_QB_ROOT` | qBittorrent 看到的同一父目录 | `/volume1/影音` | `/downloads` |
 
-**Docker Hub Compose**　将 [compose.folders.yaml](compose.folders.yaml) 和 [compose.hub.yaml](compose.hub.yaml) 放到同一目录，按你的环境替换两个示例路径。NAS 文件夹必须已存在。
+**飞牛 Docker 界面**　在原项目里保留 `/data` 数据卷和已有清理映射。把表中第一行的 NAS 目录以只读方式挂载到 Cola 容器的 `/browse`。添加容器环境变量 `COLA_BROWSE_ROOT=/browse`，将 `COLA_BROWSE_QB_ROOT` 设为第二行的实际路径。保存并重建 Cola 容器。
+
+**Docker Compose**　将 [compose.hub.yaml](compose.hub.yaml)、[compose.folders.yaml](compose.folders.yaml) 和 [.env.example](.env.example) 放在同一目录。首次配置时将模板复制为 `.env`，按上表填入两项浏览变量。已有 `.env` 时只补充所需变量，保留其他设置。只使用目录浏览时运行以下命令。
 
 ~~~sh
-export COLA_BROWSE_NAS_ROOT='/vol2/1000/下载/电视剧'
-export COLA_BROWSE_QB_ROOT='/downloads/电视剧'
+docker compose -f compose.hub.yaml -f compose.folders.yaml config
 docker compose -f compose.hub.yaml -f compose.folders.yaml up -d
 ~~~
 
 如果同时使用按集清理，请保留 [compose.cleanup.yaml](compose.cleanup.yaml) 和[清理目录变量](docs/按集清理.md)，用同一条命令加载两份额外配置。
 
 ~~~sh
+docker compose -f compose.hub.yaml -f compose.cleanup.yaml -f compose.folders.yaml config
 docker compose -f compose.hub.yaml -f compose.cleanup.yaml -f compose.folders.yaml up -d
 ~~~
 
-登录后，在默认保存目录、目录预设或添加订阅时点击「浏览 NAS」。展开目录树，选择「国产剧」后，页面会填入 `/downloads/电视剧/国产剧`。添加订阅时默认再追加剧名，若已选中剧名文件夹，可取消勾选「在所选目录下追加剧名文件夹」。
+**选择浏览起点（1.5.0 起）**　在「参数设置 → NAS 浏览起点 → 更改起点」中选择常用文件夹，点击「设为起点」。该设置保存在 Cola 数据卷中，电脑和手机共用。三个「浏览 NAS」入口都会从这里打开。点击「上一级」可以临时返回父目录，最远到 Docker 授权的顶层。要恢复默认，在「更改起点」中选最上方的目录即可。起点失效时也可以这样重选。
+
+在默认保存目录、目录预设或添加订阅时点击「浏览 NAS」。以表格最后一列为例，选择「电视剧」下的「国产剧」后，页面会填入 `/downloads/电视剧/国产剧`。添加订阅时默认再追加剧名，若已选中剧名文件夹，可取消勾选「在所选目录下追加剧名文件夹」。
 
 目录树只显示授权目录及其子目录，跳过普通文件、点号开头的隐藏目录和符号链接。浏览接口只列目录，不打开媒体文件。Docker 的只读挂载限制写入，文件内容能否读取仍取决于 NAS 权限。若只想共享目录结构，可在 NAS 上为 Cola 容器用户（UID/GID `1000:1000`）仅授予列出和进入目录的权限，不授予读取文件内容的权限。
 
-浏览配置独立于自动清理，范围限制仅适用于目录树。手填路径仍可使用，实际下载由 qBittorrent 执行，仍需它对目标目录有写权限。
+更改浏览范围和起点不会修改默认下载路径、已有订阅或清理范围。例如只为「电视剧」配置清理，选到「电影」的文件就不会自动清理。手填路径仍可使用，实际下载由 qBittorrent 执行，需确认它对目标目录有写权限。
 
 ## 首次设置
 
