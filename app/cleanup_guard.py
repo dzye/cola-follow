@@ -14,7 +14,7 @@ from .episodes import episode_range
 
 def _path(value, *, relative=False):
     if (not isinstance(value, str) or not value or value.startswith("/") == relative
-            or "\\" in value or any(ord(c) < 32 for c in value)
+            or "\\" in value or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in value)
             or any(p in ("", ".", "..") for p in value.removeprefix("/").split("/"))):
         raise Problem("清理路径不明确或含非法目录")
     return Path(value)
@@ -189,9 +189,11 @@ def _owner_matches(row, tag):
     return owners == ([] if tag is None else [tag])
 
 
-def _check_exclusive(qb, target, hash_value, tag, current):
+def _check_exclusive(qb, target, hash_value, tag, current, *, exclusive_dir=False):
     # Check also torrents saved higher up with a nested file under this series.
     getter = getattr(qb, "all_for_cleanup", None)
+    if exclusive_dir and not getter:
+        raise Problem("无法核对完整下载任务清单，已保留整个合集")
     items = getter() if getter else list(qb.find_many().values())
     found = False
     if not isinstance(items, list):
@@ -199,16 +201,19 @@ def _check_exclusive(qb, target, hash_value, tag, current):
     remote, local = _roots()
     checked = {remote}
     target_key = _key(target)
+    directory = _directory(media_path(str(target))) if exclusive_dir else None
 
     def check_other(path):
-        if _key(path) == target_key:
+        if _key(path) == target_key or (exclusive_dir and _key(path).startswith(target_key + "/")):
             raise Problem("文件被其他任务共用")
         # A sibling path may reach the same data through a symlink. Check only
         # paths within our mapped root, without following any links.
         if remote in path.parents:
             for part in (*reversed(path.parents), path):
                 if remote in part.parents and part not in checked:
-                    _stat(local / part.relative_to(remote))
+                    entry = _stat(local / part.relative_to(remote))
+                    if directory and entry and os.path.samestat(entry, directory):
+                        raise Problem("合集目录被其他任务共用")
                     checked.add(part)
 
     for row in items:
@@ -216,7 +221,7 @@ def _check_exclusive(qb, target, hash_value, tag, current):
             raise Problem("下载器任务信息不完整，无法排除文件共用")
         aliases = {info_hash(row.get(k)) for k in ("hash", "infohash_v1", "infohash_v2")}
         if hash_value in aliases:
-            if ((getter and found) or not _owner_matches(row, tag)
+            if (current is None or (getter and found) or not _owner_matches(row, tag)
                     or any(row.get(key) != current.get(key) for key in
                            ("hash", "save_path", "content_path", "added_on", "completion_on", "progress"))):
                 raise Problem("下载器任务信息或专属标签已变化")
@@ -241,7 +246,7 @@ def _check_exclusive(qb, target, hash_value, tag, current):
             name = _path(entry.get("name") if isinstance(entry, dict) else None, relative=True)
             for root in roots:
                 check_other(root / name)
-    if not found:
+    if not found and current is not None:
         raise Problem("下载任务已变化，请重新核对")
 
 

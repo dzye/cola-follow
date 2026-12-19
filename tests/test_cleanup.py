@@ -112,6 +112,15 @@ class CleanupTests(unittest.TestCase):
         self.clock.return_value += days * DAY
         self.app.cleanup.cycle()
 
+    def test_cleanup_uses_episode_path_after_partial_move(self):
+        self.episode(1)
+        self.cycle(3)
+        self.store.write("UPDATE subscriptions SET save_path=? WHERE id=?", ("/downloads/other", self.sid))
+        self.assertEqual(self.app.dashboard()["cleanup_qb_root"], "/downloads")
+        episode = self.action("list")["items"][0]
+        self.assertEqual(episode["save_path"], "/downloads/show")
+        self.assertEqual(self.action("preview", days=2)["affected"][0]["save_path"], "/downloads/show")
+
     def test_dates_use_each_completion_and_shortening_requires_matching_preview(self):
         self.assertEqual(self.action("list")["cleanup"]["days"], 30)
         one, two = self.episode(1), self.episode(2, complete=False)

@@ -78,12 +78,47 @@ def fixture(root):
     return app
 
 
+def navigate(page, name, mobile):
+    loc = page.locator
+    button = loc("#nav-" + name)
+    if mobile:
+        loc("#nav-toggle").tap()
+        button.tap()
+        expect(loc("#main-nav")).to_be_hidden()
+    else:
+        button.click()
+    expect(button).to_have_attribute("aria-current", "page")
+    expect(loc('#main-nav [aria-current="page"]')).to_have_count(1)
+    expect(loc("#" + name)).to_be_visible()
+
+
+def open_details(page, mobile, *, sub=None, job=None):
+    assert (sub is None) != (job is None)
+    selector = (f'#subscriptions [data-sub-id="{sub}"] [data-sub-action=details]' if sub is not None else
+                f'#history [data-job-id="{job}"] [data-job-action=details]')
+    button = page.locator(selector)
+    button.scroll_into_view_if_needed()
+    button.tap() if mobile else button.click()
+    dialog = page.locator("#details-dialog")
+    expect(dialog.locator("dialog[open]")).to_be_visible()
+    return dialog
+
+
+def close_details(page, mobile):
+    button = page.locator("#details-close")
+    button.tap() if mobile else button.click()
+    expect(page.locator("#details-dialog dialog[open]")).to_have_count(0)
+
+
 def check(browser, width, output):
     mobile = width <= 800
     with tempfile.TemporaryDirectory() as t, patch.dict(os.environ, COLA_QB_ROOT="/downloads",
                                                          COLA_MEDIA_ROOT=str(Path(t).resolve())):
         server = ColaServer(("127.0.0.1", 0), Handler)
         server.application = app = fixture(Path(t).resolve())
+        if width == 320:
+            # After a partial move, the season directory may differ from an episode's location.
+            app.store.write("UPDATE subscriptions SET save_path=? WHERE id=1", ("/downloads/另一目录",))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         page = browser.new_page(viewport={"width": width, "height": 844 if mobile else 930},
                                 is_mobile=mobile, has_touch=mobile, locale="zh-CN", timezone_id="Asia/Shanghai")
@@ -104,10 +139,12 @@ def check(browser, width, output):
             if output:
                 page.screenshot(path=output / f"{width}-{label}.png")
             overflow = page.evaluate("""() => [document.documentElement, ...document.querySelectorAll(
-            '.panel,.sub,.record,#cleanup-items,#cleanup-form,#confirm-message,.cleanup-actions,.sub-actions'
+            '.panel,.sub,.record,#cleanup-items,#cleanup-form,#confirm-message,.cleanup-actions,.sub-actions,'
+            +'#details-fields,#details-cleanup'
             )].filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+1).map(e=>e.id||e.className)""")
             assert not overflow, (label, overflow)
-            for button in loc('[data-cleanup-action]:visible,[data-sub-action]:visible,#cleanup-save:visible').all():
+            for button in loc('[data-cleanup-action]:visible,[data-sub-action]:visible,[data-job-action]:visible,'
+                              '#details-close:visible,#cleanup-save:visible').all():
                 assert button.bounding_box()["height"] >= 44, button.inner_text()
 
         def choose(root, value):
@@ -121,6 +158,17 @@ def check(browser, width, output):
             tap("#subscriptions .sub:last-child [data-sub-action=manage]")
             expect(loc("#cleanup-form")).to_be_visible()
             page.wait_for_timeout(320)
+
+        def edit_rules_from_details():
+            selector = "#details-dialog [data-sub-action=manage]"
+            expect(loc(selector)).to_have_text("修改规则")
+            tap(selector)
+            expect(loc("#cleanup-dialog dialog[open]")).to_be_visible()
+            expect(loc("#cleanup-form")).to_be_visible()
+            expect(loc("#cleanup-form .cleanup-days")).to_have_js_property("value", "30")
+            expect(loc("#cleanup-form .cleanup-keep input")).to_have_value("0")
+            expect(loc("#cleanup-history")).to_be_visible()
+            expect(loc("#cleanup-history")).to_have_js_property("checked", False)
 
         def save():
             tap("#cleanup-save")
@@ -139,10 +187,43 @@ def check(browser, width, output):
             expect(loc("#subscriptions .sub")).to_be_visible()
             page.reload(wait_until="networkidle")
             expect(loc("#subscriptions .sub")).to_be_visible()
+            expect(loc("#history")).to_be_hidden()
             shot("home")
-            manage()
+            navigate(page, "downloads", mobile)
+            expect(loc("#home")).to_be_hidden()
+            expect(loc("#check:visible, #add:visible, [data-sub-action]:visible")).to_have_count(0)
+            expect(loc("#downloads #history .record:visible")).to_have_count(3)
+            shot("downloads")
+            detail = open_details(page, mobile, job=1)
+            expect(detail).to_contain_text("Link.Click.S01E01.1080p.WEB-DL")
+            expect(detail).to_contain_text("/downloads/时光代理人")
+            expect(detail.locator(".cleanup-info")).to_contain_text("已计划清理")
+            shot("download-detail")
+            tap("#details-dialog [data-cleanup-action=delete]")
+            expect(loc("#confirm-message")).to_contain_text("/downloads/时光代理人/时光代理人 - S01E01.mkv")
+            tap("#confirm-cancel")
+            expect(loc("#confirm-dialog dialog[open]")).to_have_count(0)
+            expect(detail.locator("dialog[open]")).to_be_visible()
+            assert items()[-1]["cleanup"]["state"] == "scheduled"
+            close_details(page, mobile)
+            navigate(page, "home", mobile)
+            expect(loc("#downloads")).to_be_hidden()
+            detail = open_details(page, mobile, sub=1)
+            plan = detail.locator(".cleanup-info")
+            expect(plan).to_contain_text("每集保留 30 天")
+            shot("subscription-detail")
+            edit_rules_from_details()
             shot("manage")
-            assert loc("#cleanup-form .cleanup-days").evaluate("e=>e.value") == "30"
+            choose("#cleanup-form", "7")
+            loc("#cleanup-form .cleanup-keep input").fill("2")
+            tap("#cleanup-history")
+            expect(loc("#cleanup-history")).to_have_js_property("checked", True)
+            tap("#cleanup-close")
+            expect(loc("#cleanup-dialog")).to_be_hidden()
+            expect(detail.locator("dialog[open]")).to_be_visible()
+            expect(plan).to_contain_text("每集保留 30 天")
+            assert items()[1]["cleanup"]["state"] == "unmanaged"
+            edit_rules_from_details()
             choose("#cleanup-form", "custom")
             loc("#cleanup-form .cleanup-custom input").fill("42")
             loc("#cleanup-form .cleanup-keep input").fill("1")
@@ -150,12 +231,20 @@ def check(browser, width, output):
             shot("custom")
             tap("#cleanup-save")
             expect(loc("#confirm-items")).to_contain_text("第 2 集")
+            expect(loc("#confirm-items")).to_contain_text("/downloads/时光代理人/")
             shot("preview")
             tap("#confirm-cancel")
             expect(loc("#confirm-dialog")).to_be_hidden()
             assert items()[1]["cleanup"]["state"] == "unmanaged"
             save()
+            expect(detail.locator("dialog[open]")).to_be_visible()
+            expect(plan).to_contain_text("每集保留 42 天")
+            expect(plan).to_contain_text("保留最新 1 集")
+            expect(detail.locator("#details-msg")).to_contain_text("清理设置已保存")
+            shot("subscription-detail-saved")
             assert [j["cleanup"]["state"] for j in items()] == ["protected", "scheduled", "scheduled"]
+            close_details(page, mobile)
+            expect(loc("#subscriptions .sub")).to_be_visible()
             manage()
             expect(loc("#cleanup-form .cleanup-custom input")).to_have_value("42")
             action = '#cleanup-items [data-job-id="1"] [data-cleanup-action='
@@ -172,6 +261,8 @@ def check(browser, width, output):
             expect(loc("#cleanup-msg")).to_contain_text("延期 5 天")
             assert items()[-1]["cleanup"]["due_at"] == original + 5 * 86400
             tap(action + "delete]")
+            expect(loc("#confirm-message")).to_contain_text("/downloads/时光代理人/时光代理人 - S01E01.mkv")
+            expect(loc("#confirm-message")).not_to_contain_text("另一目录")
             shot("delete")
             tap("#confirm-cancel")
             expect(loc("#confirm-dialog")).to_be_hidden()

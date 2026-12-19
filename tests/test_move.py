@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from app import pack_download
 from app.cleanup import fingerprint
 from app.clients import Problem, QB
 from app.server import Application
@@ -19,6 +20,8 @@ ADDED = 1780000000
 
 
 class Downloader:
+    base, user = "http://offline", ""
+
     def __init__(self):
         self.rows = {}
         self.entries = {}
@@ -39,7 +42,8 @@ class Downloader:
         self.calls.append((value, target))
         if self.fail == value:
             raise Problem("目标不可写")
-        self.rows[value].update(save_path=target, content_path=target + "/" + self.entries[value][0]["name"])
+        content = target if len(self.entries[value]) > 1 else target + "/" + self.entries[value][0]["name"]
+        self.rows[value].update(save_path=target, content_path=content)
         if self.lose_ack:
             raise Problem("模拟 POST 超时")
 
@@ -75,6 +79,215 @@ class MoveTests(unittest.TestCase):
 
     def action(self, action="preview", target=NEW, **kwargs):
         return self.app.action("/api/move", dict(id=self.sid, save_path=target, action=action, **kwargs))
+
+    def pack(self, wanted=(2, 3), pending=False, mapped=True):
+        self.enterContext(patch.dict(os.environ, COLA_QB_ROOT="/downloads" if mapped else "",
+                                     COLA_MEDIA_ROOT=str(self.root) if mapped else ""))
+        value = "b" * 40
+        entries = [dict(name=f"Show.S01E{n:02}.mkv", size=4096, episode=n, proof={"digest": "fixture"})
+                   for n in (1, 2, 3)]
+        pack_download.reserve(self.store, self.sub, {"id": 42, "release_name": "Show.S01E01-03"},
+                              value, entries, set(wanted), self.qb)
+        tag = self.store.rows("SELECT tag FROM pack_pending WHERE hash=?", (value,))[0]["tag"]
+        if pending:
+            return value, tag
+        with self.store.db() as db:
+            for job in db.execute("SELECT id,pack_json FROM jobs WHERE hash=?", (value,)):
+                meta = json.loads(job["pack_json"])
+                meta["index"] = meta["episode"] - 1
+                db.execute("UPDATE jobs SET state='sent',tried=?,actual_path=save_path,pack_json=? WHERE id=?",
+                           (ADDED, json.dumps(meta), job["id"]))
+            db.execute("UPDATE cleanup_files SET snapshot='{}' WHERE owner_tag=?", (tag,))
+            db.execute("DELETE FROM pack_pending WHERE hash=?", (value,))
+        path = OLD + "/" + tag
+        self.qb.rows[value] = dict(hash=value, save_path=path, progress=1, state="stalledUP",
+                                   added_on=ADDED, content_path=path, tags=tag)
+        self.qb.entries[value] = [dict(name=f["name"], size=f["size"], index=i,
+                                       priority=int(i + 1 in wanted), progress=int(i + 1 in wanted))
+                                  for i, f in enumerate(entries)]
+        return value, tag
+
+    def assert_pack_paths(self, root, tag, wanted=(2, 3)):
+        jobs = self.store.rows("""SELECT j.*,c.snapshot FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
+                                 WHERE c.owner_tag=? ORDER BY j.id""", (tag,))
+        self.assertEqual([int(j["label"]) for j in jobs], list(wanted))
+        for j in jobs:
+            path = root + "/" + tag
+            self.assertEqual((j["save_path"], j["actual_path"]), (path, path))
+            meta = json.loads(j["pack_json"])
+            self.assertEqual((meta["root"], meta["index"], meta["proof"]["digest"]),
+                             (root, int(j["label"]) - 1, "fixture"))
+            self.assertIsNone(j["snapshot"])
+
+    def test_pack_moves_once_preserving_all_members_and_ordinary_jobs(self):
+        single = self.job(1)
+        value, tag = self.pack()
+        pending = self.job(4, "pending")
+        plan = self.start()
+        self.assertEqual((plan["total"], plan["pending"]), (2, 1))
+        self.assertEqual(self.qb.calls, [(single, NEW), (value, NEW + "/" + tag)])
+        self.assertFalse(self.status())
+        self.assert_pack_paths(NEW, tag)
+        self.assertEqual(self.store.rows("SELECT save_path FROM jobs WHERE hash=?", (pending,)), [{"save_path": NEW}])
+
+    def test_one_selected_file_in_active_pack_keeps_isolated_directory(self):
+        value, tag = self.pack((3,))
+        self.qb.rows[value].update(state="downloading", progress=.3)
+        self.qb.entries[value][-1]["progress"] = .3
+        self.start()
+        self.assertFalse(self.status())
+        self.assert_pack_paths(NEW, tag, (3,))
+
+    def test_unmapped_pack_moves_only_with_original_submission_identity(self):
+        value, tag = self.pack(mapped=False)
+        proof = dict(hash=value, tag=tag, added=ADDED, downloader=fingerprint(["http://offline", ""]))
+        self.store.write("UPDATE jobs SET speed_json=?", (json.dumps({"owner": proof}),))
+        with patch.dict(self.qb.rows[value], added_on=ADDED + 1), self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        config = self.store.config()
+        self.store.save_config({**config, "qb_url": "http://different"})
+        with self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        self.store.save_config(config)
+        self.store.write("UPDATE jobs SET speed_json='' WHERE label='3'")
+        with self.assertRaisesRegex(Problem, "不一致"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+        self.store.write("UPDATE jobs SET speed_json=?", (json.dumps({"owner": proof}),))
+        self.start()
+        self.assertFalse(self.status())
+        self.assert_pack_paths(NEW, tag)
+        self.assertEqual(self.qb.calls, [(value, NEW + "/" + tag)])
+        self.assertEqual(self.store.rows("SELECT DISTINCT included,downloader FROM cleanup_files"),
+                         [{"included": 0, "downloader": ""}])
+
+    def test_unconfirmed_pack_blocks_even_pending_only_move(self):
+        self.pack(pending=True)
+        with self.assertRaisesRegex(Problem, "尚未确认"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+        self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
+
+    def test_detached_pack_cannot_move_even_if_qb_task_is_readded(self):
+        self.pack()
+        self.store.write("UPDATE cleanup_files SET snapshot=?", (json.dumps({"detached": True}),))
+        self.store.write("UPDATE jobs SET state='cleaned' WHERE label='2'")
+        self.store.write("UPDATE cleanup_files SET deleted=1 WHERE job_id=(SELECT id FROM jobs WHERE label='2')")
+        with self.assertRaisesRegex(Problem, "脱离"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+
+    def test_pack_validates_selection_ownership_and_exclusive_directory(self):
+        value, tag = self.pack()
+        for change in (dict(index=10), dict(name="wrong.mkv"), dict(size=7), dict(priority=0), dict(progress=0)):
+            with self.subTest(change=change), patch.dict(self.qb.entries[value][1], change), self.assertRaises(Problem):
+                self.action()
+        with patch.dict(self.qb.entries[value][0], priority=1), self.assertRaises(Problem):
+            self.action()
+        with patch.dict(self.qb.rows[value], tags=tag + ",cola-another"), self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        with patch.object(self.qb, "user", "different"), self.assertRaisesRegex(Problem, "下载器"):
+            self.action()
+        other = self.job(4)
+        with patch.dict(self.qb.rows[other], tags=tag), self.assertRaisesRegex(Problem, "标签"):
+            self.action()
+        with patch.dict(self.qb.entries[other][0], name=tag + "/other.mkv"), self.assertRaisesRegex(Problem, "共用"):
+            self.action()
+        self.qb.directory_entries = lambda path: [tag] if path == NEW else []
+        with self.assertRaisesRegex(Problem, "同名"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+
+    def test_pack_retries_after_lost_ack_without_moving_it_again(self):
+        value, tag = self.pack()
+        self.qb.lose_ack = True
+        self.start()
+        self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
+        self.action("retry")
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(value, NEW + "/" + tag)])
+        self.assert_pack_paths(NEW, tag)
+
+    def test_pack_shared_by_another_subscription_is_not_moved(self):
+        value, _ = self.pack()
+        other = self.store.add_sub(self.media, 2, 1, [], OLD)
+        self.job(4, sub=self.store.current(other))
+        self.store.write("UPDATE jobs SET hash=? WHERE season=2", (value,))
+        with self.assertRaisesRegex(Problem, "其他订阅共用"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+
+    def test_selection_changed_between_preview_and_start_blocks_the_batch(self):
+        self.job(1)
+        value, _ = self.pack()
+        preview = self.action()
+        self.qb.entries[value][1]["priority"] = 0
+        with self.assertRaisesRegex(Problem, "实际选集"):
+            self.action("start", token=preview["token"])
+        self.assertFalse(self.qb.calls)
+        self.assertFalse(self.status())
+
+    def test_pack_can_return_to_source_after_partial_failure(self):
+        value, tag = self.pack()
+        self.qb.fail = self.job(4)
+        self.qb.directory_entries = lambda path: [
+            f["name"] for h, row in self.qb.rows.items() if row["save_path"] == path for f in self.qb.entries[h]
+        ]
+        self.start()
+        self.assertEqual(self.status()["done"], 1)
+        self.start(OLD)
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls[-1], (value, OLD + "/" + tag))
+        self.assert_pack_paths(OLD, tag)
+
+    def test_pack_abandon_updates_all_confirmed_paths(self):
+        _, tag = self.pack()
+        self.qb.fail = self.job(4)
+        self.start()
+        self.assertEqual(self.status()["done"], 1)
+        self.action("abandon")
+        self.assert_pack_paths(NEW, tag)
+        self.assertFalse(self.store.current(self.sid)["active"])
+
+    def test_pack_abandon_recovers_all_members_after_lost_ack(self):
+        value, tag = self.pack()
+        self.qb.lose_ack = True
+        self.start()
+        self.assertEqual(self.status()["done"], 0)
+        self.action("abandon")
+        self.assert_pack_paths(NEW, tag)
+        self.assertEqual(self.qb.calls, [(value, NEW + "/" + tag)])
+        self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 0}])
+
+    def test_pack_abandon_offline_marks_actual_paths_unknown_for_all_members(self):
+        value, tag = self.pack()
+        self.qb.lose_ack = True
+        self.start()
+        with patch.object(self.qb, "find", side_effect=Problem("下载器已离线")):
+            self.action("abandon")
+        rows = self.store.rows("SELECT * FROM jobs WHERE hash=?", (value,))
+        self.assertEqual(len(rows), 2)
+        for job in rows:
+            self.assertEqual(job["save_path"], OLD + "/" + tag)
+            self.assertEqual(job["actual_path"], "")
+            self.assertIn("未确认", job["layout_warning"])
+
+    def test_pack_retry_preserves_seeding_and_confirmed_cleanup_choice(self):
+        value, tag = self.pack()
+        self.qb.lose_ack = True
+        plan = self.action(retention="disable")
+        self.action("start", retention="disable", token=plan["token"])
+        self.qb.rows[value].update(state="stoppedUP")
+        with self.assertRaisesRegex(Problem, "做种"):
+            self.action("retry")
+        self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 30}])
+        self.qb.rows[value].update(state="stalledUP")
+        self.action("retry")
+        self.assert_pack_paths(NEW, tag)
+        self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 0}])
+        self.assertEqual(self.store.rows("SELECT DISTINCT included FROM cleanup_files"), [{"included": 0}])
+        self.assertEqual(self.qb.calls, [(value, NEW + "/" + tag)])
 
     def start(self, target=NEW):
         plan = self.action(target=target)

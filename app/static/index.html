@@ -36,6 +36,7 @@
       <nav id="main-nav" aria-label="主导航">
         <div class="mobile-nav-head"><span>菜单</span><wa-button id="nav-close" appearance="plain" type="button" aria-label="关闭菜单"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="sr">关闭菜单</span></wa-button></div>
         <wa-button id="nav-home" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="m3 9 2-5 4 1-2 5M10 5l4 1-2 4M16 6l4 1-2 4M7 13h10"/></svg><span class="nav-label">追剧台</span></wa-button>
+        <wa-button id="nav-downloads" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">下载记录</span></wa-button>
         <wa-button id="nav-parameters" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg><span class="nav-label">参数设置</span></wa-button>
         <wa-button id="nav-settings" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.72"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.72-1.72"/></svg><span class="nav-label">连接设置</span></wa-button>
         <wa-button id="logout" class="logout" appearance="outlined" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h10"/></svg><span>退出登录</span></wa-button>
@@ -47,30 +48,33 @@
           <div><h1>追剧台</h1><p id="schedule" class="subtitle"></p></div>
           <div class="actions"><wa-button id="check" appearance="outlined" type="button">立即检查</wa-button><wa-button id="add" class="primary" appearance="filled" variant="brand" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>添加订阅</span></wa-button></div>
         </header>
-        <section class="panel">
+        <section class="panel list-panel">
           <div class="section-head"><h2>我的订阅</h2><span id="sub-count" class="count"></span></div>
+          <p id="move-queue" class="hint" role="status" hidden>一次只能迁移一季。当前迁移结束后，可迁移其他订阅。</p>
           <div id="subscriptions"></div>
-          <p id="selection-rule" class="hint" hidden>单集无做种或持续低速时会自动查找其他版本。已完成、排队或手动停止的任务不会更换。</p>
         </section>
-        <section class="panel">
-          <div class="section-head"><h2>下载记录</h2><span class="section-note">最近 50 个任务</span></div>
+      </section>
+      <section id="downloads" hidden>
+        <header class="page-head">
+          <div><h1>下载记录</h1><p class="subtitle">最近更新的任务排在前面。</p></div>
+        </header>
+        <p id="downloads-error" class="error" role="status"></p>
+        <section class="panel list-panel">
+          <div class="section-head"><h2>下载任务</h2><span id="history-count" class="count"></span></div>
           <div id="history"></div>
         </section>
       </section>
       <section id="parameters" hidden>
-        <header class="page-head"><div><h1>参数设置</h1><p class="subtitle">订阅时会在所选目录下创建剧名文件夹。</p></div></header>
-        <section id="parameter-download-directories" class="panel parameter-module">
-          <div class="section-head"><h2>下载目录</h2></div>
-          <div class="folder-start">
-            <div class="directory-details">
-              <strong>NAS 浏览起点</strong>
-              <span id="folder-start-path" class="path"></span>
-            </div>
-            <wa-button id="folder-start-edit" appearance="outlined" type="button" aria-haspopup="dialog">更改起点</wa-button>
-          </div>
+        <header class="page-head"><h1>参数设置</h1></header>
+        <div class="settings-tabs" role="tablist" aria-label="参数设置">
+          <wa-button id="tab-directories" aria-controls="parameter-download-directories" appearance="plain" type="button">下载目录</wa-button>
+          <wa-button id="tab-folder-start" aria-controls="parameter-folder-start" appearance="plain" type="button">NAS 浏览起点</wa-button>
+        </div>
+        <section id="parameter-download-directories" class="panel parameter-module" role="tabpanel" aria-labelledby="tab-directories">
           <div class="directory-layout">
             <form id="directory-form" class="settings-form">
               <fieldset><legend id="directory-form-title">添加目录</legend>
+                <p class="hint">订阅时会在所选目录下创建剧名文件夹。</p>
                 <wa-input name="name" label="目录名称" maxlength="80" placeholder="例如：电视剧、番剧、纪录片" required></wa-input>
                 <div class="folder-field">
                   <wa-input name="path" label="qBittorrent 中的目录路径" maxlength="1024" placeholder="/downloads/电视剧" required></wa-input>
@@ -83,22 +87,35 @@
               </fieldset>
             </form>
             <div class="saved-directories">
-              <h3>已保存的目录</h3>
+              <h2>已保存的目录</h2>
               <p class="hint">删除目录预设不会改变已有订阅的路径。</p>
               <div id="directory-list"></div>
             </div>
           </div>
         </section>
+        <section id="parameter-folder-start" class="panel parameter-module" role="tabpanel" aria-labelledby="tab-folder-start" hidden>
+          <h2>当前起点</h2>
+          <div class="folder-start">
+            <span id="folder-start-path" class="path"></span>
+            <wa-button id="folder-start-edit" appearance="outlined" type="button" aria-haspopup="dialog">更改起点</wa-button>
+          </div>
+          <p class="hint">浏览 NAS 时会先打开这个文件夹。更改起点不会改变已有订阅的保存路径或文件访问权限。</p>
+        </section>
       </section>
       <section id="settings" hidden>
-        <header class="page-head"><div><h1>连接设置</h1><p class="subtitle">连接站点和 NAS 上的下载器。</p></div></header>
+        <header class="page-head"><h1>连接设置</h1></header>
+        <div class="settings-tabs" role="tablist" aria-label="连接设置">
+          <wa-button id="tab-connection" aria-controls="settings-form" appearance="plain" type="button">站点与下载器</wa-button>
+          <wa-button id="tab-password" aria-controls="password-form" appearance="plain" type="button">管理密码</wa-button>
+          <wa-button id="tab-agent" aria-controls="agent-panel" appearance="plain" type="button">Agent 接入</wa-button>
+        </div>
         <div class="settings-layout">
-          <form id="settings-form" class="settings-form">
-            <fieldset class="panel"><legend>COLAPT</legend>
+          <form id="settings-form" class="settings-form panel" role="tabpanel" aria-labelledby="tab-connection">
+            <fieldset class="site-config"><legend>COLAPT</legend>
               <wa-input name="api_key" label="API Key" type="password" autocomplete="off" maxlength="2048"></wa-input>
               <p class="hint">在 COLAPT 的账号设置中创建密钥，勾选 read 和 download。</p>
             </fieldset>
-            <fieldset class="panel"><legend>qBittorrent</legend>
+            <fieldset class="downloader-config"><legend>qBittorrent</legend>
               <wa-input name="qb_url" label="WebUI 地址" type="url" placeholder="http://NAS局域网IP:8085" required></wa-input>
               <p class="hint">填写追剧容器可以访问的地址。两个独立容器可通过 NAS 的局域网 IP 和已映射端口连接。</p>
               <div class="field-pair">
@@ -111,15 +128,15 @@
               </div>
               <p class="hint">使用 qBittorrent 里看到的目录。添加订阅时可以为每部剧单独指定。</p>
             </fieldset>
-            <fieldset class="panel"><legend>自动检查</legend>
+            <fieldset class="schedule-config"><legend>自动检查</legend>
               <wa-input class="short-field" name="interval" label="检查间隔（分钟）" type="number" min="1" max="1440" value="15" required></wa-input>
             </fieldset>
             <div class="form-foot"><wa-button id="save-settings" class="primary" appearance="filled" variant="brand" type="submit">验证连接并保存</wa-button>
               <span id="settings-msg" role="status"></span></div>
           </form>
           <div class="access-settings">
-            <form id="password-form" class="settings-form">
-              <fieldset class="panel"><legend>管理密码</legend>
+            <form id="password-form" class="settings-form" role="tabpanel" aria-labelledby="tab-password" hidden>
+              <fieldset class="panel"><legend>修改管理密码</legend>
                 <p class="hint">设置一个容易记住的长密码，至少 12 个字符。修改后其他登录会话会退出。</p>
                 <wa-input name="current_password" label="当前管理密码" type="password" autocomplete="current-password" minlength="1" maxlength="128" required></wa-input>
                 <wa-input name="new_password" label="新管理密码" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></wa-input>
@@ -128,8 +145,8 @@
                   <span id="password-msg" role="status"></span></div>
               </fieldset>
             </form>
-            <section class="panel agent-panel" aria-labelledby="agent-title">
-              <div class="section-head"><h2 id="agent-title">Agent 接入</h2><span class="section-note">MCP</span></div>
+            <section class="panel agent-panel" id="agent-panel" role="tabpanel" aria-labelledby="tab-agent" hidden>
+              <h2 id="agent-title">MCP 接入</h2>
               <p class="hint">为每个 Agent 单独创建令牌。Agent 可搜索、查看和管理订阅，站点与下载器的账号密码仍保存在可乐追剧中。</p>
               <p class="hint">MCP 地址（默认端口映射）：<span id="mcp-address" class="path"></span></p>
               <form id="agent-token-form" class="settings-form">
@@ -153,6 +170,36 @@
       </section>
     </main>
   </div>
+  <template id="list-filter">
+    <div class="list-filter" role="search">
+      <wa-input maxlength="160" autocomplete="off">
+        <svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+      </wa-input>
+      <wa-button appearance="plain" type="button" hidden>清空</wa-button>
+    </div>
+  </template>
+  <template id="list-pager">
+    <nav class="list-pager">
+      <wa-select value="10" aria-label="每页条数">
+        <wa-option value="10" selected>10 条 / 页</wa-option>
+        <wa-option value="20">20 条 / 页</wa-option>
+        <wa-option value="50">50 条 / 页</wa-option>
+      </wa-select>
+      <div class="page-controls">
+        <wa-button appearance="outlined" type="button" class="prev-page" aria-label="上一页"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></wa-button>
+        <div class="page-numbers"></div>
+        <span class="page-total" role="status"></span>
+        <wa-button appearance="outlined" type="button" class="next-page" aria-label="下一页"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></wa-button>
+      </div>
+    </nav>
+  </template>
+  <wa-dialog id="details-dialog" label="详情">
+    <h3 id="details-title"></h3>
+    <dl id="details-fields"></dl>
+    <div id="details-cleanup"></div>
+    <p id="details-msg" role="status" class="hint"></p>
+    <wa-button id="details-close" slot="footer" appearance="outlined" type="button">关闭</wa-button>
+  </wa-dialog>
   <wa-dialog id="dialog" label="添加订阅">
     <div id="finder">
       <form id="search-form" class="search-form">
@@ -196,7 +243,7 @@
       <wa-input id="subscription-path" name="save_path" label="本次订阅的最终目录" required placeholder="/downloads/电视剧/剧名"></wa-input>
       <p class="hint">默认在父目录下追加剧名。已有剧集文件夹时，可直接选择或修改最终目录。</p>
       <wa-button id="layout-help-toggle" class="disclosure" appearance="plain" type="button" aria-controls="layout-help" aria-expanded="false"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>文件整理规则</wa-button>
-      <p id="layout-help" class="hint" hidden>qBittorrent 5 及以上版本会关闭额外的顶层子目录，将种子子目录中的文件移至剧名文件夹。文件名会加上剧名、季集号和原目录信息，以免重名。整理失败时请查看“下载记录”。</p>
+      <p id="layout-help" class="hint" hidden>单集视频会尝试按「剧名 - S01E01.mkv」整理。合集只选缺少的集数，在本次目录下单独建文件夹并保留原文件名。集号无法核对时，会继续等其他版本。</p>
       <div id="new-cleanup"></div>
       <p id="sub-error" class="error" role="alert"></p>
       <wa-button class="primary" appearance="filled" variant="brand" type="submit">确认订阅</wa-button>
@@ -214,14 +261,15 @@
       <wa-option value="custom">自定义</wa-option>
     </wa-select>
     <wa-input class="cleanup-custom" label="自定义保留天数" type="number" min="1" max="3650" step="1" required hidden disabled></wa-input>
-    <p class="cleanup-hint hint" hidden></p>
+    <p class="cleanup-hint hint cleanup-issue" role="status" hidden></p>
     <div class="cleanup-options" hidden>
       <div class="cleanup-limits">
         <wa-input class="cleanup-keep" label="保留最新（集）" type="number" min="0" max="999" step="1" value="0" required></wa-input>
         <wa-input class="cleanup-seed" label="最少做种（小时）" type="number" min="0" max="8760" step="1" value="0" required></wa-input>
       </div>
-      <p class="hint">每集下载完成后单独计时。最新集数和做种时长填 0 表示不限制。</p>
-      <p class="cleanup-notice">到期后会删除 qBittorrent 任务和 NAS 上的对应文件，无法撤销。暂停追更后仍会清理。</p>
+      <p class="hint">每集确认下载完成后单独计时。合集要等已选集全部完成才能清理。最新集数和做种时长填 0 表示不限制。</p>
+      <p class="hint pack-hint" hidden></p>
+      <p class="cleanup-notice">符合条件的单集到期后会删除对应的 qBittorrent 任务和 NAS 文件，无法撤销。暂停追更不会关闭清理。</p>
     </div>
   </template>
   <wa-dialog id="cleanup-dialog" label="管理订阅">

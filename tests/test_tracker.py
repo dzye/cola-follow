@@ -23,6 +23,8 @@ PATH = "/downloads/电视剧/测试剧"
 def bencode(value):
     if isinstance(value, int):
         return b"i" + str(value).encode() + b"e"
+    if isinstance(value, list):
+        return b"l" + b"".join(map(bencode, value)) + b"e"
     if isinstance(value, dict):
         return b"d" + b"".join(bencode(k) + bencode(v) for k, v in sorted(value.items())) + b"e"
     return str(len(value)).encode() + b":" + value
@@ -395,18 +397,21 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(len(self.qb.added), 1)
 
     def test_overlap_denied_quality_and_existing_task(self):
-        self.sub(4, "1080p")
+        self.sub(4, ["1080p"])
         self.site.release(1, "1-4")
         self.site.release(2, "4-5")
         self.site.release(3, 6, quality="720p")
         self.site.release(4, 7)["download_allowed"] = False
         self.site.release(5, 8)
         self.qb.items[sample_torrent(5)[1]] = {"save_path": "/previous"}
+        # This downloader cannot select pack files. Only independent singles are safe.
+        self.site.release(6, 4)
+        self.site.release(7, 5)
         self.scan()
-        self.assertEqual(self.site.issued, [2])
-        history = {h["state"]: h for h in self.db.dashboard()["history"]}
-        self.assertEqual(history["existing"]["actual_path"], "/previous")
-        self.assertEqual(history["sent"]["label"], "4–5")
+        self.assertEqual(self.site.issued, [6, 7])
+        history = {h["label"]: h for h in self.db.dashboard()["history"]}
+        self.assertEqual({n: h["state"] for n, h in history.items()}, {"4": "sent", "5": "sent", "8": "existing"})
+        self.assertEqual(history["8"]["actual_path"], "/previous")
 
     def test_detail_fallback_pause_and_resubscription(self):
         sub = self.sub(1)
@@ -939,6 +944,13 @@ class TrackerTests(unittest.TestCase):
 
 
 class FormatTests(unittest.TestCase):
+    def test_file_operations_take_precedence_over_download_progress(self):
+        for state in ("moving", "checkingDL", "checkingUP", "checkingResumeData"):
+            for progress in (0.45, 1):
+                with self.subTest(state=state, progress=progress):
+                    status = download_status({"state": state, "progress": progress})
+                    self.assertEqual(status["kind"], "moving" if state == "moving" else "checking")
+
     def test_download_status_uses_progress_and_distinguishes_no_seeds(self):
         self.assertEqual(download_status({"state": "stalledDL", "progress": 0.25, "num_complete": 0})["kind"], "no_seeds")
         self.assertEqual(download_status({"state": "stalledDL", "progress": 0.25, "num_complete": 2})["kind"], "waiting")

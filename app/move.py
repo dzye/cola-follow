@@ -7,7 +7,7 @@ import time
 from pathlib import PurePosixPath
 
 from . import move_guard as guard
-from .cleanup import fingerprint
+from .cleanup import JOBS as CLEANUP_JOBS, fingerprint, identity
 from .clients import Problem, info_hash
 from .tracker import speed_history
 
@@ -45,6 +45,8 @@ class Moves:
         if moves and moves[0]["state"] == "moving":
             raise Problem("该订阅正在迁移，请勿重复提交", status=409)
         config = self.store.config()
+        if self.store.rows("SELECT 1 FROM pack_pending WHERE subscription_id=? LIMIT 1", (sid,)):
+            raise Problem("合集选集或提交尚未确认，请等下载器确认后再迁移")
         jobs = self.store.rows(JOBS, (sid,))
         # Bind new ownership evidence without adding fields to the fingerprint
         # of a suspended 1.6.0 move or including unrelated speed samples.
@@ -53,6 +55,17 @@ class Moves:
             del job["speed_json"]
             if owner is not None:
                 job["owner"] = owner
+        packs = self.store.rows(CLEANUP_JOBS + " WHERE c.subscription_id=? AND j.pack_json!='' ORDER BY j.id", (sid,))
+        if packs:
+            jobs = guard.group_packs(jobs, packs)
+            if self.store.rows("""WITH owned AS (
+                    SELECT j.hash, c.owner_tag FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
+                    WHERE c.subscription_id=? AND j.pack_json!='' AND j.state!='cleaned')
+                SELECT 1 FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
+                WHERE c.subscription_id!=? AND
+                    (j.hash IN (SELECT hash FROM owned) OR c.owner_tag IN (SELECT owner_tag FROM owned))
+                LIMIT 1""", (sid, sid)):
+                raise Problem("其他订阅共用该合集的任务或标签，无法安全迁移")
         return sub["save_path"], jobs, moves, config, self.tracker.cleanup.move_preview(sid)
 
     def _plan(self, qb, snapshot, target):
@@ -88,6 +101,8 @@ class Moves:
             label = job["label"]
             if not value or not row:
                 raise Problem(f"第 {label} 集在 qBittorrent 中找不到，请先核对任务或等待提交确认")
+            if job.get("pack") and job["pack"]["downloader"] and job["pack"]["downloader"] != identity(qb):
+                raise Problem("合集的下载器或目录映射已改变，请先核对归属")
             canonical, added = info_hash(row.get("hash")), row.get("added_on")
             if (not canonical or value not in {info_hash(row.get(k)) for k in ("hash", "infohash_v1", "infohash_v2")}
                     or not job["tried"] or type(added) is not int or abs(added - job["tried"]) > 120
@@ -95,9 +110,11 @@ class Moves:
                 raise Problem(f"第 {label} 集与原提交记录不符，请先核对任务归属")
             current = guard.directory(row.get("save_path"))
             old = prior.get(job["id"])
-            allowed = {guard.directory(job["actual_path"] or job["save_path"]), target}
+            allowed = {guard.directory(job["actual_path"] or job["save_path"])}
+            if "pack" not in job:
+                allowed.add(target)
             if old:
-                allowed.update((old["source"], previous["target"]))
+                allowed.update((old["source"], guard.destination(old, previous["target"])))
             if current not in allowed:
                 raise Problem(f"第 {label} 集在 qBittorrent 中的目录与记录不符，请先核对")
             task = dict(id=job["id"], label=label, hash=canonical, added=added, tag=job["owner_tag"],
@@ -111,9 +128,11 @@ class Moves:
                         or not isinstance(proof.get("tag"), str) or not proof["tag"]):
                     raise Problem(f"第 {label} 集下载器或任务归属与提交记录不符")
                 task["submission_tag"] = proof["tag"]
+            if "pack" in job:
+                task["pack"] = job["pack"]
             guard.check_task(row, task)
             task["progress"] = row["progress"]
-            task["files"] = guard.files(qb, canonical)
+            task["files"] = guard.files(qb, canonical, task)
             if old and any(task[k] != old[k] for k in ("hash", "added", "files")):
                 raise Problem(f"第 {label} 集的任务或文件清单已变化，请核对 qBittorrent")
             tasks.append(task)
@@ -154,7 +173,7 @@ class Moves:
         stable = {**plan, "tasks": [dict(t, progress=None) for t in plan["tasks"]]}
         token = hmac.digest(self.secret, fingerprint([sid, cleanup, stable]).encode(), "sha256").hex()
         total = len(plan["tasks"])
-        done = sum(t["source"] == target for t in plan["tasks"])
+        done = sum(t["source"] == guard.destination(t, target) for t in plan["tasks"])
         if action == "preview":
             return dict(token=token, source=source, save_path=target, total=total, already=done,
                         cleanup=cleanup, retention=retention,
@@ -204,17 +223,18 @@ class Moves:
     def _run(self, sid, plan, qb):
         target, tasks = plan["target"], plan["tasks"]
         known = {t["hash"]: t for t in tasks}
-        done = sum(t["source"] == target for t in tasks)
+        done = sum(t["source"] == guard.destination(t, target) for t in tasks)
         try:
             for task in tasks:
-                if task["source"] == target:
+                dest = guard.destination(task, target)
+                if task["source"] == dest:
                     continue
                 value = task["hash"]
                 inventory = qb.find_many()
                 row = inventory.get(value)
                 guard.check_task(row, task)
                 if (guard.directory(row.get("save_path")) != task["source"]
-                        or guard.files(qb, value) != task["files"]):
+                        or guard.files(qb, value, task) != task["files"]):
                     raise Problem("任务路径或文件清单已变化，请先核对 qBittorrent")
                 self._checkpoint(sid, plan, task, row)
                 rows = {r.get("hash"): r for r in inventory.values()}
@@ -225,11 +245,12 @@ class Moves:
                 # actual pre-move state again after they finish.
                 row = qb.find(value)
                 guard.check_task(row, task)
-                if guard.directory(row.get("save_path")) != task["source"]:
-                    raise Problem("任务路径已变化，请先核对 qBittorrent")
+                if (guard.directory(row.get("save_path")) != task["source"]
+                        or ("pack" in task and guard.files(qb, value, task) != task["files"])):
+                    raise Problem("任务路径或选集已变化，请先核对 qBittorrent")
                 self._checkpoint(sid, plan, task, row)
-                qb.set_location(value, target)
-                arrived = self._wait(qb, task, target)
+                qb.set_location(value, dest)
+                arrived = self._wait(qb, task, dest)
                 self._checkpoint(sid, plan, task, arrived)
                 done += 1
                 self.store.write("UPDATE subscription_moves SET done=? WHERE subscription_id=?", (done, sid))
@@ -238,21 +259,34 @@ class Moves:
             time.sleep(1.5)
             inspected = {}
             for task in tasks:
+                dest = guard.destination(task, target)
                 row = qb.find(task["hash"])
                 guard.check_task(row, task)
                 self._checkpoint(sid, plan, task, row)
-                if (guard.directory(row.get("save_path")) != target or guard.files(qb, task["hash"]) != task["files"]
+                if (guard.directory(row.get("save_path")) != dest or guard.files(qb, task["hash"], task) != task["files"]
                         or (task["complete"] and row.get("content_path")
-                            and not PurePosixPath(row["content_path"]).is_relative_to(target))):
+                            and not PurePosixPath(row["content_path"]).is_relative_to(dest))):
                     raise Problem(f"第 {task['label']} 集的新位置或文件清单未通过核对")
                 if task["complete"]:
-                    guard.check_dest(qb, target, task["files"], inspected, completed=True)
+                    guard.check_dest(qb, dest, task["files"], inspected, completed=True)
             with self.lock:
                 self._finish(sid, plan)
         except Exception as exc:
             message = str(exc) if isinstance(exc, Problem) else "未能确认所有任务，请检查 qBittorrent 后重试"
             self.store.write("UPDATE subscription_moves SET state='failed',message=? WHERE subscription_id=?",
                              (message, sid))
+
+    @staticmethod
+    def _save_paths(db, task, path):
+        saved = path or task["source"]
+        for member in task["pack"]["members"] if "pack" in task else [task]:
+            meta = None
+            if "pack" in task:
+                meta = json.dumps(dict(member["meta"], root=str(PurePosixPath(saved).parent)))
+            db.execute("""UPDATE jobs SET save_path=?,actual_path=?,pack_json=COALESCE(?,pack_json),
+                          layout_warning=CASE WHEN ?='' THEN ? WHEN layout_warning=? THEN ''
+                                              ELSE layout_warning END WHERE id=?""",
+                       (saved, path, meta, path, UNKNOWN_PATH, UNKNOWN_PATH, member["id"]))
 
     def _abandon(self, sid, target):
         """Reconcile the one possibly unacknowledged POST, even after a restart."""
@@ -262,11 +296,11 @@ class Moves:
             raise Problem("迁移状态已变化，请刷新后再操作", status=409)
         move = rows[0]
         tasks = json.loads(move["plan"])["tasks"]
-        requests = [t for t in tasks if t["source"] != target]
+        requests = [t for t in tasks if t["source"] != guard.destination(t, target)]
         confirmed = move["done"] - (len(tasks) - len(requests))
         paths = {t["id"]: t["source"] for t in tasks}
         for task in requests[:confirmed]:
-            paths[task["id"]] = target
+            paths[task["id"]] = guard.destination(task, target)
         if confirmed < len(requests):
             task = requests[confirmed]
             # Never hold the policy lock (or a DB transaction) across network I/O.
@@ -278,7 +312,8 @@ class Moves:
                 current = qb.find(task["hash"])
                 guard.check_task(current, {**task, "seeding": False})
                 path = guard.directory(current.get("save_path"))
-                if path in (task["source"], target) and guard.files(qb, task["hash"]) == task["files"]:
+                if (path in (task["source"], guard.destination(task, target))
+                        and guard.files(qb, task["hash"], task) == task["files"]):
                     paths[task["id"]] = path
             except Problem:
                 pass
@@ -288,15 +323,11 @@ class Moves:
             if not latest or dict(latest) != move:
                 raise Problem("迁移状态已变化，请刷新后再操作", status=409)
             for task in tasks:
-                path = paths[task["id"]]
-                db.execute("""UPDATE jobs SET save_path=?,actual_path=?,
-                              layout_warning=CASE WHEN ?='' THEN ? WHEN layout_warning=? THEN ''
-                                                  ELSE layout_warning END WHERE id=?""",
-                           (path or task["source"], path, path, UNKNOWN_PATH, UNKNOWN_PATH, task["id"]))
+                self._save_paths(db, task, paths[task["id"]])
             db.execute("""UPDATE subscriptions SET active=0,note='迁移已结束，已暂停追更和自动清理，请在 qBittorrent 核对文件位置'
                           WHERE id=?""", (sid,))
             db.execute("UPDATE cleanup_rules SET days=0,revision=revision+1 WHERE subscription_id=?", (sid,))
-            db.execute("""UPDATE cleanup_files SET included=0,snapshot=NULL
+            db.execute("""UPDATE cleanup_files SET included=0,snapshot=NULL,pack_observed=NULL
                           WHERE subscription_id=? AND requested IS NULL""", (sid,))
             db.execute("DELETE FROM subscription_moves WHERE subscription_id=?", (sid,))
         return {"message": "迁移已结束，追更已暂停，自动清理已关闭。请核对 qBittorrent 中的实际位置。"}
@@ -306,14 +337,14 @@ class Moves:
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("UPDATE subscriptions SET save_path=? WHERE id=?", (target, sid))
-            db.executemany("""UPDATE jobs SET save_path=?,actual_path=?,
-                              layout_warning=CASE WHEN layout_warning=? THEN '' ELSE layout_warning END WHERE id=?""",
-                           ((target, target, UNKNOWN_PATH, t["id"]) for t in plan["tasks"]))
+            for task in plan["tasks"]:
+                self._save_paths(db, task, guard.destination(task, target))
             self.tracker.cleanup.apply_move(db, sid, plan["retention"])
             db.executemany("UPDATE jobs SET save_path=? WHERE id=?", ((target, jid) for jid in plan["pending"]))
             # Old inode/path proofs must never authorize deletion at the new
             # location. The next cleanup cycle must attest each file again.
             db.executemany("UPDATE cleanup_files SET snapshot=NULL WHERE job_id=?",
-                           ((t["id"],) for t in plan["tasks"]))
+                           ((member["id"],) for t in plan["tasks"]
+                            for member in (t["pack"]["members"] if "pack" in t else [t])))
             db.execute("DELETE FROM subscription_moves WHERE subscription_id=?", (sid,))
         self.tracker.wake.set()

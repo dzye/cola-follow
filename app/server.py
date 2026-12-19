@@ -43,6 +43,26 @@ def field(data, key, maximum=512):
     return val
 
 
+def dashboard_pages(data):
+    default_size = data.get("page_size", 10)
+    sizes = (10, 20, 50)
+    if type(default_size) is not int or default_size not in sizes:
+        raise Problem("每页条数无效")
+    pages = {}
+    for name in ("subscriptions", "history"):
+        options = data.get(name, {})
+        if not isinstance(options, dict):
+            raise Problem("分页参数无效")
+        page = options.get("page", 1)
+        size = options.get("page_size", default_size)
+        if type(page) is not int or page < 1:
+            raise Problem("页码无效")
+        if type(size) is not int or size not in sizes:
+            raise Problem("每页条数无效")
+        pages[name] = (page, size, field(options, "query", 160).strip())
+    return pages
+
+
 def hash_password(password):
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PASSWORD_ITERATIONS)
@@ -157,20 +177,29 @@ class Application:
             self.store.clear_sessions()
             return self.new_session(SESSION_DEFAULT_IDLE, SESSION_DEFAULT_ABSOLUTE)
 
-    def dashboard(self):
+    def dashboard(self, pages=None):
         config = self.store.config()
         visible = {k: config.get(k, "") for k in ("qb_url", "qb_user", "save_path")}
         visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
                         "has_pass": bool(config.get("qb_pass"))})
-        result = self.store.dashboard()
+        result = self.store.dashboard(pages)
         self.cleanup.dashboard(result)
-        hashes = [job["hash"] for job in result["history"] if job["state"] in ("sent", "existing")]
-        statuses, checked, failed = self.tracker.download_statuses(config, hashes)
+        active = [j for j in result["history"] if j["state"] in ("sent", "existing")
+                  and not (j["cleanup"] or {}).get("detached")]
+        statuses, checked, failed = self.tracker.download_statuses(
+            config, [j["hash"] for j in active], {j["hash"] for j in active if j.get("pack")})
         for job in result["history"]:
             value = job.pop("hash")
             job["download"] = statuses.get(value) if job["state"] in ("sent", "existing") else None
+            if job.get("pack") and job["state"] == "sent":
+                if (job["cleanup"] or {}).get("detached"):
+                    job["download"] = {"kind": "complete", "progress": 1, "filename": job["pack"]["name"]}
+                elif job["download"] and job["download"]["kind"] != "missing":
+                    pack = job["pack"]
+                    job["download"] = statuses.get((value, pack["index"], pack["name"], pack["size"]),
+                                                   {"kind": "unknown"})
             job["download_checked"] = checked
-            job["download_stale"] = failed
+            job["download_stale"] = failed and not (job["cleanup"] or {}).get("detached")
             replacement, preparing = job.pop("replacement_json"), job.pop("prepare_new")
             job["reselecting"] = bool(replacement or preparing)
         return {**result, **self.tracker.status(), "configured": bool(config),
@@ -186,8 +215,8 @@ class Application:
             if not name:
                 raise Problem("请填写 Agent 名称")
             token = "cola_mcp_" + secrets.token_urlsafe(32)
-            self.store.create_agent_token(name, self.token_hash(token))
-            return {"token": token, "message": "令牌已创建，只显示这一次"}
+            token_id = self.store.create_agent_token(name, self.token_hash(token))
+            return {"id": token_id, "token": token, "message": "令牌已创建，只显示这一次"}
         if action == "revoke":
             token_id = data.get("id")
             if type(token_id) is not int or not self.store.revoke_agent_token(token_id):
@@ -270,6 +299,8 @@ class Application:
         return {"message": message}
 
     def action(self, route, data):
+        if route == "/api/dashboard":
+            return self.dashboard(dashboard_pages(data))
         if route == "/api/cleanup":
             return self.cleanup.action(data)
         if route == "/api/agent-token":

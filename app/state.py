@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -54,7 +55,7 @@ CREATE TABLE IF NOT EXISTS jobs(
     save_path TEXT NOT NULL, actual_path TEXT NOT NULL DEFAULT '', layout_warning TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'pending', replacement_json TEXT NOT NULL DEFAULT '', selection_note TEXT NOT NULL DEFAULT '',
     prepare_new INTEGER NOT NULL DEFAULT 0, name_checked INTEGER NOT NULL DEFAULT 0,
-    speed_json TEXT NOT NULL DEFAULT '',
+    speed_json TEXT NOT NULL DEFAULT '', pack_json TEXT NOT NULL DEFAULT '',
     tried REAL NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS episodes(
@@ -64,6 +65,14 @@ CREATE TABLE IF NOT EXISTS episodes(
 );
 CREATE INDEX IF NOT EXISTS episodes_per_job ON episodes(job_id,n);
 CREATE INDEX IF NOT EXISTS job_queue ON jobs(media_id,season,state);
+CREATE INDEX IF NOT EXISTS job_history ON jobs(updated DESC,id DESC);
+CREATE INDEX IF NOT EXISTS job_torrent ON jobs(hash);
+-- Only in flight while a stopped torrent is being configured. Never persist tracker URLs.
+CREATE TABLE IF NOT EXISTS pack_pending(
+    hash TEXT PRIMARY KEY, subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+    tag TEXT NOT NULL UNIQUE, manifest TEXT NOT NULL, downloader TEXT NOT NULL,
+    armed INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS cleanup_rules(
     subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id),
     days INTEGER NOT NULL, keep INTEGER NOT NULL, seed_hours INTEGER NOT NULL,
@@ -77,10 +86,45 @@ CREATE TABLE IF NOT EXISTS cleanup_files(
     owner_tag TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '',
     downloader TEXT NOT NULL DEFAULT '', registered_hash TEXT NOT NULL DEFAULT '',
     legacy INTEGER NOT NULL DEFAULT 0, piece_length INTEGER, pieces_digest TEXT, snapshot TEXT, reason TEXT NOT NULL DEFAULT '', free_before INTEGER,
-    requested REAL, deleted REAL, freed_bytes INTEGER
+    requested REAL, deleted REAL, freed_bytes INTEGER, pack_observed TEXT
 );
 CREATE INDEX IF NOT EXISTS cleanup_by_sub ON cleanup_files(subscription_id, job_id);
 """
+
+
+def _dashboard_page(db, name, options, metadata, joins, columns, order, total=None):
+    """Page by the base table. Counting all jobs should not require joining their owners."""
+    args = {}
+    source = "subscriptions s" if name == "subscriptions" else "jobs j"
+    where = " WHERE s.removed=0" if name == "subscriptions" else ""
+    if options is None:
+        # Preserve the original read contract for GET /api/dashboard and the MCP client.
+        limit = "" if name == "subscriptions" else " LIMIT 50"
+    else:
+        page, size, query = options[name]
+        if query:
+            # Literal substring search, including % and _ in release names and paths.
+            args["q"] = query
+            if name == "subscriptions":
+                where += """ AND (instr(lower(s.title),lower(:q)) OR instr(lower(s.save_path),lower(:q)))"""
+            else:
+                where = """ WHERE j.label=:q OR instr(lower(j.title),lower(:q)) OR instr(lower(j.release_name),lower(:q))
+                           OR instr(lower(j.save_path),lower(:q)) OR instr(lower(j.actual_path),lower(:q))"""
+                # Episode membership also covers packs whose labels only list the endpoints.
+                ep = re.fullmatch(r"(?:(?:S([0-9]{1,4}))?EP?|第\s*)?([0-9]{1,4})(?:\s*集)?", query, re.I)
+                if ep:
+                    args.update(season=int(ep[1]) if ep[1] else None, episode=int(ep[2]))
+                    where += """ OR ((:season IS NULL OR j.season=:season) AND EXISTS(
+                                  SELECT 1 FROM episodes e WHERE e.job_id=j.id AND e.n=:episode))"""
+        if query or total is None:
+            total = db.execute(f"SELECT COUNT(*) FROM {source}{where}", args).fetchone()[0]
+        pages = max(1, (total + size - 1) // size)
+        page = min(page, pages)
+        metadata[name] = {"page": page, "pages": pages, "total": total, "page_size": size}
+        limit = " LIMIT :size OFFSET :offset"
+        args.update(size=size, offset=(page - 1) * size)
+    sql = f"SELECT {columns} FROM {source} {joins}{where} ORDER BY {order}{limit}"
+    return [dict(row) for row in db.execute(sql, args)]
 
 
 class Store:
@@ -115,6 +159,8 @@ class Store:
             if "preferred_group" not in columns:
                 db.execute("ALTER TABLE subscriptions ADD COLUMN preferred_group TEXT NOT NULL DEFAULT ''")
             job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+            if "pack_json" not in job_columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN pack_json TEXT NOT NULL DEFAULT ''")
             if "layout_warning" not in job_columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN layout_warning TEXT NOT NULL DEFAULT ''")
             if "replacement_json" not in job_columns:
@@ -129,6 +175,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN speed_json TEXT NOT NULL DEFAULT ''")
             if "pending_tag" not in {r["name"] for r in db.execute("PRAGMA table_info(cleanup_files)")}:
                 db.execute("ALTER TABLE cleanup_files ADD COLUMN pending_tag TEXT NOT NULL DEFAULT ''")
+            if "pack_observed" not in {col["name"] for col in db.execute("PRAGMA table_info(cleanup_files)")}:
+                db.execute("ALTER TABLE cleanup_files ADD COLUMN pack_observed TEXT")
 
     @contextmanager
     def db(self):
@@ -321,28 +369,51 @@ class Store:
         self.write("""UPDATE subscriptions SET locked_resolution=?
                     WHERE id=? AND resolution_mode='consistent' AND locked_resolution=''""", (resolution, sub_id))
 
-    def dashboard(self):
-        subs = self.rows("""
-            SELECT s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
+    def dashboard(self, pages=None):
+        """Read both lists, their counts and global action flags from one SQLite snapshot."""
+        metadata, result = {}, {}
+        with self.db() as db:
+            db.execute("BEGIN")
+            if pages is not None:
+                stats = db.execute("""SELECT COUNT(*) AS count,
+                            MAX(s.active AND m.state IS NULL) AS can_check,
+                            MAX(CASE WHEN m.state='moving' THEN s.id END) AS moving_id
+                        FROM subscriptions s LEFT JOIN subscription_moves m ON m.subscription_id=s.id
+                        WHERE s.removed=0""").fetchone()
+                result.update(subscription_count=stats["count"], can_check=bool(stats["can_check"]),
+                              moving_id=stats["moving_id"], pagination=metadata)
+            subs = _dashboard_page(db, "subscriptions", pages, metadata,
+                "LEFT JOIN subscription_moves m ON m.subscription_id=s.id",
+                """s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
                    s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
                    m.save_path AS target,m.state AS move_state,m.total,m.done,m.message,
                    json_extract(m.plan,'$.retention') AS move_retention,
-              (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
-               WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
-            FROM subscriptions s LEFT JOIN subscription_moves m ON m.subscription_id=s.id
-            WHERE s.removed=0 ORDER BY s.id DESC
-        """)
+                   (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
+                    WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued""",
+                "s.id DESC", total=result.get("subscription_count"))
+            # A new subscription to the same show must not inherit the original owner's files.
+            history = _dashboard_page(db, "history", pages, metadata,
+                """LEFT JOIN cleanup_files c ON c.job_id=j.id
+                   LEFT JOIN subscriptions s ON s.id=c.subscription_id AND s.removed=0
+                   LEFT JOIN subscription_moves m ON m.subscription_id=s.id""",
+                """j.id,j.hash,j.title,j.season,j.label,j.release_name,j.save_path,j.actual_path,j.layout_warning,
+                   j.state,j.created,j.updated,j.replacement_json,j.selection_note,j.prepare_new,j.pack_json,
+                   s.id AS owner,s.title AS owner_title,s.season AS owner_season,m.state AS move_state""",
+                "j.updated DESC,j.id DESC")
         for sub in subs:
             move = {key: sub.pop(key) for key in ("total", "done", "message")}
             move.update(save_path=sub.pop("target"), state=sub.pop("move_state"))
             move["retention"] = sub.pop("move_retention") or "restart"
             if move["state"]:
                 sub["move"] = move
-        history = self.rows("""
-            SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,updated,replacement_json,selection_note,prepare_new
-            FROM jobs ORDER BY updated DESC,id DESC LIMIT 50
-        """)
-        return {"subscriptions": subs, "history": history}
+        for job in history:
+            pack = json.loads(job.pop("pack_json") or "null")
+            if pack:
+                job["pack"] = {"index": pack["index"], "name": pack["name"], "size": pack["size"]}
+            owner = {"id": job.pop("owner"), "title": job.pop("owner_title"), "season": job.pop("owner_season"),
+                     "moving": job.pop("move_state") is not None}
+            job["subscription"] = owner if owner["id"] is not None else None
+        return {**result, "subscriptions": subs, "history": history}
 
     def covered(self, sub):
         rows = self.rows("SELECT n FROM episodes WHERE media_id=? AND season=?", (sub["media_id"], sub["season"]))
@@ -358,7 +429,7 @@ class Store:
                 SELECT j.id,j.label,j.hash,j.tried,j.prepare_new,j.replacement_json,j.speed_json
                 FROM jobs j LEFT JOIN cleanup_files c ON c.job_id=j.id
                 LEFT JOIN subscriptions old ON old.id=c.subscription_id
-                WHERE j.media_id=? AND j.season=? AND j.state='pending'
+                WHERE j.media_id=? AND j.season=? AND j.state='pending' AND j.pack_json=''
                   AND (old.removed=1 OR (c.job_id IS NULL AND j.created<?))
                   AND EXISTS (SELECT 1 FROM episodes WHERE job_id=j.id AND n>=?)
                   AND EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND removed=0 AND active=1)

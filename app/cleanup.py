@@ -1,4 +1,4 @@
-"""Per-subscription retention. Only qBittorrent can remove data; the NAS mount is read-only."""
+"""Per-subscription retention. File-scoped pack removal requires a second, writable mount."""
 import hashlib
 import hmac
 import json
@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import cleanup_guard as guard
+from . import pack_cleanup
 from .clients import Problem, QB, info_hash
 from .metainfo import verify_torrent
 
@@ -63,7 +64,7 @@ def verify_content(row, snapshot):
 
 # Only the owner of the original reservation can manage its files.
 JOBS = """SELECT j.id,j.state,j.hash,j.title,j.season,j.label,j.save_path,j.actual_path,
-                 j.tried,j.release_name,j.replacement_json,j.prepare_new,c.*,
+                 j.tried,j.release_name,j.replacement_json,j.prepare_new,j.pack_json,j.torrent_id,c.*,
                  CASE WHEN json_valid(j.speed_json) THEN json_extract(j.speed_json,'$.owner') END AS submission,
                  (SELECT COUNT(*) FROM episodes e WHERE e.job_id=j.id) AS episode_count,
                  (SELECT MAX(n) FROM episodes e WHERE e.job_id=j.id) AS episode
@@ -75,6 +76,7 @@ class Cleanup:
         self.store, self.qb_factory = store, qb_factory
         self.lock = threading.RLock()
         self.secret = secrets.token_bytes(32)
+        self.packs = pack_cleanup.PackCleanup(store, JOBS, self._check_owner)
 
     def register(self, job, torrent, qb):
         """Register before the first add. A retry must never take ownership of a pre-existing file."""
@@ -119,6 +121,8 @@ class Cleanup:
 
     def _inspect(self, row, qb, seed_hours=0):
         self._check_owner(row, qb)
+        if row["pack_json"]:
+            return self.packs.inspect(row, qb, seed_hours)
         snap = guard.inspect_target(qb, row, row["owner_tag"], seed_hours,
                                     json.loads(row["snapshot"]) if row["snapshot"] else None)
         if abs(snap["added_on"] - row["tried"]) > 120:
@@ -130,7 +134,7 @@ class Cleanup:
                             AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND save_path=?)""",
                          (reason, row["id"], row["owner_tag"], row["save_path"]))
 
-    def _observe(self, row, qb):
+    def _observe(self, row, qb, partial=None):
         """Persist the real completion timestamp. Never start the clock at submission or page load."""
         if row["requested"] or not row["owner_tag"] or row["state"] != "sent":
             return
@@ -138,13 +142,20 @@ class Cleanup:
             return
         try:
             self._check_owner(row, qb)
-            current = qb.find(row["hash"])
-            if current and current.get("progress") != 1 and not row["snapshot"]:
-                return
+            if not row["snapshot"]:
+                if row["pack_json"] and partial is not None and row["hash"] in partial:
+                    return
+                current = qb.find(row["hash"])
+                if current and current.get("progress") != 1:
+                    if row["pack_json"] and partial is not None:
+                        partial.add(row["hash"])
+                        self.packs.observe_partial(row, qb, current)
+                    return
             snap = self._inspect(row, qb)
             self.store.write("""UPDATE cleanup_files SET snapshot=?,reason='' WHERE job_id=? AND owner_tag=?
-                                AND requested IS NULL AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND save_path=?)""",
-                             (json.dumps(snap), row["id"], row["owner_tag"], row["save_path"]))
+                                AND requested IS NULL AND snapshot IS ?
+                                AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND save_path=?)""",
+                             (json.dumps(snap), row["id"], row["owner_tag"], row["snapshot"], row["save_path"]))
         except Problem as exc:
             self._reason(row, str(exc))
 
@@ -158,10 +169,12 @@ class Cleanup:
         snap = json.loads(row["snapshot"]) if row["snapshot"] else {}
         pinned, included = bool(row["pinned"]), bool(row["included"])
         version = fingerprint([rule, row, protected])
-        due = max(snap["completed_at"] + rule["days"] * DAY, row["extend_until"] or 0) if snap and rule["days"] else None
+        due = (max(pack_cleanup.retained_since(row, snap) + rule["days"] * DAY, row["extend_until"] or 0)
+               if snap and rule["days"] else None)
         state, reason = "scheduled", ""
         eligible = (not included and row["state"] == "sent" and not row["requested"] and not row["replacement_json"]
-                    and row["episode_count"] == 1 and bool(row["legacy"] or row["owner_tag"]))
+                    and row["episode_count"] == 1 and bool(row["legacy"] or row["owner_tag"])
+                    and (not row["pack_json"] or (bool(row["downloader"]) and not row["legacy"])))
         if row["deleted"]:
             state = "deleted"
             if not row["freed_bytes"]:
@@ -185,16 +198,22 @@ class Cleanup:
             state, reason = "blocked", "正在更换下载任务"
         elif row["reason"]:
             state, reason = "blocked", row["reason"]
+        elif row["pack_json"] and snap.get("detaching"):
+            state, reason = "blocked", "未确认合集已安全脱离下载器，文件已保留，请手动核对"
+        elif row["pack_json"] and (hint := pack_cleanup.write_hint()):
+            state, reason = "blocked", hint
         elif not snap or row["state"] != "sent":
             state = "waiting"
         elif protected:
             state, reason = "protected", "保留最新 %d 集" % rule["keep"]
         return {"subscription_id": row["subscription_id"], "state": state, "reason": reason,
+                "detached": bool(row["pack_json"] and snap.get("detached") is True),
                 "pinned": pinned, "version": version, "eligible_history": eligible,
                 "due_at": due if included else None, "size": snap.get("size"), "filename": snap.get("name"),
                 "deleted_at": row["deleted"], "freed_bytes": row["freed_bytes"],
                 "can_manage": state in ("waiting", "scheduled", "protected", "pinned", "blocked"),
-                "can_delete": state == "scheduled" and ready}
+                "can_delete": state == "scheduled" and ready and not (
+                    row["pack_json"] and (row["extend_until"] or 0) > time.time())}
 
     def _plan(self, rows, rule, ready=None):
         if ready is None:
@@ -210,8 +229,15 @@ class Cleanup:
 
     def dashboard(self, result):
         result["cleanup_ready"], result["cleanup_hint"] = guard.ready()
+        result["pack_cleanup_hint"] = pack_cleanup.write_hint() if result["cleanup_ready"] else ""
+        # The web form previews scope in qBittorrent's namespace, never the local mount.
+        result["cleanup_qb_root"] = os.getenv("COLA_QB_ROOT") if result["cleanup_ready"] else None
+        if "pagination" in result:
+            self._page(result)
+            return
+
+        # Unpaged API clients still receive whole-season summaries.
         by_sub = {}
-        # Removed subscriptions have no active plan. Keep their terminal states on the history page.
         for row in self.store.rows(JOBS + """ WHERE c.subscription_id IN (SELECT id FROM subscriptions WHERE removed=0)
                                       OR (c.requested IS NOT NULL AND j.id IN (
                                           SELECT id FROM jobs ORDER BY updated DESC,id DESC LIMIT 50))"""):
@@ -229,12 +255,60 @@ class Cleanup:
         for job in result["history"]:
             job["cleanup"] = states.get(job["id"])
 
-    def _list(self, sid):
+    def _page(self, result):
+        """Load file details only for this page. Season summaries are requested on demand."""
+        jobs = {j["id"]: j for j in result["history"]}
+        subs = {s["id"]: s for s in result["subscriptions"]}
+        if not jobs and not subs:
+            return
+        marks = ",".join("?" for _ in jobs)
+        protected = set()
+        with self.store.db() as db:
+            db.execute("BEGIN")
+            rows = [dict(row) for row in db.execute(JOBS + f" WHERE c.job_id IN ({marks})", tuple(jobs))] if jobs else []
+            owners = set(subs).union(r["subscription_id"] for r in rows)
+            ids = ",".join("?" for _ in owners) or "NULL"
+            rules = {r["subscription_id"]: dict(r) for r in db.execute(
+                f"SELECT * FROM cleanup_rules WHERE subscription_id IN ({ids})", tuple(owners))}
+            keep = {r["subscription_id"] for r in rows if rules.get(r["subscription_id"], {}).get("keep")}
+            if keep:
+                # Match _latest over the entire season, including episodes outside the search.
+                # Only return the protected job IDs present on this page.
+                owners_sql = ",".join("?" for _ in keep)
+                protected = {r[0] for r in db.execute(f"""
+                    WITH ranked AS (
+                        SELECT c.job_id, r.keep,
+                               DENSE_RANK() OVER (PARTITION BY c.subscription_id ORDER BY MAX(e.n) DESC) AS position
+                        FROM cleanup_files c JOIN cleanup_rules r ON r.subscription_id=c.subscription_id
+                        JOIN jobs j ON j.id=c.job_id JOIN episodes e ON e.job_id=c.job_id
+                        WHERE c.subscription_id IN ({owners_sql}) AND c.snapshot IS NOT NULL AND c.snapshot!=''
+                              AND j.state='sent' AND j.replacement_json=''
+                        GROUP BY c.subscription_id, c.job_id HAVING COUNT(*)=1
+                    )
+                    SELECT job_id FROM ranked WHERE position<=keep AND job_id IN ({marks})
+                """, (*keep, *jobs))}
+        for sid, sub in subs.items():
+            sub["cleanup"] = policy(rules[sid])
+        for job in jobs.values():
+            job["cleanup"] = None
+        for row in rows:
+            job = jobs[row["id"]]
+            owner = job["subscription"]
+            rule = rules.get(row["subscription_id"])
+            if not rule or (not owner and not row["requested"]):
+                continue
+            ready = result["cleanup_ready"] and bool(owner) and not owner["moving"]
+            job["cleanup"] = self._status(row, rule, row["id"] in protected, ready)
+
+    def _list(self, sid, summary_only=False):
         rule = self._rule(sid)
         rows = self._rows(sid)
         plan = self._plan(rows, rule)
+        if summary_only:
+            return {"cleanup": self._summary(rule, plan)}
         return {"cleanup": self._summary(rule, plan),
                 "items": [{"id": r["id"], "label": r["label"], "release_name": r["release_name"],
+                           "save_path": r["save_path"], "actual_path": r["actual_path"], "pack": bool(r["pack_json"]),
                            "cleanup": plan[r["id"]]} for r in rows]}
 
     def move_preview(self, sid):
@@ -266,6 +340,7 @@ class Cleanup:
                            (time.time() + days * DAY, sid))
         elif mode != "keep":
             raise Problem("请选择迁移后的保留方式")
+        pack_cleanup.move_observations(db, sid, mode)
 
     def _history_proof(self, row, qb):
         """Read-only until a preview explicitly containing this file is accepted."""
@@ -338,6 +413,7 @@ class Cleanup:
                     protection = "待核实，恢复后可能立即到期"
                 affected.append({"id": row["id"], "label": row["label"], "size": c["size"],
                                  "due_at": c["due_at"], "name": c["filename"] or row["source_name"],
+                                 "save_path": row["save_path"],
                                  "protection": protection})
         # A changed rule, job, file identity or newly due item invalidates confirmation.
         payload = fingerprint([sid, rule, new, history, rows, affected])
@@ -404,8 +480,8 @@ class Cleanup:
 
     def action(self, data):
         sid, action = data.get("id"), data.get("action")
-        if action == "list":
-            return self._list(sid)
+        if action in ("list", "summary"):
+            return self._list(sid, summary_only=action == "summary")
         with self.lock:
             if type(sid) is int and self.store.moving(sid):
                 raise Problem("请先完成该订阅的目录迁移", status=409)
@@ -421,7 +497,10 @@ class Cleanup:
                 # Only release a claim after the user confirms the old request
                 # has settled AND the original torrent and file still match.
                 qb = self.qb_factory(self.store.config())
-                self._inspect({**row, "state": "sent"}, qb)
+                if row["pack_json"]:
+                    self.packs.verify_retain(row, qb)
+                else:
+                    self._inspect({**row, "state": "sent"}, qb)
                 with self.store.db() as db:
                     changed = db.execute("""UPDATE cleanup_files SET requested=NULL,free_before=NULL,
                                            reason='',pinned=1 WHERE job_id=? AND requested=? AND deleted IS NULL""",
@@ -430,9 +509,12 @@ class Cleanup:
                         raise Problem("清理状态已变化，请重新核对", status=409)
                     db.execute("UPDATE jobs SET state='sent',updated=? WHERE id=? AND state='cleaning'",
                                (time.time(), row["id"]))
-                return {"message": "已核对原任务和文件，解除待核实状态并设为永久保留。"}
+                return {"message": "已核对合集已移除且原视频仍在，已设为永久保留。" if row["pack_json"]
+                        else "已核对原任务和文件，解除待核实状态并设为永久保留。"}
             if action == "delete":
                 if not c["can_delete"]:
+                    if row["pack_json"] and c["state"] == "blocked" and c["reason"]:
+                        raise Problem(c["reason"])
                     raise Problem("该集当前受保护或不满足删除条件")
             elif not c["can_manage"]:
                 raise Problem("不能修改该集的清理计划")
@@ -470,8 +552,11 @@ class Cleanup:
         # No policy lock during the potentially long read. A pin, pause of cleanup, or
         # subscription removal made while hashing must win over a pending deletion.
         try:
-            snap = self._inspect(row, qb, rule["seed_hours"])
-            verify_content(row, snap)
+            if row["pack_json"]:
+                verified = self.packs.prepare(row, qb, rule["seed_hours"])
+            else:
+                snap = self._inspect(row, qb, rule["seed_hours"])
+                verify_content(row, snap)
         except Problem as exc:
             self._reason(row, str(exc))
             raise
@@ -483,7 +568,10 @@ class Cleanup:
                 raise Problem("清理条件已变化，取消删除")
             try:
                 self._verify_keep(latest, rule["keep"], qb)
-                self._inspect(latest, qb, rule["seed_hours"])
+                if row["pack_json"]:
+                    row = self.packs.detach(latest, qb, rule["seed_hours"], verified)
+                else:
+                    self._inspect(latest, qb, rule["seed_hours"])
                 before = guard.free_bytes(row["save_path"])
             except Problem as exc:
                 self._reason(row, str(exc))
@@ -501,7 +589,10 @@ class Cleanup:
                 db.execute("UPDATE cleanup_files SET requested=?,free_before=?,reason='' WHERE job_id=?",
                            (requested, before, row["id"]))
             try:
-                qb.remove_with_files(row["hash"])
+                if row["pack_json"]:
+                    self.packs.unlink(row, qb)
+                else:
+                    qb.remove_with_files(row["hash"])
             except Problem:
                 # A timeout does not tell us if the server accepted the request.
                 pass
@@ -517,7 +608,10 @@ class Cleanup:
             try:
                 if identity(qb) != row["downloader"]:
                     break
-                if qb.find(row["hash"]) is not None or not guard.missing(row["save_path"], snap):
+                if qb.find(row["hash"]) is not None:
+                    continue
+                missing = self.packs.missing(row, snap) if row["pack_json"] else guard.missing(row["save_path"], snap)
+                if not missing:
                     continue
                 # Only a measurement in the same short window can be attributed to this operation.
                 gain = max(0, guard.free_bytes(row["save_path"]) - row["free_before"]) if wait else None
@@ -534,7 +628,7 @@ class Cleanup:
                     db.execute("UPDATE jobs SET state='cleaned',updated=? WHERE id=?", (now, row["id"]))
                 if gain is None or gain < snap["size"] * .9:
                     return {"message": "文件已删除，暂未确认对应空间已全部回收"}
-                return {"message": "已删除任务和文件，记录已保留"}
+                return {"message": "已删除这一集的视频，记录已保留" if row["pack_json"] else "已删除任务和文件，记录已保留"}
             except Problem:
                 break
         self.store.write("UPDATE cleanup_files SET reason=? WHERE job_id=? AND requested=? AND deleted IS NULL",
@@ -554,6 +648,7 @@ class Cleanup:
                                          AND c.requested IS NOT NULL AND c.deleted IS NULL)) AND NOT EXISTS
                                      (SELECT 1 FROM subscription_moves m WHERE m.subscription_id=s.id)"""):
             sid = sub["id"]
+            partial = set()
             for row in self._rows(sid):
                 if not row["included"] or row["deleted"]:
                     continue
@@ -561,7 +656,7 @@ class Cleanup:
                     if time.time() - row["requested"] > 60:
                         self._reconcile(row, qb)
                 elif not row["pinned"]:
-                    self._observe(row, qb)
+                    self._observe(row, qb, partial)
             try:
                 rule = self._rule(sid)
             except Problem:
@@ -572,6 +667,11 @@ class Cleanup:
                 c = plan[row["id"]]
                 if c["can_delete"] and c["due_at"] <= time.time():
                     try:
+                        if row["pack_json"]:
+                            # Detaching a sibling persists a new snapshot for every selected episode.
+                            row, rule, c = self._current(sid, row["id"])
+                            if not c["can_delete"] or c["due_at"] > time.time():
+                                continue
                         self._delete(row, rule, c["version"], qb)
                     except Problem:
                         # Re-read all eligibility data on the next cycle.

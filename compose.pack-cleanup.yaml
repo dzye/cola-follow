@@ -1,0 +1,12 @@
+# Optional overlay. Apply after compose.cleanup.yaml only for a dedicated TV download root.
+services:
+  cola-follow:
+    environment:
+      COLA_PACK_WRITE_ROOT: /media/cola-pack-write
+    volumes:
+      - type: bind
+        source: ${COLA_NAS_DIR:?请确认只授权追剧专用的 NAS 下载根目录}
+        target: /media/cola-pack-write
+        read_only: false
+        bind:
+          create_host_path: false

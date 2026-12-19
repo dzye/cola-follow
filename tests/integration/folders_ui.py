@@ -65,7 +65,7 @@ def check(browser, width, output):
             expect(loc("#folder-accept")).to_have_js_property("disabled", False)
             if accept:
                 tap("#folder-accept")
-                expect(loc("#folder-dialog")).to_be_hidden()
+                expect(loc("#folder-dialog dialog[open]")).to_have_count(0)
 
         def check_layout(label):
             if output:
@@ -77,7 +77,7 @@ def check(browser, width, output):
             )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
               .map(el => el.id || el.className || el.tagName)""")
             assert not overflow, (label, overflow)
-            for button in loc("#folder-start-edit:visible, #folder-dialog wa-button[id]:visible").all():
+            for button in loc("#folder-start-edit:visible, #parameters [role=tab]:visible, #folder-dialog wa-button[id]:visible").all():
                 assert button.evaluate("el => el.offsetHeight") >= 44, (label, button.inner_text())
 
         try:
@@ -86,6 +86,11 @@ def check(browser, width, output):
             tap("#login-form wa-button")
             expect(loc("#home")).to_be_visible()
             navigate("parameters")
+            expect(loc("#tab-directories").get_by_role("tab")).to_have_attribute("aria-selected", "true")
+            expect(loc("#folder-start-edit")).to_be_hidden()
+            check_layout("directory-list")
+            tap("#tab-folder-start")
+            expect(loc("#directory-form")).to_be_hidden()
             expect(loc("#folder-start-path")).to_have_text(root)
             tap("#folder-start-edit")
             tree("")
@@ -95,9 +100,11 @@ def check(browser, width, output):
             expect(loc("#folder-start-path")).to_have_text(root + "/" + start)
             page.reload(wait_until="networkidle")
             navigate("parameters")
+            tap("#tab-folder-start")
             expect(loc("#folder-start-path")).to_have_text(root + "/" + start)
             check_layout("parameters")
 
+            tap("#tab-directories")
             tap("#browse-preset")
             tree(start)
             check_layout("picker")
@@ -108,6 +115,18 @@ def check(browser, width, output):
             tree("电视剧")
             select("电视剧/海外")
             expect(loc("#directory-form [name=path] input")).to_have_value(root + "/电视剧/海外")
+            name = loc("#directory-form [name=name] input")
+            expect(name).to_have_value("海外")
+            tap("#browse-preset")
+            tree(start)
+            select(start + "/精选")
+            expect(name).to_have_value("精选")
+            name.fill("手填的目录名")
+            expect(name).to_have_value("手填的目录名")
+            tap("#browse-preset")
+            tree(start)
+            select(start)
+            expect(name).to_have_value("手填的目录名")
 
             navigate("settings")
             tap("#browse-default")
@@ -117,6 +136,9 @@ def check(browser, width, output):
             tap("#folder-up")
             tree("")
             select("电影")
+            expect(loc("#settings-form [name=save_path] input")).to_have_value(root + "/电影")
+            navigate("parameters")
+            navigate("settings")
             expect(loc("#settings-form [name=save_path] input")).to_have_value(root + "/电影")
 
             navigate("home")
@@ -144,11 +166,13 @@ def check(browser, width, output):
             select("电视剧/新目录", accept=False)
             tap("#folder-cancel")
             expect(loc("#folder-dialog")).to_be_hidden()
+            tap("#tab-folder-start")
             expect(loc("#folder-start-path")).to_have_text(root + "/" + start)
             tap("#folder-start-edit")
             tree("")
             select("")
             expect(loc("#folder-start-path")).to_have_text(root)
+            tap("#tab-directories")
             tap("#browse-preset")
             tree("")
             check_layout("top")
@@ -158,6 +182,7 @@ def check(browser, width, output):
             with patch.dict(os.environ, COLA_BROWSE_ROOT=""):
                 page.reload(wait_until="networkidle")
                 navigate("parameters")
+                tap("#tab-folder-start")
                 tap("#folder-start-edit")
                 expect(loc("#folder-setup")).to_be_visible()
                 expect(loc("#folder-accept")).to_be_hidden()

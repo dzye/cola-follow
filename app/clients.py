@@ -283,6 +283,23 @@ class QB:
             raise Problem("qBittorrent 文件清单格式异常", "qb_error")
         return items
 
+    def set_file_priority(self, hash_value, indices, priority):
+        """Submit one batch of file indices. qB applies changes asynchronously."""
+        if not hash_value or info_hash(hash_value) != hash_value:
+            raise Problem("文件优先级对应的任务编号无效", "qb_error")
+        if (not isinstance(indices, (list, tuple, set, frozenset)) or not indices
+                or any(type(i) is not int or not 0 <= i <= 2**31 - 1 for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise Problem("qBittorrent 文件索引无效", "qb_error")
+        if type(priority) is not int or priority not in (0, 1, 6, 7):
+            raise Problem("qBittorrent 文件优先级无效", "qb_error")
+        data = parse.urlencode({"hash": hash_value, "id": "|".join(map(str, sorted(indices))),
+                                "priority": priority}).encode()
+        self.login()
+        result = self.call("torrents/filePrio", data, "application/x-www-form-urlencoded")
+        if result.strip().lower().startswith(b"fails"):
+            raise Problem("qBittorrent 未接受文件优先级设置", "qb_error")
+
     def directory_entries(self, path):
         self.login()
         if self.version < (5, 0):
