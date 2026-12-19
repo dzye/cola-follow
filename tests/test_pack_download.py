@@ -106,6 +106,34 @@ class PackDownloadTests(unittest.TestCase):
         if state == "sent":
             self.assertEqual(self.db.rows("SELECT * FROM pack_pending"), [])
 
+    def test_pending_single_checks_external_pack_before_retry_to_future_path(self):
+        from app.move import Moves
+
+        sid = self.db.add_sub(WORK, 1, 4, [], PATH)
+        self.site.release(10, 4)
+        with patch.object(self.site, "torrent", side_effect=Problem("timeout", "colapt_network")):
+            self.scan()
+        self.assert_jobs([(4, 10)], "pending")
+        pack = self.site.pack(11, "1-4")
+        self.qb.items[pack] = dict(hash=pack, progress=1, state="stalledUP", save_path="/other")
+        self.qb.file_lists[pack] = [dict(f, progress=1) for f in self.site.files[pack]]
+        moves = Moves(self.tracker)
+        opts = dict(id=sid, save_path="/future", future_only=True)
+        plan = moves.action(dict(opts, action="preview"))
+        moves.action(dict(opts, action="start", token=plan["token"]))
+        self.scan()
+        self.assertEqual(self.site.issued, [])
+        self.assertEqual(self.qb.added, [])
+        self.assert_jobs([(4, 10)], "pending")
+        # An unchecked file in an external pack must not mask a real gap.
+        for f in self.qb.file_lists[pack]:
+            if "E04.mkv" in f["name"]:
+                f.update(priority=0, progress=0)
+        self.scan()
+        self.assertEqual(self.site.issued, [10])
+        self.assertEqual(self.qb.added[0][1], "/future")
+        self.assert_jobs([(4, 10)])
+
     def test_single_and_pack_only_fill_missing_episodes_at_or_after_start(self):
         self.db.add_sub(WORK, 1, 3, [], PATH)
         value = self.site.pack(10, "1-5")

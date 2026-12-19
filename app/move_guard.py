@@ -1,13 +1,14 @@
 """Read-only checks for moving an entire qBittorrent torrent, including sidecars."""
 import os
 import re
+import stat
 import unicodedata
 from pathlib import PurePosixPath
 
 from . import cleanup_guard, pack_cleanup
 from .clients import Problem, info_hash, valid_path
 from .episodes import format_episodes
-from .folders import _open_directory
+from .folders import _open_directory, _root
 
 
 SEEDING = {"uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"}
@@ -75,6 +76,64 @@ def destination(task, target):
     if "pack" not in task:
         return target
     return directory(str(PurePosixPath(target) / task["tag"]))
+
+
+def manual_paths(task, target):
+    """Require a mapped, same-filesystem move. Never merge an external pack into existing contents."""
+    source = PurePosixPath(task["source"])
+    dest = PurePosixPath(target)
+    for remote_key, local_key in (("COLA_QB_ROOT", "COLA_MEDIA_ROOT"),
+                                  ("COLA_BROWSE_QB_ROOT", "COLA_BROWSE_ROOT")):
+        try:
+            root, local = _root(remote_key), _root(local_key)
+        except Problem:
+            continue
+        if source.is_relative_to(root) and dest.is_relative_to(root):
+            break
+    else:
+        raise Problem("手动合集仅支持已映射的同盘迁移，请核对原目录和新目录的 NAS 映射")
+    base = PurePosixPath(directory(local))
+    src = base / source.relative_to(root)
+    dst = base / dest.relative_to(root)
+    if dest == PurePosixPath(root) or any(
+            dest.is_relative_to(source / PurePosixPath(name).parts[0])
+            for name, _, _ in task["files"]):
+        raise Problem("请为手动合集选择独立目录，不能移入合集自身")
+    try:
+        # Find the filesystem of the deepest existing destination ancestor without
+        # creating anything. O_NOFOLLOW also protects missing descendants of links.
+        parent = dst
+        while True:
+            try:
+                with _open_directory(parent.parts[1:]) as fd:
+                    device = os.fstat(fd).st_dev
+                    children = {key(name) for name in os.listdir(fd)} if parent == dst else set()
+                break
+            except FileNotFoundError:
+                if parent == base:
+                    raise
+                parent = parent.parent
+        proof = {}
+        for name, size, selected in task["files"]:
+            part = PurePosixPath(name)
+            if src != dst and key(part.parts[0]) in children:
+                raise Problem("手动合集目标目录已存在同名文件或文件夹，请选择空目录")
+            try:
+                with _open_directory((src / part.parent).parts[1:]) as fd:
+                    entry = os.stat(part.name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if not selected:
+                    continue
+                raise Problem("手动合集的已选文件缺失，请核对 NAS 文件和挂载") from None
+            if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1 or
+                    (selected and entry.st_size != size)):
+                raise Problem("手动合集含链接或文件大小不符，已停止迁移")
+            if entry.st_dev != device:
+                raise Problem("为保护做种，手动合集仅支持同盘迁移")
+            proof[name] = [entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns]
+        return proof
+    except OSError:
+        raise Problem("无法安全核对手动合集，请检查 NAS 访问权限、挂载或符号链接") from None
 
 
 def files(qb, value, task=None):

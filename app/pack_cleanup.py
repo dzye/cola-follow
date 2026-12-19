@@ -231,12 +231,14 @@ def retained_since(row, snap):
     return completed
 
 
-def move_observations(db, sid, mode):
-    """A move invalidates all inode-based observations, even if the directory name is reused."""
+def move_observations(db, sid, mode, moved_ids=None):
+    """Invalidate observations only for moved files, never for skipped packs."""
     rows = db.execute("""SELECT c.job_id,c.pack_observed,c.snapshot,j.pack_json
                          FROM cleanup_files c JOIN jobs j ON j.id=c.job_id
                          WHERE c.subscription_id=? AND c.pack_observed IS NOT NULL
-                         AND j.pack_json!='' AND j.state='sent'""", (sid,)).fetchall()
+                         AND j.pack_json!='' AND j.state='sent'
+                         AND (?2 IS NULL OR c.job_id IN (SELECT value FROM json_each(?2)))""",
+                      (sid, None if moved_ids is None else json.dumps(moved_ids))).fetchall()
     for row in rows:
         seen = None
         if mode == "keep" and row["snapshot"]:

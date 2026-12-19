@@ -153,17 +153,27 @@ h3 { color: var(--ink); font-size: 22px; line-height: 1.27; font-weight: 700; }
 .meta, .path, .stamp, .hint { font-size: 14px; }
 .path, .mono { font-family: var(--font-code); overflow-wrap: anywhere; }
 .sub-actions, .cleanup-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
-.cleanup-info, .cleanup-notice, #cleanup-msg, .move-hint, .move-status, #move-msg { color: var(--body-ink); font-size: 14px; overflow-wrap: anywhere; }
+.cleanup-info, .cleanup-notice, #cleanup-msg, .move-status, #move-msg { color: var(--body-ink); font-size: 14px; overflow-wrap: anywhere; }
 .cleanup-info { font-weight: 500; font-variant-numeric: tabular-nums; }
 .cleanup-notice { margin-top: var(--space-xs); padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-md); background: var(--warning-surface); }
-.cleanup-issue, .cleanup-notice, #cleanup-msg.failed, #move-msg.failed, .move-status.failed { color: var(--color-accent-orange-deep); }
-.move-hint, .move-status { padding: 12px; border-radius: var(--radius-md); background: var(--paper); }
+.cleanup-issue, .cleanup-notice, #cleanup-msg.failed, #move-msg.failed, #move-find-status.failed, .move-status.failed { color: var(--color-accent-orange-deep); }
+.move-status { padding: 12px; border-radius: var(--radius-md); background: var(--paper); }
 .move-status, .path, #confirm-items .meta { white-space: pre-wrap; }
-.move-hint, #move-path, #move-retention { margin-top: var(--space-md); }
+#move-path, #move-cleanup { margin-top: var(--space-md); }
 #move-source { margin-top: var(--space-xxs); color: var(--ink); }
 #move-previous { margin-top: 8px; }
-#move-full-path { margin-bottom: 8px; color: var(--ink); }
+#move-scope { margin: var(--space-sm) 0 var(--space-xs); }
+#move-scope wa-button::part(button) { white-space: normal; }
+#move-full-path { margin-block: var(--space-xxs); color: var(--ink); }
 #move-picker::part(display-input), #move-path::part(input) { text-overflow: ellipsis; }
+#move-options { margin-top: var(--space-xs); }
+.move-manual-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); flex-wrap: wrap; border-top: 1px solid var(--line); font-size: 14px; }
+#move-find-status:not(:empty) { margin-top: var(--space-xs); }
+#move-candidates wa-checkbox { padding-block: var(--space-sm); border-bottom: 1px solid var(--line); }
+#move-candidates wa-checkbox::part(checkbox) { align-items: flex-start; }
+#move-candidates wa-checkbox::part(control) { margin-top: 1px; }
+#move-options wa-checkbox::part(label) { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#move-candidates span { display: block; margin-top: var(--space-xxs); font-weight: 400; }
 .cleanup-actions { gap: 4px; }
 .cleanup-actions wa-button.sub-action::part(button) { padding-inline: 8px; white-space: nowrap; }
 .cleanup-actions wa-button[data-cleanup-action="delete"]::part(button) { color: var(--color-accent-orange-deep); border-color: transparent; }
@@ -343,6 +353,11 @@ wa-button.sub-action::part(button), .pager wa-button::part(button) { min-height:
 wa-dialog { --spacing: 0; --backdrop-color: rgba(0, 0, 0, .38); --backdrop-filter: none; color: var(--body-ink); font-family: var(--font-body); }
 wa-dialog:is(#dialog, #cleanup-dialog) { --width: min(680px, calc(100vw - 24px)); }
 wa-dialog#confirm-dialog { --width: min(420px, calc(100vw - 32px)); }
+wa-dialog#confirm-dialog:has(.move-summary) { --width: min(520px, calc(100vw - 24px)); }
+.move-summary { font-size: .9375rem; line-height: 1.5; }
+.move-summary > span, .move-summary strong { display: block; }
+.move-summary > span + span { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--line); }
+.move-summary strong { margin-bottom: var(--space-xxs); color: var(--ink); }
 wa-dialog:is(#folder-dialog, #move-dialog) { --width: min(560px, calc(100vw - 24px)); }
 #folder-dialog::part(body) { padding-top: 12px; }
 #folder-setup { font-size: 15px; overflow-wrap: anywhere; }
@@ -620,11 +635,11 @@ wa-dialog::part(footer) { display: flex; flex-wrap: wrap; align-items: center; j
   wa-dialog::part(body) { padding: var(--space-md); }
   wa-dialog wa-button[slot="footer"] { flex: 1 1 auto; }
   wa-dialog wa-button[slot="footer"]::part(button) { width: 100%; padding-inline: var(--space-xs); }
-  wa-dialog:is(#dialog, #cleanup-dialog) { --width: 100vw; }
-  wa-dialog:is(#dialog, #cleanup-dialog)::part(dialog) { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
-  wa-dialog:is(#dialog, #cleanup-dialog)::part(header) { padding-top: calc(8px + env(safe-area-inset-top)); }
-  wa-dialog:is(#dialog, #cleanup-dialog)::part(body) { max-height: calc(100dvh - 64px); padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
-  wa-dialog:is(#dialog, #cleanup-dialog)::part(footer) { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  wa-dialog:is(#dialog, #cleanup-dialog, #move-dialog) { --width: 100vw; }
+  wa-dialog:is(#dialog, #cleanup-dialog, #move-dialog)::part(dialog) { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
+  wa-dialog:is(#dialog, #cleanup-dialog, #move-dialog)::part(header) { padding-top: calc(8px + env(safe-area-inset-top)); }
+  wa-dialog:is(#dialog, #cleanup-dialog, #move-dialog)::part(body) { max-height: calc(100dvh - 64px); padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  wa-dialog:is(#dialog, #cleanup-dialog, #move-dialog)::part(footer) { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .record-top .stamp { flex-basis: 100%; }
   .toast { width: max-content; max-width: calc(100vw - 24px); }
 }

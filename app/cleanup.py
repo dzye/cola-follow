@@ -324,7 +324,7 @@ class Cleanup:
                 "version": fingerprint([rule, [c["version"] for c in plan.values()]])}
 
     @staticmethod
-    def apply_move(db, sid, mode):
+    def apply_move(db, sid, mode, moved_ids=None):
         """Apply retention atomically with the path change, before cleanup can resume."""
         if mode == "disable":
             db.execute("UPDATE cleanup_rules SET days=0,revision=revision+1 WHERE subscription_id=?", (sid,))
@@ -336,11 +336,12 @@ class Cleanup:
                 # will get its full window from its actual completion, if later.
                 db.execute("""UPDATE cleanup_files SET extend_until=MAX(COALESCE(extend_until,0),?)
                               WHERE subscription_id=? AND included=1 AND requested IS NULL AND deleted IS NULL
-                              AND job_id IN (SELECT id FROM jobs WHERE state='sent' OR tried>0)""",
-                           (time.time() + days * DAY, sid))
+                              AND job_id IN (SELECT id FROM jobs WHERE state='sent' OR tried>0)
+                              AND (?3 IS NULL OR job_id IN (SELECT value FROM json_each(?3)))""",
+                           (time.time() + days * DAY, sid, None if moved_ids is None else json.dumps(moved_ids)))
         elif mode != "keep":
             raise Problem("请选择迁移后的保留方式")
-        pack_cleanup.move_observations(db, sid, mode)
+        pack_cleanup.move_observations(db, sid, mode, moved_ids)
 
     def _history_proof(self, row, qb):
         """Read-only until a preview explicitly containing this file is accepted."""

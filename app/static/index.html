@@ -293,21 +293,35 @@
     <p id="move-source" class="path"></p>
     <p id="move-previous" class="hint" hidden></p>
     <form id="move-form">
+      <div id="move-scope" class="settings-tabs" role="group" aria-label="迁移范围">
+        <wa-button id="move-existing" type="button" appearance="plain">迁移已有任务</wa-button>
+        <wa-button id="move-future" type="button" appearance="plain">仅修改后续下载目录</wa-button>
+      </div>
+      <p id="move-scope-hint" class="hint"></p>
       <div class="folder-field">
         <wa-select id="move-picker" label="选择新父目录"></wa-select>
         <wa-button id="browse-move" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
       </div>
       <wa-input id="move-path" name="save_path" label="qBittorrent 新保存目录" maxlength="1024" required placeholder="/downloads/电视剧/剧名"></wa-input>
+      <p id="move-full-path" class="path" hidden></p>
       <p class="hint">选择父目录会保留原文件夹名，也可以直接填写最终路径。</p>
-      <wa-select id="move-retention" label="迁移后自动清理" value="restart">
-        <wa-option value="restart">重新计算保留期</wa-option>
-        <wa-option value="disable">关闭本季自动清理</wa-option>
-        <wa-option value="keep">沿用原到期日</wa-option>
-      </wa-select>
-      <p class="hint" id="move-retention-hint"></p>
-      <div class="move-hint">
-        <p id="move-full-path" class="path" hidden></p>
-        <p>qBittorrent 会移动本季由可乐追剧提交的文件并保留原任务，方便继续做种。后续新集也会保存到新目录。</p>
+      <div id="move-options">
+        <wa-checkbox id="move-skip-missing">跳过下载器中已找不到的历史任务</wa-checkbox>
+        <div class="move-manual-heading">
+          <strong>手动下载的合集</strong>
+          <wa-button id="move-find" class="disclosure" appearance="plain" type="button">查找手动合集</wa-button>
+        </div>
+        <p class="hint">可选本季已下载完成的合集。仅支持同盘迁移，勾选后整包移动，不纳入自动清理。</p>
+        <p id="move-find-status" role="status" class="hint"></p>
+        <div id="move-candidates"></div>
+      </div>
+      <div id="move-cleanup">
+        <wa-select id="move-retention" label="迁移后自动清理" value="restart">
+          <wa-option value="restart">重新计算保留期</wa-option>
+          <wa-option value="disable">关闭本季自动清理</wa-option>
+          <wa-option value="keep">沿用原到期日</wa-option>
+        </wa-select>
+        <p class="hint" id="move-retention-hint"></p>
       </div>
     </form>
     <span id="move-msg" role="status" slot="footer"></span>

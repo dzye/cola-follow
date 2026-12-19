@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS episodes(
     PRIMARY KEY(media_id, season, n)
 );
 CREATE INDEX IF NOT EXISTS episodes_per_job ON episodes(job_id,n);
+-- A verified external pack contributes coverage, never a download/cleanup claim.
+CREATE TABLE IF NOT EXISTS manual_episodes(
+    media_id TEXT NOT NULL, season INTEGER NOT NULL, n INTEGER NOT NULL,
+    hash TEXT NOT NULL, PRIMARY KEY(media_id,season,n)
+);
 CREATE INDEX IF NOT EXISTS job_queue ON jobs(media_id,season,state);
 CREATE INDEX IF NOT EXISTS job_history ON jobs(updated DESC,id DESC);
 CREATE INDEX IF NOT EXISTS job_torrent ON jobs(hash);
@@ -388,6 +393,8 @@ class Store:
                    s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
                    m.save_path AS target,m.state AS move_state,m.total,m.done,m.message,
                    json_extract(m.plan,'$.retention') AS move_retention,
+                   coalesce(json_extract(m.plan,'$.manual_count'),0) AS manual_count,
+                   coalesce(json_array_length(m.plan,'$.missing'),0) AS missing_count,
                    (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                     WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued""",
                 "s.id DESC", total=result.get("subscription_count"))
@@ -401,7 +408,7 @@ class Store:
                    s.id AS owner,s.title AS owner_title,s.season AS owner_season,m.state AS move_state""",
                 "j.updated DESC,j.id DESC")
         for sub in subs:
-            move = {key: sub.pop(key) for key in ("total", "done", "message")}
+            move = {key: sub.pop(key) for key in ("total", "done", "message", "manual_count", "missing_count")}
             move.update(save_path=sub.pop("target"), state=sub.pop("move_state"))
             move["retention"] = sub.pop("move_retention") or "restart"
             if move["state"]:
@@ -416,8 +423,15 @@ class Store:
         return {**result, "subscriptions": subs, "history": history}
 
     def covered(self, sub):
-        rows = self.rows("SELECT n FROM episodes WHERE media_id=? AND season=?", (sub["media_id"], sub["season"]))
+        rows = self.rows("""SELECT n FROM episodes WHERE media_id=?1 AND season=?2
+                            UNION SELECT n FROM manual_episodes WHERE media_id=?1 AND season=?2""",
+                         (sub["media_id"], sub["season"]))
         return {r["n"] for r in rows}
+
+    @staticmethod
+    def manual_overlap(db, sub, numbers):
+        return any(r[0] in numbers for r in db.execute(
+            "SELECT n FROM manual_episodes WHERE media_id=? AND season=?", (sub["media_id"], sub["season"])))
 
     def previous_pending(self, sub, start):
         """Release unsubmitted reservations in the new range. Keep uncertain POSTs covered."""
@@ -452,7 +466,7 @@ class Store:
                 live = db.execute("""SELECT 1 FROM subscriptions WHERE id=? AND active=1 AND removed=0
                     AND save_path=? AND NOT EXISTS (SELECT 1 FROM subscription_moves WHERE subscription_id=?)""",
                     (sub["id"], sub["save_path"], sub["id"])).fetchone()
-                if not live:
+                if not live or self.manual_overlap(db, sub, numbers):
                     return None
                 cursor = db.execute("""
                     INSERT INTO jobs(media_id,season,torrent_id,title,release_name,label,hash,save_path,created,updated)

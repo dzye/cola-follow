@@ -1,11 +1,13 @@
 """Exercise subscription moves with a real HTTP server, temporary files and an offline qB.
 Run with PYTHONPATH=. python tests/integration/move_ui.py [output-folder] [widths...].
 """
+import json
 import os
 import sys
 import tempfile
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
@@ -15,7 +17,35 @@ from app.server import ColaServer, Handler
 from cleanup_ui import close_details, fixture, navigate, open_details
 
 
-def check(browser, width, output, *, abandon=False):
+def manual_packs(root, app, qb, sub):
+    """Two completed external packs, two missing historical tasks, one still seeding."""
+    media = dict(json.loads(sub["media_json"]), category="tv")
+    app.store.write("UPDATE subscriptions SET media_json=? WHERE id=1", (json.dumps(media),))
+    for key in list(qb.tasks)[:2]:
+        del qb.tasks[key]  # Files on disk must survive even when qB has dropped the task.
+    releases, listings = [], {}
+    ordinary_files = qb.files
+    qb.files = lambda key: listings[key] if key in listings else ordinary_files(key)
+    for i, key in enumerate(("a" * 40, "b" * 40)):
+        name = "Link.Click.S01E01-E02." + ("1080p." + "A" * 54 if not i else "2160p")
+        releases.append(dict(id=10 + i, media_id=media["media_id"], info_hash=key, release_name=name,
+                             publication_stage="published", status="approved",
+                             release_scope=dict(category="tv", season="1", episodes="E01-E02")))
+        source = "/downloads/手动下载"
+        directory = root / "手动下载" / name
+        directory.mkdir(parents=True)
+        listings[key] = []
+        for n in (1, 2):
+            video = f"Link.Click.S01E0{n}.mkv"
+            (directory / video).write_bytes(b"video")
+            listings[key].append(dict(index=n - 1, name=name + "/" + video, progress=1, size=5, priority=1))
+        qb.tasks[key] = dict(hash=key, name=name, size=10, added_on=12345, progress=1, state="stalledUP",
+                             tags="", auto_tmm=False, save_path=source, content_path=source + "/" + name)
+    site = SimpleNamespace(page=lambda *args: {"items": [{"media": media, "versions": releases}], "total_pages": 1})
+    app.tracker.site_factory = lambda _: site
+
+
+def check(browser, width, output, *, abandon=False, manual=False):
     mobile = width <= 800
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
         root = Path(tmp).resolve()
@@ -30,6 +60,8 @@ def check(browser, width, output, *, abandon=False):
         target = "/downloads/" + parent + "/" + qb.dest.name
         store.add_directory("常用", "/downloads/精选")
         assert store.reserve(sub, {"id": 4, "release_name": "Link.Click.S01E04"}, {4}, "4" * 40, "4")
+        if manual:
+            manual_packs(root, app, qb, sub)
 
         # Hold one move in progress to exercise protection, then fail one call on touch
         # screens. A retry must never issue a second move for a completed torrent.
@@ -51,7 +83,8 @@ def check(browser, width, output, *, abandon=False):
             assert proceed.wait(60)  # Hold the worker while checking each task in its own dialog.
             dest = root / parent / qb.dest.name
             dest.mkdir(exist_ok=True)
-            (qb.dest / task["name"]).rename(dest / task["name"])
+            source = root / Path(task["save_path"]).relative_to("/downloads")
+            (source / task["name"]).rename(dest / task["name"])
             task.update(state="stalledUP", save_path=path, content_path=path + "/" + task["name"])
 
         qb.set_location = set_location
@@ -81,23 +114,25 @@ def check(browser, width, output, *, abandon=False):
                     page.wait_for_timeout(320)  # Let Chrome clear its touch highlight.
                 page.screenshot(path=output / f"{width}-{label}.png", animations="disabled")
             overflow = page.evaluate("""() => [document.documentElement, ...document.querySelectorAll(
-                '.panel, .sub, .sub-actions, .record, #move-form, #move-source, #confirm-message, #details-fields, #details-cleanup'
+                '.panel, .sub, .sub-actions, .record, #move-form, #move-source, #move-scope, #move-options wa-checkbox, ' +
+                '#move-candidates span, #confirm-message, #details-fields, #details-cleanup'
             )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
               .map(el => el.id || el.className)""")
             assert not overflow, (label, overflow)
             if mobile:
                 buttons = loc('[data-sub-action]:visible, [data-job-action]:visible, #details-close:visible, '
-                              '#move-dialog wa-button[id]:visible, '
+                              '#move-dialog wa-button[id]:visible, #move-dialog wa-checkbox:visible, '
                               '#confirm-dialog wa-button[id]:visible')
                 for button in buttons.all():
                     assert button.evaluate("el => el.offsetHeight") >= 44, button.inner_text()
 
         def open_move():
+            current = store.current(1)["save_path"]
             detail = open_details(page, mobile, sub=1)
-            expect(detail.locator(".path")).to_have_text(original)
+            expect(detail.locator(".path")).to_have_text(current)
             tap(move)
             expect(detail.locator("dialog[open]")).to_have_count(0)
-            expect(loc("#move-path input")).to_have_value(original)
+            expect(loc("#move-path input")).to_have_value(current)
 
         def check_job_path(job_id, path):
             detail = open_details(page, mobile, job=job_id)
@@ -128,6 +163,111 @@ def check(browser, width, output, *, abandon=False):
             if action == "retry":
                 payload["retention"] = selection
             assert response.value.request.post_data_json == payload
+
+        def check_scope():
+            def post(button, payload):
+                with page.expect_response("**/api/move") as result:
+                    tap(button)
+                assert result.value.request.post_data_json == dict(id=1, **payload)
+                assert result.value.ok, result.value.json()
+                return result.value.json()
+
+            choices = loc("#move-candidates wa-checkbox")
+
+            def select_manual():
+                expect(loc("#move-skip-missing")).to_have_js_property("checked", False)
+                expect(choices).to_have_count(0)
+                tap("#move-skip-missing")
+                items = post("#move-find", dict(action="candidates"))["candidates"]
+                assert len(items) == 2
+                expect(choices).to_have_count(2)
+                for choice, item in zip(choices.all(), items):
+                    expect(choice).to_have_js_property("checked", False)
+                    for text in (item["name"], item["source"], "第 1–2 集", "2 / 2 个文件"):
+                        expect(choice).to_contain_text(text)
+                expect(choices.first).to_be_in_viewport()
+                tap("#move-candidates wa-checkbox:first-child strong")
+                expect(choices.first).to_have_js_property("checked", True)
+                expect(choices.last).to_have_js_property("checked", False)
+                return items[0], items[1]
+
+            future = "/downloads/后续新集"
+            loc("#move-path input").fill(future)
+            with page.expect_response("**/api/move") as missing:
+                tap("#move-preview")
+            assert missing.value.status in (400, 409)
+            errors.remove((missing.value.status, missing.value.url))
+            expect(loc("#move-msg")).to_contain_text("第 1 集")
+            chosen, _ = select_manual()
+            tap("#move-candidates wa-checkbox:first-child strong")
+            options = dict(save_path=future, future_only=False, skip_missing=True, retention="restart", manual=[])
+            plan = post("#move-preview", dict(action="preview", **options))
+            assert plan["total"] == 1 and not plan["manual"]
+            expect(loc("#confirm-message")).to_contain_text("未勾选的手动合集留在原处")
+            expect(loc("#confirm-message")).not_to_contain_text(chosen["name"])
+            tap("#confirm-cancel")
+            expect(loc("#confirm-accept")).to_be_hidden()
+            tap("#move-candidates wa-checkbox:first-child strong")
+            tap("#move-future")
+            expect(loc("#move-options")).to_be_hidden()
+            expect(loc("#move-cleanup")).to_be_hidden()
+            expect(choices).to_have_count(0)
+            layout("future")
+            old_cleanup = store.rows("SELECT * FROM cleanup_files ORDER BY job_id")
+            options = dict(save_path=future, future_only=True, skip_missing=False, manual=[])
+            plan = post("#move-preview", dict(action="preview", **options))
+            assert plan["future_only"] and plan["pending"] == 1 and plan["total"] == 0
+            expect(loc("#confirm-message")).to_contain_text("已有任务和文件留在原处")
+            expect(loc("#confirm-message")).not_to_contain_text("重新计算")
+            layout("future-confirm")
+            post("#confirm-accept", dict(action="start", token=plan["token"], **options))
+            expect(loc("#move-form")).to_be_hidden()
+            assert store.current(1)["save_path"] == future and not calls
+            assert [r["save_path"] for r in store.rows("SELECT save_path FROM jobs ORDER BY id")] == [original] * 3 + [future]
+            assert store.rows("SELECT * FROM cleanup_files ORDER BY job_id") == old_cleanup
+            assert store.covered(sub) == {1, 2, 3, 4}
+
+            open_move()
+            loc("#move-path input").fill(target)
+            chosen, other = select_manual()
+            layout("manual")
+            options = dict(save_path=target, future_only=False, skip_missing=True, retention="restart",
+                           manual=[dict(hash=chosen["hash"], token=chosen["token"])])
+            plan = post("#move-preview", dict(action="preview", **options))
+            assert plan["missing"] == ["1", "2"] and plan["total"] == 2
+            for text in ("跳过第 1、2 集", "保留记录", chosen["source"], chosen["name"], "不纳入自动清理", "做种可能短暂中断"):
+                expect(loc("#confirm-message")).to_contain_text(text)
+            expect(loc("#confirm-message")).not_to_contain_text(other["name"])
+            layout("manual-confirm")
+            tap("#confirm-cancel")
+            expect(loc("#confirm-accept")).to_be_hidden()
+            assert not calls and store.current(1)["save_path"] == future
+            expect(choices.first).to_have_js_property("checked", True)
+            plan = post("#move-preview", dict(action="preview", **options))
+            post("#confirm-accept", dict(action="start", token=plan["token"], **options))
+            expect(loc("#move-form")).to_be_hidden()
+            expect(loc("#subscriptions .move-status")).to_be_visible()
+            proceed.set()
+            if mobile:
+                expect(loc(retry)).to_be_visible(timeout=12000)
+                detail = open_details(page, mobile, sub=1)
+                expect(loc(move)).to_have_js_property("disabled", True)
+                expect(detail.locator(".move-status")).to_contain_text("按原计划重试")
+                close_details(page, mobile)
+                tap(retry)
+                expect(loc("#confirm-message")).to_contain_text("1 个手动合集")
+                expect(loc("#confirm-message")).to_contain_text("跳过 2 条历史任务")
+                post("#confirm-accept", dict(action="retry", save_path=target, retention="restart"))
+            expect(loc("#subscriptions .move-status")).to_be_hidden(timeout=12000)
+            assert store.current(1)["save_path"] == target and store.covered(sub) == {1, 2, 3, 4}
+            assert len(calls) == 2 + int(mobile) and calls.count(calls[0]) == 1
+            assert not mobile or calls[1] == calls[2]  # Only the simulated failure was retried.
+            assert chosen["hash"] in calls and other["hash"] not in calls
+            assert qb.tasks[chosen["hash"]]["save_path"] == target
+            assert qb.tasks[other["hash"]]["save_path"] == other["source"]
+            assert all(t["state"] == "stalledUP" for t in qb.tasks.values())
+            assert len(list(qb.dest.glob("*.mkv"))) == 2
+            assert [r["save_path"] for r in store.rows("SELECT save_path FROM jobs ORDER BY id")] == [original] * 2 + [target] * 2
 
         def end_partial_move():
             tap(end)
@@ -163,6 +303,11 @@ def check(browser, width, output, *, abandon=False):
             expect(loc("#history .record")).to_have_count(4)
             expect(loc(end)).to_be_hidden()
             open_move()
+            if manual:
+                check_scope()
+                assert not errors, errors
+                print(width, "manual & future PASS", flush=True)
+                return
             tap("#move-picker [part=combobox]")
             tap('#move-picker wa-option[value="dir-1"]')
             expect(loc("#move-path input")).to_have_value("/downloads/精选/" + qb.dest.name)
@@ -333,6 +478,7 @@ if __name__ == "__main__":
         chrome = p.chromium.launch(channel="chrome", headless=True)
         try:
             for w in map(int, sys.argv[2:] or [1440, 390, 320]):
+                check(chrome, w, out, manual=True)
                 check(chrome, w, out)
                 if w == 390:
                     check(chrome, w, out, abandon=True)

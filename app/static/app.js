@@ -114,7 +114,7 @@ function finishConfirmation(confirmed) {
 function confirmAction(title, message, acceptLabel = "确认", {affected = [], extend = false} = {}) {
   if (confirmationResolve) finishConfirmation(false);
   confirmDialog.setAttribute("label", title);
-  byId("confirm-message").textContent = message;
+  byId("confirm-message").replaceChildren(message);
   const items = byId("confirm-items");
   items.hidden = !affected.length;
   items.replaceChildren(...affected.map((item) => node("p", [
@@ -251,7 +251,7 @@ async function setupSettingsTabs(list) {
   // Logout resets the settings form. Never carry tab selection across sessions.
   settingsForm.addEventListener("reset", () => select(tabs[0]));
 }
-document.querySelectorAll(".settings-tabs").forEach(setupSettingsTabs);
+document.querySelectorAll('.settings-tabs[role="tablist"]').forEach(setupSettingsTabs);
 
 function fillSettings() {
   const cfg = dashboard.settings;
@@ -663,11 +663,79 @@ cleanupForm.onsubmit = async (event) => {
 
 let moveSession = null;
 const moveRetention = byId("move-retention");
+const moveFind = byId("move-find");
+const moveSkipMissing = byId("move-skip-missing");
+const moveCandidates = byId("move-candidates");
+
+function setMoveScope(sub, futureOnly = false) {
+  // Changing scope invalidates any outstanding lookup and its selection.
+  moveSession = {sub, futureOnly, candidates: []};
+  byId("move-scope").hidden = !!sub.move;
+  for (const id of ["move-existing", "move-future"]) {
+    const button = byId(id);
+    const active = (id === "move-future") === futureOnly;
+    button.toggleAttribute("data-selected", active);
+    button.button.setAttribute("aria-pressed", String(active));
+  }
+  byId("move-scope-hint").textContent = futureOnly
+    ? "仅从未提交过的任务和后续新集使用新目录。已提交的任务、文件和清理计划保持原样。"
+    : "由 qBittorrent 移动本季订阅任务，保留原任务做种。后续新集也会保存到新目录。";
+  byId("move-options").hidden = futureOnly || !!sub.move;
+  byId("move-cleanup").hidden = futureOnly;
+  movePreview.textContent = futureOnly ? "预览修改" : "预览迁移";
+  moveSkipMissing.checked = false;
+  moveCandidates.replaceChildren();
+  moveFind.textContent = "查找手动合集";
+  moveFind.disabled = movePreview.disabled = false;
+  formMessage("move-find-status", "");
+  formMessage("move-msg", "");
+}
+byId("move-existing").onclick = () => {
+  if (moveSession?.futureOnly) setMoveScope(moveSession.sub);
+};
+byId("move-future").onclick = () => {
+  if (moveSession && !moveSession.futureOnly) setMoveScope(moveSession.sub, true);
+};
+
+function manualLabel(item) {
+  return "第 " + item.label + " 集 · 下载器已选 " + item.selected + " / " + item.total + " 个文件";
+}
+
+moveFind.onclick = async () => {
+  const session = moveSession;
+  if (!session || session.futureOnly || session.sub.move || moveFind.disabled) return;
+  moveFind.disabled = movePreview.disabled = true;
+  session.candidates = [];
+  moveCandidates.replaceChildren();
+  formMessage("move-msg", "");
+  formMessage("move-find-status", "正在核对 qBittorrent 中的合集…");
+  try {
+    const {candidates} = await api("move", {id: session.sub.id, action: "candidates"});
+    if (session !== moveSession) return;
+    for (const item of candidates) {
+      const box = node("wa-checkbox");
+      box.append(node("strong", manualLabel(item)), node("span", item.name), node("span", item.source, "path"));
+      moveCandidates.append(box);
+      session.candidates.push({box, hash: item.hash, token: item.token});
+    }
+    moveFind.textContent = "重新查找";
+    formMessage("move-find-status", candidates.length ? "请核对名称和原目录，未勾选的合集留在原处。" : "没有找到本季可迁移的手动合集。");
+    await Promise.all(session.candidates.map(({box}) => box.updateComplete));
+  } catch (e) {
+    if (session === moveSession) formMessage("move-find-status", e.message, true);
+  } finally {
+    if (session === moveSession) {
+      moveFind.disabled = movePreview.disabled = false;
+      byId("move-options").scrollIntoView({block: "start"});
+    }
+  }
+};
+
 function retentionMessage(rule, mode) {
   if (!rule?.days) return "本季自动清理已关闭。";
   if (mode === "disable") return "迁移成功后关闭本季自动清理，保留历史和后续下载。";
   if (mode === "keep") return "沿用原到期日。已到期的 qBittorrent 任务和 NAS 文件可能在迁移后立即被删除。";
-  return "已纳入清理的剧集从迁移成功起至少再保留 " + rule.days + " 天。延期和永久保留仍然有效。";
+  return "本次迁移且已纳入清理的剧集从迁移成功起至少再保留 " + rule.days + " 天。延期和永久保留仍然有效。";
 }
 function updateRetentionHint() {
   const hint = byId("move-retention-hint");
@@ -677,7 +745,7 @@ function updateRetentionHint() {
 moveRetention.addEventListener("change", () => { if (moveSession) updateRetentionHint(); });
 
 function openMove(sub) {
-  moveSession = {sub};
+  setMoveScope(sub);
   moveRetention.hidden = !sub.cleanup?.days;
   moveRetention.value = "restart";
   updateRetentionHint();
@@ -688,9 +756,8 @@ function openMove(sub) {
   const folder = sub.save_path.split("/").filter((part) => part && part !== ".").pop() || seriesFolderName(sub.title);
   setupDirectoryPicker(byId("move-picker"), movePath, folder, sub.save_path);
   setRowText(byId("move-full-path"), "");
-  moveForm.inert = movePreview.disabled = false;
+  moveForm.inert = false;
   byId("move-cancel").textContent = "取消";
-  formMessage("move-msg", "");
   moveDialog.open = true;
 }
 
@@ -706,27 +773,45 @@ function movePathChanged() {
   movePath.updateComplete.then(showLongDestination);
 }
 
-function moveSummary(sub, plan, mode) {
-  const rule = plan.cleanup;
-  return [
-    sub.title + " · 第 " + sub.season + " 季",
-    "原目录  " + plan.source,
-    sub.move && "上次目标  " + sub.move.save_path,
-    "新目录  " + plan.save_path,
-    rule.days && mode !== "disable" && cleanupHint(plan.save_path),
-    "本季有 " + plan.total + " 个 qBittorrent 历史任务，需移动 " + (plan.total - plan.already) + " 个。" +
-      (plan.already ? plan.already + " 个已在新目录。" : ""),
+function moveSummary(sub, plan) {
+  const summary = node("span", null, "move-summary");
+  function section(title, ...lines) {
+    const row = node("span");
+    if (title) row.append(node("strong", title));
+    row.append(lines.filter(Boolean).join("\n"));
+    summary.append(row);
+  }
+  section(sub.title + " · 第 " + sub.season + " 季", "原目录  " + plan.source,
+    sub.move && "上次目标  " + sub.move.save_path, "新目录  " + plan.save_path);
+  const upcoming = (plan.pending ? plan.pending + " 个待提交任务和" : "") + "后续新集将保存到新目录。";
+  if (plan.future_only) {
+    section(upcoming, "已有任务和文件留在原处，不更改做种状态、下载记录或清理时间。",
+      "请确认 qBittorrent 可写入新目录。");
+    return summary;
+  }
+  const {cleanup: rule, retention, manual = []} = plan;
+  section("共 " + plan.total + " 个任务，需移动 " + (plan.total - plan.already) + " 个",
+    plan.already && plan.already + " 个已在新目录。",
+    plan.total > plan.already && "qBittorrent 保留原任务，移动期间做种可能短暂中断。",
+    plan.missing?.length && "跳过第 " + plan.missing.join("、") + " 集的历史任务，保留记录，不纳入本次迁移。",
     plan.external && "另有 " + plan.external + " 个下载器原有任务将留在原处。",
     plan.skipped && "跳过 " + plan.skipped + " 个已清理的任务。",
-    (plan.pending ? plan.pending + " 个待提交任务和" : "") + "后续新集将保存到新目录。",
-    rule.days && "原清理计划 · " + cleanupSummary(rule),
+    !sub.move && "未勾选的手动合集留在原处。", upcoming);
+  section(rule.days && "原清理计划 · " + cleanupSummary(rule),
     rule.days && "已到期 " + rule.overdue + " 集，未来 7 天内到期 " + rule.soon + " 集。" +
       (rule.unknown ? "另有 " + rule.unknown + " 集待核验。" : ""),
-    retentionMessage(rule, mode),
-    "请确认 qBittorrent 可写入新目录，空间充足且没有同名文件。"
-  ].filter(Boolean).join("\n");
+    retentionMessage(rule, retention), rule.days && retention !== "disable" && cleanupHint(plan.save_path));
+  if (manual.length) section("包含 " + manual.length + " 个手动合集，整包移动，不纳入自动清理。",
+    ...manual.map(item => [manualLabel(item), item.name, "原目录  " + item.source].join("\n")));
+  section(null, "请确认 qBittorrent 可写入新目录，空间充足且没有同名文件。");
+  return summary;
 }
 
+for (const panel of [moveDialog, confirmDialog]) {
+  panel.addEventListener("wa-after-show", (event) => {
+    if (event.target === panel) panel.shadowRoot.querySelector('[part~="body"]').scrollTop = 0;
+  });
+}
 moveDialog.addEventListener("wa-hide", (event) => {
   if (event.target === moveDialog) moveSession = null;
 });
@@ -737,20 +822,29 @@ moveForm.onsubmit = async (event) => {
   event.preventDefault();
   const session = moveSession;
   if (!session || movePreview.disabled) return;
-  const {sub} = session;
+  const {sub, futureOnly} = session;
   moveForm.inert = movePreview.disabled = true;
-  formMessage("move-msg", "正在核对本季的 qBittorrent 任务…");
+  formMessage("move-msg", futureOnly ? "正在检查新目录…" : "正在核对本季的 qBittorrent 任务…");
   try {
-    const retention = moveRetention.value;
-    const plan = await api("move", {id: sub.id, action: "preview", save_path: movePath.value, retention});
+    const manual = session.candidates.filter(item => item.box.checked).map(({hash, token}) => ({hash, token}));
+    const request = {id: sub.id, save_path: movePath.value, future_only: futureOnly,
+      skip_missing: moveSkipMissing.checked, manual};
+    if (!futureOnly) request.retention = moveRetention.value;
+    const plan = await api("move", {...request, action: "preview"});
     if (session !== moveSession) return;
     if (plan.source !== sub.save_path) throw new Error("订阅原目录已更改，请刷新页面后重新选择。");
-    if (plan.retention !== retention) throw new Error("迁移后的清理方式已更改，请重新预览。");
+    if (!!plan.future_only !== futureOnly || (plan.missing?.length && !request.skip_missing) ||
+        (plan.manual?.length || 0) !== manual.length || manual.some(item => !plan.manual.some(row => row.hash === item.hash))) {
+      throw new Error("迁移范围已更改，请重新预览。");
+    }
+    if (plan.retention !== (request.retention ?? "keep")) throw new Error("迁移后的清理方式已更改，请重新预览。");
     formMessage("move-msg", "");
-    if (!(await confirmAction("确认迁移目录？", moveSummary(sub, plan, retention), "确认迁移")) || session !== moveSession) return;
+    const title = futureOnly ? "仅修改后续下载目录？" : "确认迁移目录？";
+    const accepted = await confirmAction(title, moveSummary(sub, plan), futureOnly ? "确认修改" : "确认迁移");
+    if (!accepted || session !== moveSession) return;
     byId("move-cancel").textContent = "关闭";
-    formMessage("move-msg", "正在提交迁移…");
-    await submitMove({id: sub.id, action: "start", save_path: plan.save_path, retention, token: plan.token}, session);
+    formMessage("move-msg", futureOnly ? "正在保存目录…" : "正在提交迁移…");
+    await submitMove({...request, action: "start", save_path: plan.save_path, token: plan.token}, session);
   } catch (e) {
     if (session === moveSession) formMessage("move-msg", e.message, true);
     else if (dashboard) notify(e.message);
@@ -766,6 +860,17 @@ const moveActions = ["move", "retry", "abandon"];
 let submittingMoveId = null;
 function movingId() {
   return submittingMoveId ?? dashboard.moving_id;
+}
+
+function fixedMoveScope(move) {
+  return !!(move?.manual_count || move?.missing_count);
+}
+
+function moveScopeSummary(move) {
+  return [
+    move?.manual_count && "包含 " + move.manual_count + " 个手动合集，整包移动，不纳入自动清理。",
+    move?.missing_count && "跳过 " + move.missing_count + " 条历史任务，保留记录，不纳入本次迁移。"
+  ].filter(Boolean).join("\n");
 }
 
 // The server allows one active move. Cover the time before the next dashboard response too.
@@ -796,11 +901,13 @@ function subButton(id, action, label) {
       return;
     }
     if (action === "move") {
+      if (fixedMoveScope(sub.move)) return;
       detailsDialog.open = false;
       return openMove(sub);
     }
     if (action === "retry" && !(await confirmAction("重试迁移？", [
       sub.title + " · 第 " + sub.season + " 季", "原目录  " + sub.save_path, "新目录  " + sub.move.save_path,
+      moveScopeSummary(sub.move),
       retentionMessage(sub.cleanup, sub.move.retention),
       sub.cleanup?.days && sub.move.retention !== "disable" && cleanupHint(sub.move.save_path),
       "已核对 " + sub.move.done + " / " + sub.move.total + " 个任务。将重新核对 qBittorrent 并继续迁移。"
@@ -1014,8 +1121,10 @@ function subscriptionDetails(sub) {
   detailField("最近检查", [sub.checked && cleanupTime(sub.checked), sub.note].filter(Boolean).join(" · "), "detail-note");
   if (move) {
     detailField("迁移至", move.save_path, "path");
-    detailField("迁移进度", ["已核对 " + move.done + " / " + move.total + " 个任务", move.message,
-      move.state === "failed" && "可重试，或点「迁移目录」改选路径、迁回原处。"].filter(Boolean).join("\n"),
+    const scope = moveScopeSummary(move);
+    detailField("迁移进度", ["已核对 " + move.done + " / " + move.total + " 个任务", scope, move.message,
+      move.state === "failed" && (scope ? "请按原计划重试或结束迁移。" : "可重试，或点「迁移目录」改选路径、迁回原处。")
+    ].filter(Boolean).join("\n"),
       move.state === "failed" ? "move-status failed" : "move-status");
   }
   const warning = cleanupLabel(sub);
@@ -1036,7 +1145,7 @@ function subscriptionDetails(sub) {
   detailField("换源规则", "单集无做种或持续低速时会自动查找其他版本。已完成、排队或手动停止的任务不会更换。", "detail-note");
   const migrate = subButton(sub.id, "move", "迁移目录");
   const remove = subButton(sub.id, "remove", "移除订阅");
-  migrate.disabled = movingId() != null;
+  migrate.disabled = movingId() != null || fixedMoveScope(move);
   remove.disabled = !!move || submittingMoveId === sub.id;
   remove.hidden = move?.state === "failed";
   byId("details-cleanup").append(migrate, remove);

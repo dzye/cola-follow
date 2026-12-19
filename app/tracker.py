@@ -746,25 +746,6 @@ class Tracker:
             if self.active(sub):
                 dispatch_pack(pending["hash"], rid=pending["torrent_id"])
 
-        def retry_pending(first):
-            pending = self.store.rows("SELECT j.*" + owned + """
-                AND j.state='pending' AND j.pack_json=''
-                AND (j.prepare_new=1 OR ? IS NULL OR NOT EXISTS (
-                    SELECT 1 FROM episodes e WHERE e.media_id=j.media_id AND e.season=j.season
-                    AND e.job_id=j.id AND e.n<?))
-                ORDER BY j.id""", (*owner_id, first, first))
-            for job in pending:
-                if not self.active(sub):
-                    return False
-                if len(temporary_errors) >= 2:
-                    break
-                dispatch(job)
-            return True
-
-        if start_mode == "legacy" or start is not None:
-            if not retry_pending(None if start_mode == "legacy" else start):
-                return
-
         candidates, observed_releases = [], []
         anchor = None
         baseline = 0
@@ -816,8 +797,6 @@ class Tracker:
         if start is None:
             start = max(1, baseline) if include_latest else baseline + 1
             self.store.write("UPDATE subscriptions SET start_ep=? WHERE id=? AND start_ep IS NULL", (start, sub["id"]))
-            if start_mode != "legacy" and not retry_pending(start):
-                return
 
         for job in self.store.previous_pending(sub, start):
             # The old POST may have succeeded without an acknowledgement.
@@ -839,7 +818,12 @@ class Tracker:
         uncertain = pack_download.previous_pending(self.store, sub, start)
         if uncertain:
             errors.append(f"旧订阅中第 {format_episodes(uncertain)} 集的合集提交结果待核对，已避免重复提交")
-        known = self.store.covered(sub)
+        first = None if start_mode == "legacy" else start
+        pending_singles = self.store.rows("SELECT j.*" + owned + """
+            AND j.state='pending' AND j.pack_json=''
+            AND (j.prepare_new=1 OR ? IS NULL OR NOT EXISTS (
+                SELECT 1 FROM episodes e WHERE e.job_id=j.id AND e.n<?))
+            ORDER BY j.id""", (*owner_id, first, first))
         can_select = hasattr(qb, "set_file_priority")
         prepared = {}
 
@@ -858,7 +842,7 @@ class Tracker:
         # Existing tasks are read-only here. Resolve their actual file selection,
         # including unselected files in packs created on an earlier scan.
         present, selected_by_hash = set(), {}
-        if hasattr(qb, "find_many") and candidates:
+        if hasattr(qb, "find_many") and (candidates or pending_singles):
             present = set(qb.find_many())
         if present:
             for nums, release in observed_releases:
@@ -883,7 +867,26 @@ class Tracker:
         for value, selected in selected_by_hash.items():
             for n in selected:
                 owners.setdefault(n, set()).add(value)
+        # An explicitly verified pack may disappear from the site's listings.
+        # Keep it in the same guard used by pending retries and automatic swaps.
+        for row in self.store.rows("SELECT n,hash FROM manual_episodes WHERE media_id=? AND season=?",
+                                   (sub["media_id"], sub["season"])):
+            owners.setdefault(row["n"], set()).add(row["hash"])
         occupied = set(owners)
+
+        for job in pending_singles:
+            if not self.active(sub):
+                return
+            if len(temporary_errors) >= 2:
+                break
+            # A pack may have been added between reserving the single and retrying.
+            # Still allow acknowledgement of the exact task if qB already has it.
+            if (job["label"].isdecimal() and owners.get(int(job["label"]), set()) - {job["hash"]}
+                    and job["hash"] not in present):
+                waiting += 1
+                continue
+            dispatch(job)
+        known = self.store.covered(sub)
 
         def check_pack(nums, release):
             rid = release["id"]

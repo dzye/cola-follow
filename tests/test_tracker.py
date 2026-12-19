@@ -697,6 +697,25 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(len(self.db.dashboard()["history"]), 1)
         self.assertEqual(self.db.covered(self.db.current(1)), {1})
 
+    def test_delisted_manual_pack_prevents_replacement_of_overlapping_single(self):
+        self.qb = ReplacementDownloader()
+        self.make_tracker()
+        self.sub(1)
+        old = self.site.release(1, 1)
+        self.scan()
+        original = sample_torrent(1)[1]
+        self.qb.items[original].update(state="stalledDL", progress=0.1, dlspeed=0,
+                                       num_complete=0, num_seeds=0, last_activity=time.time()-3600)
+        old["seeders"] = 0
+        self.site.release(2, 1, seeders=3)
+        self.db.write("INSERT INTO manual_episodes(media_id,season,n,hash) VALUES(?,1,1,?)",
+                      (WORK["media_id"], "a" * 40))
+        self.qb.events.clear()
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        self.assertEqual(set(self.qb.items), {original})
+        self.assertEqual(self.site.issued, [1])
+
     def test_lost_remove_ack_resumes_without_adding_a_duplicate(self):
         self.qb = ReplacementDownloader()
         self.make_tracker()

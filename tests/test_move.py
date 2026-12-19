@@ -297,6 +297,208 @@ class MoveTests(unittest.TestCase):
     def status(self):
         return self.store.dashboard()["subscriptions"][0].get("move")
 
+    def test_future_only_offline_preserves_jobs_and_cleanup(self):
+        del self.qb.rows[self.job(1)]
+        self.job(2)
+        self.job(3, "pending")
+        self.job(4, "pending")
+        self.store.write("UPDATE jobs SET tried=? WHERE label='3'", (ADDED,))
+        self.store.write("UPDATE cleanup_files SET pinned=1,extend_until=?", (ADDED,))
+        before = self.store.rows("SELECT * FROM cleanup_files")
+        self.app.tracker.wake.clear()
+        with patch.object(self.app.tracker, "qb_factory", side_effect=AssertionError("offline")):
+            plan = self.action(future_only=True)
+            self.assertEqual((plan["total"], plan["pending"], plan["retention"]), (0, 1, "keep"))
+            self.action("start", token=plan["token"], future_only=True)
+        self.assertEqual(self.store.current(self.sid)["save_path"], NEW)
+        self.assertEqual([r["save_path"] for r in self.store.rows("SELECT save_path FROM jobs ORDER BY id")],
+                         [OLD, OLD, OLD, NEW])
+        self.assertEqual(self.store.rows("SELECT * FROM cleanup_files"), before)
+        self.assertEqual(self.store.covered(self.sub), {1, 2, 3, 4})
+        self.assertFalse(self.app.tracker.wake.is_set())
+        self.assertFalse(self.status())
+
+    def test_future_only_cannot_change_scope_without_confirmation(self):
+        self.job(1)
+        for bad in ({"skip_missing": True}, {"retention": "disable"}, {"retention": "restart"},
+                    {"manual": [{}]}, {"skip_missing": "false"}):
+            with self.subTest(bad=bad), self.assertRaises(Problem):
+                self.action(future_only=True, **bad)
+        with self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", token=self.action(future_only=True)["token"], retention="keep")
+        self.assertEqual(self.qb.calls, [])
+        self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
+        self.store.write("UPDATE jobs SET replacement_json='{}'")
+        with self.assertRaisesRegex(Problem, "换源"):
+            self.action(future_only=True)
+
+    def test_old_files_can_follow_later_after_a_future_only_change(self):
+        value, options = self.manual()
+        plan = self.action(target=options["target"], future_only=True)
+        self.action("start", target=options["target"], future_only=True, token=plan["token"])
+        self.assertEqual(self.qb.calls, [])
+        with self.assertRaisesRegex(Problem, "相同"):
+            self.action(target=options["target"], future_only=True)
+        self.action("start", token=self.action(**options)["token"], **options)
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(value, options["target"])])
+        self.assertEqual(self.store.covered(self.sub), {1, 2})
+
+    def test_skip_only_confirmed_missing_jobs_preserves_old_paths_and_retention(self):
+        old, live = self.job(1), self.job(2)
+        history = self.qb.rows.pop(old)
+        with self.assertRaisesRegex(Problem, "找不到"):
+            self.action()
+        plan = self.action(skip_missing=True)
+        self.assertEqual((plan["missing"], plan["total"]), (["1"], 1))
+        with patch.dict(self.qb.rows, {old: history}), self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", skip_missing=True, token=plan["token"])
+        self.action("start", skip_missing=True, token=plan["token"])
+        self.assertEqual(self.qb.calls, [(live, NEW)])
+        self.assertFalse(self.status())
+        rows = self.store.rows("""SELECT save_path,actual_path,extend_until FROM jobs
+                                JOIN cleanup_files c ON c.job_id=jobs.id ORDER BY jobs.id""")
+        self.assertEqual(rows[0], dict(save_path=OLD, actual_path=OLD, extend_until=None))
+        self.assertEqual(rows[1]["actual_path"], NEW)
+        self.assertIsNotNone(rows[1]["extend_until"])
+        self.assertEqual(self.store.covered(self.sub), {1, 2})
+
+    def test_skip_does_not_bypass_identity_or_submission_checks(self):
+        old = self.job(1)
+        self.qb.rows[old]["added_on"] += 3600
+        with self.assertRaisesRegex(Problem, "归属"):
+            self.action(skip_missing=True)
+        del self.qb.rows[old]
+        self.store.write("UPDATE jobs SET state='pending'")
+        with self.assertRaisesRegex(Problem, "等待提交"):
+            self.action(skip_missing=True)
+        self.assertFalse(self.qb.calls)
+
+    def test_retry_cannot_change_skipped_episodes(self):
+        old, live = self.job(1), self.job(2)
+        history = self.qb.rows.pop(old)
+        self.qb.fail = live
+        self.action("start", skip_missing=True, token=self.action(skip_missing=True)["token"])
+        self.assertEqual(self.status()["missing_count"], 1)
+        self.qb.fail = None
+        with patch.dict(self.qb.rows, {old: history}), self.assertRaisesRegex(Problem, "清单已变化"):
+            self.action("retry")
+        with patch.dict(self.qb.rows, {}, clear=True), self.assertRaisesRegex(Problem, "找不到"):
+            self.action("retry")
+        with self.assertRaises(Problem):
+            self.action(future_only=True)
+        self.action("retry")
+        self.assertEqual(self.qb.calls, [(live, NEW), (live, NEW)])
+        self.assertFalse(self.status())
+
+    def manual(self):
+        self.enterContext(patch.dict(os.environ, COLA_QB_ROOT="/downloads", COLA_MEDIA_ROOT=str(self.root)))
+        media = dict(self.media, category="tv")
+        self.store.write("UPDATE subscriptions SET media_json=?", (json.dumps(media),))
+        value = "d" * 40
+        source = "/downloads/other"
+        name = "Show.S01E01-E02"
+        release = dict(id=1, release_name=name, media_id=media["media_id"], info_hash=value,
+                       status="approved", publication_stage="published",
+                       release_scope=dict(category="tv", season="1", episodes="E01-E02"))
+        self.app.tracker.site_factory = lambda _: self
+        self.page = lambda *_: dict(items=[dict(media=media, versions=[release])], total_pages=1)
+        self.qb.rows[value] = dict(hash=value, name=name, save_path=source, progress=1, state="stalledUP",
+                                   added_on=ADDED, content_path=source, auto_tmm=False, tags="")
+        self.qb.entries[value] = [dict(name=f"Show.S01E0{n}.mkv", size=5, priority=1, progress=1, index=n-1)
+                                  for n in (1, 2)]
+        (self.root / "other").mkdir()
+        for file in self.qb.entries[value]:
+            (self.root / "other" / file["name"]).write_bytes(b"video")
+        post = self.qb.set_location
+
+        def relocate(torrent, target):
+            (self.root / "other").rename(self.root / "new")
+            post(torrent, target)
+
+        self.qb.set_location = relocate
+        candidate, = self.action("candidates")["candidates"]
+        return value, dict(target="/downloads/new", manual=[dict(hash=value, token=candidate["token"])])
+
+    def test_manual_choice_is_opt_in_and_bound_to_inventory(self):
+        value, options = self.manual()
+        self.assertEqual(self.action(target=options["target"])["total"], 0)
+        choice, = options["manual"]
+        for forged in ([dict(choice, hash="c" * 40)], [dict(choice, token="fake")], [choice, choice]):
+            with self.assertRaises(Problem):
+                self.action(target=options["target"], manual=forged)
+        token = self.action(**options)["token"]
+        with self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", target=options["target"], token=token)
+        for obj, change in ((self.qb.rows[value], {"added_on": ADDED + 1}),
+                            (self.qb.entries[value][0], {"priority": 0})):
+            with patch.dict(obj, change), self.assertRaises(Problem):
+                self.action("start", token=token, **options)
+        self.action("candidates")
+        with self.assertRaises(Problem):
+            self.action("start", token=token, **options)
+        self.assertFalse(self.qb.calls)
+        self.assertFalse(self.store.covered(self.sub))
+
+    def test_manual_path_checks_reject_collisions_links_and_same_size_swap(self):
+        value, options = self.manual()
+        token = self.action(**options)["token"]
+        source = self.root / "other" / self.qb.entries[value][0]["name"]
+        target = self.root / "new"
+        target.mkdir()
+        conflict = target / source.name
+        conflict.write_bytes(b"other")
+        with self.assertRaisesRegex(Problem, "同名"):
+            self.action(**options)
+        other = conflict.rename(self.root / "private")
+        link = self.root / "hardlink"
+        link.hardlink_to(source)
+        with self.assertRaisesRegex(Problem, "链接"):
+            self.action(**options)
+        link.unlink()
+        source.rename(self.root / "original")
+        with self.assertRaisesRegex(Problem, "缺失"):
+            self.action(**options)
+        source.symlink_to(other)
+        with self.assertRaisesRegex(Problem, "链接"):
+            self.action(**options)
+        source.unlink()
+        source.write_bytes(b"video")
+        with self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", token=token, **options)
+        self.assertEqual(other.read_bytes(), b"other")
+        self.assertFalse(self.qb.calls)
+
+    def test_manual_retry_after_lost_response_does_not_move_twice_or_adopt(self):
+        value, options = self.manual()
+        self.qb.lose_ack = True
+        self.action("start", token=self.action(**options)["token"], **options)
+        self.assertEqual(self.status()["manual_count"], 1)
+        self.assertFalse(self.store.covered(self.sub))
+        self.app = Application(Store(self.root), "test", qb_factory=lambda _: self.qb)
+        self.qb.rows[value].update(state="stoppedUP")
+        with self.assertRaisesRegex(Problem, "做种已停止"):
+            self.action("retry", options["target"])
+        self.qb.rows[value].update(state="stalledUP")
+        self.action("retry", options["target"])
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(value, options["target"])])
+        self.assertEqual(self.store.covered(self.sub), {1, 2})
+        self.assertIsNone(self.store.reserve(self.store.current(self.sid), {"id": 7, "release_name": "E1"},
+                                             {1}, "a" * 40, "1"))
+        self.assertEqual(self.store.rows("SELECT * FROM jobs"), [])
+        self.assertEqual(self.store.rows("SELECT * FROM cleanup_files"), [])
+
+    def test_manual_abandon_rechecks_real_files_before_counting_coverage(self):
+        value, options = self.manual()
+        self.qb.lose_ack = True
+        self.action("start", token=self.action(**options)["token"], **options)
+        self.action("abandon", options["target"])
+        self.assertEqual(self.store.covered(self.sub), {1, 2})
+        self.assertEqual(self.qb.calls, [(value, options["target"])])
+        self.assertFalse(self.store.current(self.sid)["active"])
+        self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
+
     def test_all_history_pending_paused_and_unrelated(self):
         history = [self.job(n) for n in range(1, 53)]
         pending = self.job(53, "pending")
