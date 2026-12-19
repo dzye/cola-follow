@@ -283,6 +283,30 @@ def _qb_path(name):
     return [_component(p) for p in parts]
 
 
+def completed_episodes(files, season):
+    """A pack's overall 100% only covers selected files. Verify videos individually."""
+    if not isinstance(files, list) or not 1 <= len(files) <= _MAX_FILES:
+        raise Problem("无法核对合集文件")
+    found, complete, indices = set(), set(), set()
+    for row in files:
+        if not isinstance(row, dict):
+            raise Problem("合集文件信息不完整")
+        parts = _qb_path(row.get("name"))
+        if not parts[-1].lower().endswith(_VIDEOS) or _EXTRA.search(parts[-1].casefold()):
+            continue
+        n = _video_episode(parts, season)
+        index, size, priority, progress = (row.get(k) for k in ("index", "size", "priority", "progress"))
+        if (not n or n in found or type(index) is not int or index < 0 or index in indices
+                or type(size) is not int or size <= 0 or type(priority) is not int or priority not in (0, 1, 4, 6, 7)
+                or type(progress) not in (int, float) or not 0 <= progress <= 1):
+            raise Problem("无法确认合集集号或文件进度")
+        found.add(n)
+        indices.add(index)
+        if priority and progress == 1 and "/".join(parts) == row["name"]:
+            complete.add(n)
+    return found, complete
+
+
 def selected_episodes(qb_files, season, episodes) -> set[int]:
     """Use external file priorities only if every declared episode maps uniquely."""
     declared = set(episodes)

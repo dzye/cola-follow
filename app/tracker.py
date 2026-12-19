@@ -129,6 +129,43 @@ def download_status(item):
     return {"kind": kind, "progress": progress, "seeds": seeds, "filename": filename, "speed": speed}
 
 
+def query_downloads(qb, wanted, progress):
+    """Fetch one file list per visible pack. Cache only requested members."""
+    rows = {}
+    # Long seasons would overflow a single WebUI request URL.
+    for offset in range(0, len(wanted), 80):
+        rows.update(qb.find_many(wanted[offset:offset + 80]))
+    result = {value: download_status(rows.get(value)) for value in wanted}
+    result.update({key: {"kind": "unknown"} for key in progress.file_keys})
+    for value in {key[0] for key in progress.file_keys} & rows.keys():
+        try:
+            files = qb.files(value)
+        except Problem:
+            continue
+        for season in progress.external.get(value, ()):
+            try:
+                found, complete = pack_meta.completed_episodes(files, season)
+                result[value, season] = dict(kind="pack", found=found, complete=complete)
+            except Problem:
+                continue
+        for file in files:
+            if (not isinstance(file, dict) or type(file.get("index")) is not int
+                    or not isinstance(file.get("name"), str) or type(file.get("size")) is not int):
+                continue
+            name = file["name"].removesuffix(".!qB")
+            key = (value, file["index"], name, file["size"])
+            if key not in progress.file_keys or type(file.get("priority")) is not int:
+                continue
+            if file["priority"] == 0:
+                result[key] = {"kind": "stopped"}
+            elif file["priority"] in (1, 4, 6, 7):
+                status = download_status({**rows[value], "progress": file.get("progress"),
+                                          "content_path": name, "dlspeed": None})
+                if status["kind"] != "complete" or name == file["name"]:
+                    result[key] = status
+    return result
+
+
 def related_work(anchor, other):
     """Match duplicate catalog entries only with corroborating people and exact title."""
     def title(value):
@@ -184,6 +221,7 @@ class Tracker:
         self.prepared_torrents = {}
         self.download_lock = threading.Lock()
         self.download_cache = {}
+        self.download_client = None
         self.download_checked = 0
         self.download_attempted = 0
         self.download_refreshing = False
@@ -193,48 +231,47 @@ class Tracker:
         with self.status_lock:
             return {"running": self.running, "next_check": self.next_check}
 
-    def download_statuses(self, config, hashes, packs=()):
+    def download_statuses(self, config, progress):
         """Refresh qB's visible status off the dashboard request path."""
-        wanted = tuple(sorted(set(filter(None, hashes))))
-        if not config or not wanted:
+        wanted = tuple(sorted(filter(None, progress.hashes)))
+        if not config or not (wanted or progress.retained):
             return {}, 0, False
         with self.download_lock:
-            missing = not set(wanted).issubset(self.download_cache)
+            client = (config.get("qb_url"), config.get("qb_user"))
+            if self.download_client != client:
+                self.download_client = client
+                self.download_cache = {}
+                self.download_checked = self.download_attempted = 0
+                self.download_failed = False
+            cached = self.download_cache.keys()
+            missing = not (progress.hashes <= cached and progress.file_keys <= cached
+                           and progress.retained.keys() <= cached)
             if not self.download_refreshing and (time.time() - self.download_attempted > 12
                                                    or (missing and not self.download_failed)):
                 self.download_refreshing = True
                 self.download_attempted = time.time()
+
                 def refresh():
+                    updated = {}
                     try:
-                        qb = self.qb_factory(config)
-                        rows = qb.find_many(wanted)
-                        updated = {value: download_status(rows.get(value)) for value in wanted}
-                        for value in set(packs) & rows.keys():
-                            try:
-                                for file in qb.files(value):
-                                    if (not isinstance(file, dict) or type(file.get("index")) is not int
-                                            or not isinstance(file.get("name"), str) or type(file.get("size")) is not int):
-                                        continue
-                                    name = file["name"].removesuffix(".!qB")
-                                    key = (value, file["index"], name, file["size"])
-                                    if file.get("priority"):
-                                        updated[key] = download_status(
-                                            {**rows[value], "progress": file.get("progress"),
-                                             "content_path": name, "dlspeed": None})
-                                    else:
-                                        updated[key] = {"kind": "stopped"}
-                            except Problem:
-                                continue
-                        with self.download_lock:
-                            self.download_cache = updated
-                            self.download_checked = time.time()
-                            self.download_failed = False
+                        progress.check_retained(updated)
+                        if wanted:
+                            updated.update(query_downloads(self.qb_factory(config), wanted, progress))
                     except Exception:
                         with self.download_lock:
-                            self.download_failed = True
+                            if self.download_client == client:
+                                self.download_cache.update(updated)
+                                self.download_failed = True
+                    else:
+                        with self.download_lock:
+                            if self.download_client == client:
+                                self.download_cache = updated
+                                self.download_checked = time.time()
+                                self.download_failed = False
                     finally:
                         with self.download_lock:
                             self.download_refreshing = False
+
                 threading.Thread(target=refresh, daemon=True, name="cola-qb-status").start()
             return dict(self.download_cache), self.download_checked, self.download_failed
 
@@ -784,6 +821,7 @@ class Tracker:
             observed_releases.append((nums, release))
             consider(nums, release)
 
+        direct_packs = [(nums, release) for nums, release in observed_releases if len(nums) > 1]
         related = list(self.related_listings(site, media, anchor, sub["season"])) if anchor else []
         for nums, release in related:
             observed_releases.append((nums, release))
@@ -842,8 +880,10 @@ class Tracker:
         # Existing tasks are read-only here. Resolve their actual file selection,
         # including unselected files in packs created on an earlier scan.
         present, selected_by_hash = set(), {}
+        inventory = None
         if hasattr(qb, "find_many") and (candidates or pending_singles):
-            present = set(qb.find_many())
+            inventory = qb.find_many()
+            present = set(inventory)
         if present:
             for nums, release in observed_releases:
                 if max(nums) < start:
@@ -863,6 +903,22 @@ class Tracker:
                     except Problem:
                         pass  # An unreadable file list could still contain all declared episodes.
                 selected_by_hash.setdefault(value, set()).update(selected)
+        # Only reuse hashes from this work's listings or normal scan. Older packs
+        # may predate the start episode. Do not fetch extra site details for them.
+        if direct_packs and hasattr(qb, "find_many"):
+            if inventory is None:
+                try:
+                    inventory = qb.find_many()
+                except Problem:
+                    inventory = {}  # A display-only lookup cannot block tracking.
+            packs, ambiguous = {}, set()
+            for nums, release in direct_packs:
+                value = info_hash(release.get("info_hash"))
+                if value.strip("0") and value in inventory:
+                    canonical = info_hash(inventory[value].get("hash")) or value
+                    if packs.setdefault(canonical, nums) != nums:
+                        ambiguous.add(canonical)
+            self.store.observe_packs(sub, {k: v for k, v in packs.items() if k not in ambiguous})
         owners = {}
         for value, selected in selected_by_hash.items():
             for n in selected:

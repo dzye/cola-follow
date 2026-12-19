@@ -69,6 +69,11 @@ CREATE TABLE IF NOT EXISTS manual_episodes(
     media_id TEXT NOT NULL, season INTEGER NOT NULL, n INTEGER NOT NULL,
     hash TEXT NOT NULL, PRIMARY KEY(media_id,season,n)
 );
+-- Display-only matches from the tracker. Never reserve episodes or own files here.
+CREATE TABLE IF NOT EXISTS observed_packs(
+    media_id TEXT NOT NULL, season INTEGER NOT NULL, hash TEXT NOT NULL,
+    numbers TEXT NOT NULL, PRIMARY KEY(media_id,season,hash)
+);
 CREATE INDEX IF NOT EXISTS job_queue ON jobs(media_id,season,state);
 CREATE INDEX IF NOT EXISTS job_history ON jobs(updated DESC,id DESC);
 CREATE INDEX IF NOT EXISTS job_torrent ON jobs(hash);
@@ -374,7 +379,19 @@ class Store:
         self.write("""UPDATE subscriptions SET locked_resolution=?
                     WHERE id=? AND resolution_mode='consistent' AND locked_resolution=''""", (resolution, sub_id))
 
-    def dashboard(self, pages=None):
+    def observe_packs(self, sub, packs):
+        """Keep exact catalog matches across restarts, including paused subscriptions."""
+        if not packs:
+            return
+        with self.db() as db:
+            db.executemany("""INSERT INTO observed_packs(media_id,season,hash,numbers)
+                SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE hash=? AND pack_json!='')
+                ON CONFLICT(media_id,season,hash) DO UPDATE SET numbers=excluded.numbers
+                WHERE numbers!=excluded.numbers""",
+                ((sub["media_id"], sub["season"], value, json.dumps(sorted(nums)), value)
+                 for value, nums in packs.items()))
+
+    def dashboard(self, pages=None, *, with_sources=False):
         """Read both lists, their counts and global action flags from one SQLite snapshot."""
         metadata, result = {}, {}
         with self.db() as db:
@@ -398,6 +415,28 @@ class Store:
                    (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                     WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued""",
                 "s.id DESC", total=result.get("subscription_count"))
+            if with_sources:
+                # Read membership for the visible seasons in the same snapshot, independently
+                # of the history filter. These private identifiers never go to the browser.
+                result["_sources"] = [dict(r) for r in db.execute("""
+                    WITH visible AS (SELECT id,media_id,season FROM subscriptions
+                                     WHERE id IN (SELECT value FROM json_each(?)))
+                    SELECT s.id AS sid,s.season,j.hash,json_group_array(e.n) AS numbers,
+                           j.pack_json,j.save_path,
+                           CASE WHEN j.pack_json!='' AND json_extract(c.snapshot,'$.detached')=1
+                                THEN c.snapshot END AS retained,0 AS external
+                    FROM visible s JOIN episodes e ON e.media_id=s.media_id AND e.season=s.season
+                    JOIN jobs j ON j.id=e.job_id LEFT JOIN cleanup_files c ON c.job_id=j.id
+                    WHERE j.state IN ('sent','existing') AND c.deleted IS NULL AND c.requested IS NULL
+                    GROUP BY s.id,j.id
+                    UNION ALL
+                    SELECT s.id,s.season,m.hash,json_group_array(m.n),'',NULL,NULL,1
+                    FROM visible s JOIN manual_episodes m ON m.media_id=s.media_id AND m.season=s.season
+                    GROUP BY s.id,m.hash
+                    UNION ALL
+                    SELECT s.id,s.season,p.hash,p.numbers,'',NULL,NULL,1
+                    FROM visible s JOIN observed_packs p ON p.media_id=s.media_id AND p.season=s.season
+                    """, (json.dumps([sub["id"] for sub in subs]),))]
             # A new subscription to the same show must not inherit the original owner's files.
             history = _dashboard_page(db, "history", pages, metadata,
                 """LEFT JOIN cleanup_files c ON c.job_id=j.id

@@ -160,6 +160,17 @@ def run(root, config, source, first):
             assert entry["progress"] < 1 and not any(p.name.startswith(name) for p in dest.rglob("*"))
     print("PASS scan and loopback transfer", [(f["name"], f["priority"], f["progress"]) for f in rows],
           "bytes", expected, "disk", [p.name for p in dest.rglob("*")], flush=True)
+
+    def check_progress(expected):
+        def ready():
+            sub, = app.dashboard()["subscriptions"]
+            assert sub["download_status"] != "unavailable", sub
+            return sub if sub["download_status"] == "ready" else None
+
+        sub = wait_for(ready, "season progress did not settle")
+        assert sub["downloaded_episodes"] == expected and sub["downloaded"] == len(expected), sub
+
+    check_progress(wanted)
     if first == 4:
         return
 
@@ -205,6 +216,7 @@ def run(root, config, source, first):
     assert neighbor.read_bytes() == sentinel
     after = plans()
     assert after[3]["state"] == "deleted" and after[4]["detached"] and after[4]["can_delete"], after
+    check_progress([4])
     print("E03 file size", length, "observed free space increase", after[3]["freed_bytes"], flush=True)
     app.tracker.scan(store.current(sid), site, qb)
     assert store.covered(store.current(sid)) == {3, 4} and qb.find(key) is None

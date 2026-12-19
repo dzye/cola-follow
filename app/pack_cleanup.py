@@ -200,6 +200,22 @@ def _file(row, entry, *, digest=False, writable=False, expected=None):
         return result
 
 
+def retained_file_present(row):
+    """Read-only progress check for a verified sibling after detaching a pack."""
+    try:
+        snap = _json(row["retained"])
+        pack = _json(row["pack_json"])
+        if (snap.get("detached") is not True or snap.get("hash") != row["hash"]
+                or snap.get("name") != pack.get("name") or snap.get("index") != pack.get("index")
+                or snap.get("size") != pack.get("size")):
+            return False
+        guard.media_path(row["save_path"])
+        guard._path(pack.get("name"), relative=True)
+        return all(snap.get(k) == v for k, v in _file(row, pack).items())
+    except (Problem, OSError):
+        return False
+
+
 def _json(snapshot):
     try:
         value = json.loads(snapshot) if snapshot else {}

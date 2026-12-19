@@ -18,6 +18,7 @@ from .cleanup import policy
 from .episodes import linked_season, number
 from .folders import folder_settings, list_folders, save_folder_start
 from .move import Moves
+from .progress import DownloadProgress
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -182,12 +183,11 @@ class Application:
         visible = {k: config.get(k, "") for k in ("qb_url", "qb_user", "save_path")}
         visible.update({"interval": config.get("interval", 15), "has_key": bool(config.get("api_key")),
                         "has_pass": bool(config.get("qb_pass"))})
-        result = self.store.dashboard(pages)
+        result = self.store.dashboard(pages, with_sources=True)
         self.cleanup.dashboard(result)
-        active = [j for j in result["history"] if j["state"] in ("sent", "existing")
-                  and not (j["cleanup"] or {}).get("detached")]
-        statuses, checked, failed = self.tracker.download_statuses(
-            config, [j["hash"] for j in active], {j["hash"] for j in active if j.get("pack")})
+        progress = DownloadProgress(result)
+        statuses, checked, failed = self.tracker.download_statuses(config, progress)
+        progress.apply(result["subscriptions"], statuses, failed or not config)
         for job in result["history"]:
             value = job.pop("hash")
             job["download"] = statuses.get(value) if job["state"] in ("sent", "existing") else None

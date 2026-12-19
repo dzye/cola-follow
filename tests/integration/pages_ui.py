@@ -14,6 +14,30 @@ from app.server import ColaServer, Handler
 from cleanup_ui import fixture, navigate
 
 
+def manual_pack(app):
+    # E01–E03 also have individual download records. E04 only exists in the manual pack.
+    qb = app.qb_factory({})
+    key, path = "f" * 40, "/downloads/时光代理人"
+    qb.tasks[key] = dict(hash=key, name="Link.Click.S01", state="stalledUP", progress=1,
+                         save_path=path, content_path=path + "/Link.Click.S01")
+    files = []
+    for n in range(1, 5):
+        app.store.write("INSERT INTO manual_episodes(media_id,season,n,hash) VALUES('fixture',1,?,?)", (n, key))
+        files.append(dict(index=n - 1, name=f"Link.Click.S01/Link.Click.S01E0{n}.mkv",
+                          size=262144, progress=1, priority=1))
+    original, release = qb.files, threading.Event()
+
+    def read_files(value):
+        if value != key:
+            return original(value)
+        # Hold the first qB response until the user opens the details dialog.
+        assert release.wait(15)
+        return files
+
+    qb.files = read_files
+    return release
+
+
 def populate(store):
     # Keep the three original completed episodes and their owner beyond the first 50 rows.
     for n in range(1, 53):
@@ -39,6 +63,7 @@ def check(browser, width, output):
         os.environ["COLA_MEDIA_ROOT"] = str(root)
         app = fixture(root)
         populate(app.store)
+        release = manual_pack(app)
         server = ColaServer(("127.0.0.1", 0), Handler)
         server.application = app
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -108,6 +133,20 @@ def check(browser, width, output):
             close_details()
             search("subscriptions", "时光代理人")
             expect(subs.first).to_have_attribute("data-sub-id", "1")
+            expect(subs.first).to_contain_text("正在核对下载集数")
+            tap("#subscriptions [data-sub-action=details]")
+            expect(details.locator("dialog[open]")).to_be_visible()
+            expect(details).to_contain_text("正在核对下载集数")
+            edit = details.locator("[data-sub-action=manage]").element_handle()
+            release.set()
+            expect(details).to_contain_text("已下载 4 集 · 第 1–4 集", timeout=10000)
+            expect(details).not_to_contain_text("已提交 3 集")
+            assert edit.evaluate("button => button.isConnected"), "Polling replaced the active dialog controls"
+            layout("manual-pack-detail")
+            close_details()
+            expect(subs.first).to_contain_text("已下载 4 集")
+            expect(subs.first).not_to_contain_text("已提交 3 集")
+            layout("manual-pack")
             search("subscriptions", "没有这样的订阅")
             expect(subs).to_have_count(0)
             layout("no-subscriptions")
@@ -184,6 +223,7 @@ def check(browser, width, output):
                 page.screenshot(path=output / f"{width}-pages-failure.png", animations="disabled")
             raise
         finally:
+            release.set()
             page.context.close()
             server.shutdown()
             server.server_close()

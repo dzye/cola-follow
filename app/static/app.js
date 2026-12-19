@@ -950,6 +950,15 @@ function subscriptionStatus(sub) {
   return sub.quality_warning ? ["清晰度待处理", "issue"] : ["追更中", "active"];
 }
 
+function downloadedLabel(sub, showEpisodes = false) {
+  const ready = sub.download_status === "ready";
+  const checking = sub.download_status === "checking";
+  if (!ready && !sub.downloaded) return checking ? "正在核对下载集数" : "下载集数待核实";
+  const count = (ready ? "已下载 " : "已确认下载 ") + sub.downloaded + " 集";
+  const range = showEpisodes && sub.downloaded_label ? " · 第 " + sub.downloaded_label + " 集" : "";
+  return count + range + (ready ? "" : checking ? " · 其余核对中" : " · 其余待核实");
+}
+
 function cleanupLabel(sub) {
   if (!sub.cleanup?.days) return "";
   if (sub.move) return "迁移期间暂缓清理";
@@ -996,7 +1005,7 @@ function subscriptionView(id) {
     setRowText(title, sub.title);
     setRowText(season, "第 " + sub.season + " 季");
     const note = sub.quality_warning || (sub.failed || !sub.checked ? sub.note : timeLabel(sub.checked) + " 检查");
-    setRowText(summary, ["已提交 " + sub.queued + " 集", resolutionLabel(sub.locked_resolution),
+    setRowText(summary, [downloadedLabel(sub), resolutionLabel(sub.locked_resolution),
       !move && note].filter(Boolean).join(" · "));
     setRowText(moveStatus, move ? "已核对 " + move.done + " / " + move.total + " 个任务" + (failed ? " · 详见迁移信息" : "") : "");
     moveStatus.classList.toggle("failed", failed);
@@ -1112,7 +1121,8 @@ function subscriptionDetails(sub) {
   const quality = sub.resolution_mode === "consistent"
     ? (locked ? "整季锁定 " + locked : preferences + " · 等待起始集确定清晰度") : preferences;
   byId("details-title").textContent = sub.title + " · 第 " + sub.season + " 季";
-  detailField("状态", subscriptionStatus(sub)[0] + " · 已提交 " + sub.queued + " 集");
+  detailField("状态", subscriptionStatus(sub)[0]);
+  activeDetails.downloadField = detailField("下载情况", downloadedLabel(sub, true));
   detailField("追更起点", [startModes[sub.start_mode]?.label, start].filter(Boolean).join(" · "));
   detailField("清晰度", quality);
   detailField("发布组", sub.preferred_group ? "优先 " + sub.preferred_group : "优先同一发布组");
@@ -1317,7 +1327,7 @@ const drawSubscriptions = keyedList("subscriptions", "还没有订阅。添加�
 const drawHistory = keyedList("history", "有新集提交给下载器后，记录会出现在这里。", downloadView);
 const staleWarning = warningMessage("下载器暂未响应。进度和速度来自上次查询，暂无记录的任务无法确认下载状态。");
 
-function drawDashboard() {
+function drawDashboard(poll = false) {
   const d = dashboard;
   const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
     "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
@@ -1328,7 +1338,12 @@ function drawDashboard() {
   lists.history.update(d.pagination.history);
   drawSubscriptions(d.subscriptions, !!lists.subscriptions.params.query);
   drawHistory(d.history, !!lists.history.params.query);
-  if (detailsDialog.open) drawDetails();
+  if (detailsDialog.open) {
+    // Keep focus, scroll position and the existing cleanup forecast during progress checks.
+    const sub = poll && activeDetails?.downloadField && d.subscriptions.find(s => s.id === activeDetails.id);
+    if (sub) setRowText(activeDetails.downloadField, downloadedLabel(sub, true));
+    else drawDetails();
+  }
   if (d.history.some((job) => job.download_stale)) {
     if (!staleWarning.isConnected) byId("history").prepend(staleWarning);
   } else staleWarning.remove();
@@ -1637,7 +1652,7 @@ function drawDirectories() {
 }
 
 let dashboardRequest = 0;
-async function refreshDashboard() {
+async function refreshDashboard({poll = false} = {}) {
   const request = ++dashboardRequest;
   let d;
   try {
@@ -1652,7 +1667,7 @@ async function refreshDashboard() {
   dashboard = d;
   if (pendingTokenId !== null && !d.agent_tokens.some((token) => token.id === pendingTokenId)) clearPendingToken();
   byId("downloads-error").textContent = "";
-  drawDashboard();
+  drawDashboard(poll);
   if (view === "parameters") drawDirectories();
   if (view === "settings") drawAgents();
   if (previous && canPollDashboard()) {
@@ -1943,13 +1958,14 @@ subForm.onsubmit = async (e) => {
 
 function canPollDashboard() {
   return (view === "home" || view === "downloads") && !document.hidden && !shell.hidden &&
-    !dialog.open && !cleanupDialog.open && !moveDialog.open && !confirmDialog.open && !detailsDialog.open;
+    !dialog.open && !cleanupDialog.open && !moveDialog.open && !confirmDialog.open &&
+    (!detailsDialog.open || activeDetails?.list === "subscriptions");
 }
 
 setInterval(async () => {
   if (refreshing || !canPollDashboard()) return;
   refreshing = true;
-  try { await refreshDashboard(); }
+  try { await refreshDashboard({poll: true}); }
   catch (e) {
     if (dashboard) {
       byId("schedule").textContent = e.message;

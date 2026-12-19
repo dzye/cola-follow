@@ -109,6 +109,19 @@ def run(root, qb, config):
     def history():
         return store.rows("SELECT id,label,hash,state,actual_path,save_path FROM jobs ORDER BY id")
 
+    def check_downloaded(submitted):
+        # Hide every history row: subscription progress must have its own sources.
+        def ready():
+            page = app.dashboard({"subscriptions": (1, 10, ""), "history": (1, 10, "no-matching-history")})
+            assert not page["history"]
+            row, = page["subscriptions"]
+            assert row["id"] == sid and row["queued"] == submitted, row
+            assert row["download_status"] in ("checking", "ready"), row
+            return row if row["download_status"] == "ready" else None
+
+        row = wait_for(ready, "subscription download count did not settle")
+        assert row["downloaded"] == 4 and row["downloaded_episodes"] == [1, 2, 3, 4], row
+
     original = history()
     assert len(original) == 3 and all(row["state"] == "sent" for row in original)
     assert store.covered(sub) == {1, 2, 3}
@@ -150,6 +163,10 @@ def run(root, qb, config):
         return call(path, data, content_type)
 
     with patch.object(qb, "call", record):
+        # A scan can see this pack even before the user opts in to moving it.
+        app.tracker.scan(store.current(sid), site, qb)
+        check_downloaded(3)
+        assert not writes and history() == original and store.covered(sub) == {1, 2, 3}
         try:
             move("preview", target)
         except Problem as exc:
@@ -178,6 +195,7 @@ def run(root, qb, config):
         wait_for(lambda: finished(target), "manual pack did not finish moving")
         assert writes == ["torrents/setLocation"] and history() == original
         assert store.covered(store.current(sid)) == {1, 2, 3, 4}
+        check_downloaded(3)
         check_seed()
         print("PASS manual E01–E04 moved once, missing singles kept, other files intact, still seeding")
 
@@ -202,16 +220,18 @@ def run(root, qb, config):
     # that external task, while E01–03 still have the old submission records.
     site.versions = site.singles
     app = application()
+    check_downloaded(3)
     app.tracker.scan(store.current(sid), site, qb)
     fifth = site.singles[4]["info_hash"]
     wait_for(lambda: qb.find(fifth), "new E05 not submitted")
     app.tracker.scan(store.current(sid), site, qb)
-    assert qb.find(fifth)["save_path"] == str(future)
+    assert qb.find(fifth)["save_path"] == str(future) and qb.find(fifth)["progress"] < 1
+    check_downloaded(4)
     assert site.requests == [1, 2, 3, 5], site.requests
     assert set(qb.find_many()) == {site.key, neighbor_hash, fifth}
     assert history()[:3] == original and [r["label"] for r in history()] == ["1", "2", "3", "5"]
     check_seed()
-    print("PASS restart and rescan, E04 not redownloaded, only E05 submitted to new path")
+    print("PASS E01–E04 counted through migration and restart, E05 submitted once but not counted yet")
 
 
 if __name__ == "__main__":
