@@ -17,6 +17,7 @@ from .clients import Cola, Problem, QB, valid_path, valid_qb_url
 from .cleanup import policy
 from .episodes import linked_season, number
 from .folders import folder_settings, list_folders, save_folder_start
+from .move import Moves
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -100,6 +101,7 @@ class Application:
         self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
         self.tracker = Tracker(store, site_factory, qb_factory)
         self.cleanup = self.tracker.cleanup
+        self.moves = Moves(self.tracker)
         self.site_factory, self.qb_factory = site_factory, qb_factory
         self.results = {}
         self.lock = threading.Lock()
@@ -254,6 +256,10 @@ class Application:
         downloader = self.qb_factory(config)
         downloader.login()
         with self.cleanup.lock:
+            current = self.store.config()
+            if (any(current.get(k) != config[k] for k in ("qb_url", "qb_user"))
+                    and self.store.rows("SELECT 1 FROM subscription_moves")):
+                raise Problem("请先完成目录迁移，再切换下载器地址或账号", status=409)
             self.store.save_config(config)
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"
@@ -279,6 +285,8 @@ class Application:
         cfg = self.store.config()
         if not cfg:
             raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")
+        if route == "/api/move":
+            return self.moves.action(data)
         if route == "/api/search":
             query = field(data, "query", 160).strip()
             page = number(data.get("page", 1))
@@ -302,15 +310,17 @@ class Application:
             sub_id = data.get("id")
             if type(sub_id) is not int or not self.store.current(sub_id):
                 raise Problem("找不到这个订阅")
-            if action in ("pause", "resume"):
-                self.store.write("UPDATE subscriptions SET active=? WHERE id=?", (action == "resume", sub_id))
-                if action == "resume":
-                    self.tracker.wake.set()
-            elif action == "remove":
-                with self.cleanup.lock:
+            with self.cleanup.lock:
+                if self.store.moving(sub_id):
+                    raise Problem("请先完成该订阅的目录迁移", status=409)
+                if action in ("pause", "resume"):
+                    self.store.write("UPDATE subscriptions SET active=? WHERE id=?", (action == "resume", sub_id))
+                    if action == "resume":
+                        self.tracker.wake.set()
+                elif action == "remove":
                     self.store.write("UPDATE subscriptions SET removed=1,active=0 WHERE id=?", (sub_id,))
-            else:
-                raise Problem("未知的订阅操作")
+                else:
+                    raise Problem("未知的订阅操作")
             return {}
         if route == "/api/check":
             self.tracker.wake.set()

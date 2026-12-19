@@ -1,0 +1,138 @@
+"""Read-only checks for moving an entire qBittorrent torrent, including sidecars."""
+import os
+import unicodedata
+from pathlib import PurePosixPath
+
+from .clients import Problem, info_hash, valid_path
+from .folders import _open_directory
+
+
+SEEDING = {"uploading", "stalledUP", "queuedUP", "forcedUP", "pausedUP", "stoppedUP"}
+STOPPED = {"pausedUP", "stoppedUP", "pausedDL", "stoppedDL"}
+DOWNLOADING = {"downloading", "stalledDL", "queuedDL", "forcedDL", "pausedDL", "stoppedDL"}
+BUSY = {"moving", "checkingDL", "checkingUP", "checkingResumeData", "allocating"}
+
+
+def directory(path):
+    if (not isinstance(path, str) or "\\" in path
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in path)):
+        raise Problem("请填写有效的 qBittorrent 绝对目录")
+    return str(PurePosixPath(valid_path(path)))
+
+
+def key(path):
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def files(qb, value):
+    entries = qb.files(value)
+    if not entries:
+        raise Problem("qBittorrent 未返回文件清单，请稍后重试")
+    result = []
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (not isinstance(name, str) or not name or "\\" in name or any(ord(c) < 32 for c in name)
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            raise Problem("qBittorrent 文件路径不明确，无法安全迁移")
+        result.append([name, entry.get("size"), entry.get("priority") != 0])
+    return sorted(result, key=lambda entry: entry[0])
+
+
+def check_task(row, task, *, allow_busy=False):
+    label = task["label"]
+    if not row:
+        raise Problem(f"第 {label} 集在 qBittorrent 中找不到，请先核对下载任务")
+    if (info_hash(row.get("hash")) != task["hash"] or row.get("added_on") != task["added"]
+            or (task["tag"] and task["tag"] not in [t.strip() for t in str(row.get("tags", "")).split(",")])):
+        raise Problem(f"第 {label} 集的任务或归属标记已变化，请核对 qBittorrent")
+    if row.get("auto_tmm"):
+        raise Problem(f"第 {label} 集启用了自动管理，请先在 qBittorrent 中切换为手动管理")
+    state = row.get("state")
+    if state in BUSY and allow_busy:
+        return False
+    if state not in SEEDING | DOWNLOADING:
+        raise Problem(f"第 {label} 集状态异常或正在移动、校验，请先核对 qBittorrent")
+    if task["complete"] and (row.get("progress") != 1 or state not in SEEDING):
+        raise Problem(f"第 {label} 集未保持下载完成状态，请核对文件和做种状态")
+    progress = row.get("progress")
+    if type(progress) not in (int, float) or not task["progress"] <= progress <= 1:
+        raise Problem(f"第 {label} 集下载进度降低或无法确认，请先核对 qBittorrent")
+    if task["seeding"] and state in STOPPED:
+        raise Problem(f"第 {label} 集做种已停止，请在 qBittorrent 中核对并恢复做种")
+    return True
+
+
+def check_dest(qb, target, entries, cache, *, completed=False):
+    """Check actual directory entries when available, even if no torrent owns them."""
+    for name, size, selected in entries:
+        path = PurePosixPath(target) / name
+        parent = str(path.parent)
+        if parent not in cache:
+            names = qb.directory_entries(parent) if hasattr(qb, "directory_entries") else None
+            for remote_key, local_key in (("COLA_QB_ROOT", "COLA_MEDIA_ROOT"),
+                                          ("COLA_BROWSE_QB_ROOT", "COLA_BROWSE_ROOT")):
+                remote, local = os.getenv(remote_key), os.getenv(local_key)
+                if not remote or not local or not path.parent.is_relative_to(remote):
+                    continue
+                if not local.startswith("/") or ".." in PurePosixPath(local).parts:
+                    raise Problem("请核对 NAS 只读目录映射")
+                parts = PurePosixPath(local).parts[1:] + path.parent.relative_to(remote).parts
+                try:
+                    with _open_directory(parts) as fd:
+                        names = (names or []) + os.listdir(fd)
+                except FileNotFoundError:
+                    names = names or []
+                except OSError:
+                    raise Problem("无法检查目标目录，请核对 NAS 权限、目录映射或符号链接") from None
+            cache[parent] = None if names is None else {key(n) for n in names}
+        visible = cache[parent]
+        if visible is None:
+            continue
+        if completed:
+            # qB's listing omits hidden files. Skipped files in a pack need
+            # not exist even when the torrent reports 100%.
+            if selected and size and not path.name.startswith(".") and key(path.name) not in visible:
+                raise Problem(f"未能在目标目录确认「{path.name}」，请检查 qBittorrent")
+        elif any(key(path.name + suffix) in visible for suffix in ("", ".!qB")):
+            raise Problem(f"目标目录已存在同名文件「{path.name}」，请换一个目录")
+
+
+def check_conflicts(qb, rows, tasks, target, known=None):
+    """Detect shared source files and overlapping destinations across save roots."""
+    owned, paths, inspected = set(), set(), {}
+    for task in tasks:
+        if task["hash"] in owned:
+            raise Problem("多条记录共用同一下载任务，请先核对")
+        owned.add(task["hash"])
+        for name, _, _ in task["files"]:
+            names = {key(PurePosixPath(root) / (name + suffix))
+                     for root in (task["source"], target) for suffix in ("", ".!qB")}
+            if names & paths:
+                raise Problem(f"多条任务共用「{name}」，无法安全迁移")
+            paths.update(names)
+        if task["source"] != target:
+            check_dest(qb, target, task["files"], inspected)
+
+    parents = {str(parent) for path in paths for parent in PurePosixPath(path).parents}
+    if paths & parents:
+        raise Problem("任务的文件名与目录名冲突，请换一个目录")
+    occupied = paths | parents
+    for row in rows:
+        value = info_hash(row.get("hash"))
+        if value in owned:
+            continue
+        if not value or not row.get("save_path"):
+            raise Problem("无法核对 qBittorrent 其他任务的保存位置")
+        if key(row.get("content_path", "")) in paths:
+            raise Problem("文件被其他下载任务共用，请先核对 qBittorrent")
+        roots = {key(directory(row[k])) for k in ("save_path", "download_path") if row.get(k)}
+        if roots & paths:
+            raise Problem("目标与其他下载任务的目录冲突")
+        if roots & parents:
+            # The batch has already checked its own file lists. Avoid querying
+            # every sibling again for each episode on a large season.
+            if known and value in known and row.get("added_on") == known[value]["added"]:
+                continue
+            for name, _, _ in files(qb, value):
+                if any(key(PurePosixPath(root) / name) in occupied for root in roots):
+                    raise Problem(f"「{name}」与其他下载任务共用文件，请先核对 qBittorrent")

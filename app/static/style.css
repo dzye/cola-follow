@@ -142,10 +142,16 @@ h3 { color: var(--ink); font-size: 22px; line-height: 1.27; font-weight: 700; }
 .meta, .path, .stamp, .hint { font-size: 14px; }
 .path, .mono { font-family: var(--font-code); overflow-wrap: anywhere; }
 .sub-actions, .cleanup-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
-.cleanup-info, .cleanup-notice, #cleanup-msg { color: var(--body-ink); font-size: 14px; overflow-wrap: anywhere; }
+.cleanup-info, .cleanup-notice, #cleanup-msg, .move-hint, .move-status, #move-msg { color: var(--body-ink); font-size: 14px; overflow-wrap: anywhere; }
 .cleanup-info { font-weight: 500; font-variant-numeric: tabular-nums; }
 .cleanup-notice { margin-top: 8px; padding: 8px 12px; border-radius: var(--radius-md); background: var(--paper); }
-.cleanup-issue, .cleanup-notice, #cleanup-msg.failed { color: var(--color-accent-orange-deep); }
+.cleanup-issue, .cleanup-notice, #cleanup-msg.failed, #move-msg.failed, .move-status.failed { color: var(--color-accent-orange-deep); }
+.move-hint, .move-status { padding: 12px; border-radius: var(--radius-md); background: var(--paper); }
+.move-status { white-space: pre-line; }
+.move-hint, #move-path { margin-top: 16px; }
+#move-previous { margin-top: 8px; }
+#move-full-path { margin-bottom: 8px; color: var(--ink); }
+#move-picker::part(display-input), #move-path::part(input) { text-overflow: ellipsis; }
 .cleanup-actions { gap: 4px; }
 .cleanup-actions wa-button.sub-action::part(button) { padding-inline: 8px; white-space: nowrap; }
 .cleanup-actions wa-button[data-cleanup-action="delete"]::part(button) { color: var(--color-accent-orange-deep); border-color: transparent; }
@@ -255,7 +261,7 @@ wa-button.sub-action::part(button), .pager wa-button::part(button) { min-height:
 wa-dialog { --spacing: 0; --backdrop-color: rgba(0, 0, 0, .38); --backdrop-filter: none; color: var(--body-ink); font-family: var(--font-body); }
 wa-dialog:is(#dialog, #cleanup-dialog) { --width: min(680px, calc(100vw - 24px)); }
 wa-dialog#confirm-dialog { --width: min(420px, calc(100vw - 32px)); }
-wa-dialog#folder-dialog { --width: min(560px, calc(100vw - 24px)); }
+wa-dialog:is(#folder-dialog, #move-dialog) { --width: min(560px, calc(100vw - 24px)); }
 #folder-dialog::part(body) { padding-top: 12px; }
 #folder-setup { font-size: 15px; overflow-wrap: anywhere; }
 #folder-setup ol { margin: 12px 0 0; padding-inline-start: 22px; }
@@ -296,14 +302,14 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
 #confirm-items .meta { padding: 8px 0; border-bottom: 1px solid var(--line); }
 #extend-days { margin-top: 16px; }
 #new-cleanup { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-#cleanup-title { margin-bottom: 8px; font-size: 20px; overflow-wrap: anywhere; }
+#cleanup-title, #move-title { margin-bottom: 8px; font-size: 20px; overflow-wrap: anywhere; }
 .cleanup-heading { margin: 24px 0 8px; }
 .cleanup-heading h3 { font-size: 18px; }
 .cleanup-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 8px; }
 .cleanup-limits wa-input, #subscribe-form .cleanup-limits wa-input { min-width: 0; margin: 0; }
 #cleanup-history { margin-top: 8px; }
-#cleanup-msg { flex: 1 1 180px; align-self: center; max-height: 20dvh; overflow: auto; }
-#cleanup-msg:empty { display: none; }
+#cleanup-msg, #move-msg { flex: 1 1 180px; align-self: center; max-height: 20dvh; overflow: auto; }
+#cleanup-msg:empty, #move-msg:empty { display: none; }
 .search-form { display: flex; align-items: end; gap: 8px; margin-bottom: 12px; }
 .search-form wa-button { flex: none; }
 .result { width: 100%; }
@@ -352,7 +358,7 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
 
 @media (max-width: 600px) {
   wa-input::part(input), wa-select::part(display-input) { font-size: 16px; }
-  #mode::part(display-input) { min-width: 0; padding-inline: 0; }
+  #mode::part(display-input), #move-picker::part(display-input) { min-width: 0; padding-inline: 0; }
   .workspace { padding: 20px 12px calc(20px + env(safe-area-inset-bottom)); }
   .page-head { align-items: stretch; flex-direction: column; gap: 16px; margin-bottom: 20px; }
   .actions { display: flex; align-items: center; justify-content: flex-start; width: 100%; }
@@ -374,8 +380,8 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
   .folder-start { gap: 8px; }
   .folder-tools wa-button::part(button) { padding-inline: 8px; }
   #folder-up:not([hidden]) + .hint { display: none; }
-  #folder-dialog::part(header), #folder-dialog::part(footer) { padding: 8px 16px; }
-  #folder-dialog::part(body) { padding: 8px 12px 16px; }
+  :is(#folder-dialog, #move-dialog)::part(header), :is(#folder-dialog, #move-dialog)::part(footer) { padding: 8px 16px; }
+  :is(#folder-dialog, #move-dialog)::part(body) { padding: 8px 12px 16px; }
   #folder-list wa-tree { --indent-size: 14px; }
   .settings-form legend, .saved-directories h3, #agent-title { font-size: 18px; }
   .directory-layout { padding-top: 12px; }
@@ -392,7 +398,7 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
   .pager wa-button::part(button) { width: 100%; }
   .pager span { min-width: 52px; }
   .cleanup-limits { grid-template-columns: minmax(0, 1fr); }
-  #cleanup-msg { flex-basis: 100%; }
+  #cleanup-msg, #move-msg { flex-basis: 100%; }
   wa-dialog:is(#dialog, #cleanup-dialog) { --width: 100vw; }
   wa-dialog:is(#dialog, #cleanup-dialog)::part(dialog) { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
   wa-dialog:is(#dialog, #cleanup-dialog)::part(header) { padding: calc(8px + env(safe-area-inset-top)) 16px 8px; }
@@ -404,6 +410,9 @@ wa-dialog::part(footer) { display: flex; justify-content: flex-end; gap: 8px; pa
 }
 
 @media (max-width: 390px) {
+  #confirm-dialog::part(header) { padding-inline: 12px; }
+  #confirm-dialog::part(title) { font-size: 18px; }
+  .sub .sub-actions wa-button::part(button) { min-width: 44px; padding-inline: 6px; }
   .quality-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .quality-options wa-checkbox::part(checkbox) { padding-inline: 4px; }
   .login-card { padding: 24px; }

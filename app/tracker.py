@@ -155,6 +155,7 @@ class Tracker:
     def __init__(self, store, site_factory=Cola, qb_factory=QB):
         self.store = store
         self.cleanup = Cleanup(store, qb_factory)
+        self.scanning = set()
         self.site_factory = site_factory
         self.qb_factory = qb_factory
         self.wake = threading.Event()
@@ -596,6 +597,22 @@ class Tracker:
         return True
 
     def scan(self, sub, site, qb):
+        # A cycle can have queued this subscription before a move finished.
+        # Claim the scan under the same short lock as the migration, never
+        # holding that lock across site requests or file transfers.
+        sid = sub["id"]
+        with self.cleanup.lock:
+            sub = self.store.current(sid)
+            if not sub or not sub["active"] or sid in self.scanning or self.store.moving(sid):
+                return
+            self.scanning.add(sid)
+        try:
+            self._scan(sub, site, qb)
+        finally:
+            with self.cleanup.lock:
+                self.scanning.discard(sid)
+
+    def _scan(self, sub, site, qb):
         media = json.loads(sub["media_json"])
         key = (sub["media_id"], sub["season"])
         start_mode = sub.get("start_mode", "legacy")

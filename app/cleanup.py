@@ -125,8 +125,9 @@ class Cleanup:
         return snap
 
     def _reason(self, row, reason):
-        self.store.write("""UPDATE cleanup_files SET reason=? WHERE job_id=? AND owner_tag=? AND requested IS NULL""",
-                         (reason, row["id"], row["owner_tag"]))
+        self.store.write("""UPDATE cleanup_files SET reason=? WHERE job_id=? AND owner_tag=? AND requested IS NULL
+                            AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND save_path=?)""",
+                         (reason, row["id"], row["owner_tag"], row["save_path"]))
 
     def _observe(self, row, qb):
         """Persist the real completion timestamp. Never start the clock at submission or page load."""
@@ -141,7 +142,8 @@ class Cleanup:
                 return
             snap = self._inspect(row, qb)
             self.store.write("""UPDATE cleanup_files SET snapshot=?,reason='' WHERE job_id=? AND owner_tag=?
-                                AND requested IS NULL""", (json.dumps(snap), row["id"], row["owner_tag"]))
+                                AND requested IS NULL AND EXISTS(SELECT 1 FROM jobs WHERE id=job_id AND save_path=?)""",
+                             (json.dumps(snap), row["id"], row["owner_tag"], row["save_path"]))
         except Problem as exc:
             self._reason(row, str(exc))
 
@@ -217,7 +219,7 @@ class Cleanup:
         states = {}
         for sub in result["subscriptions"]:
             sid = sub["id"]
-            plan = self._plan(by_sub.pop(sid, []), rules[sid], result["cleanup_ready"])
+            plan = self._plan(by_sub.pop(sid, []), rules[sid], result["cleanup_ready"] and not sub.get("move"))
             sub["cleanup"] = self._summary(rules[sid], plan)
             states.update(plan)
         for sid, rows in by_sub.items():
@@ -365,6 +367,8 @@ class Cleanup:
         if action == "list":
             return self._list(sid)
         with self.lock:
+            if type(sid) is int and self.store.moving(sid):
+                raise Problem("请先完成该订阅的目录迁移", status=409)
             if action in ("preview", "save"):
                 return self._configure(sid, data)
             version = data.get("version")
@@ -416,6 +420,8 @@ class Cleanup:
             self._reason(row, str(exc))
             raise
         with self.lock:
+            if self.store.moving(row["subscription_id"]):
+                raise Problem("目录迁移尚未完成，取消清理", status=409)
             latest, _, state = self._current(row["subscription_id"], row["id"], version)
             if not state["can_delete"] or identity(self.qb_factory(self.store.config())) != row["downloader"]:
                 raise Problem("清理条件已变化，取消删除")
@@ -483,7 +489,8 @@ class Cleanup:
             return
         qb = self.qb_factory(config)
         for sub in self.store.rows("""SELECT s.id FROM subscriptions s JOIN cleanup_rules r ON s.id=r.subscription_id
-                                     WHERE s.removed=0 AND r.days>0"""):
+                                     WHERE s.removed=0 AND r.days>0 AND NOT EXISTS
+                                     (SELECT 1 FROM subscription_moves m WHERE m.subscription_id=s.id)"""):
             sid = sub["id"]
             for row in self._rows(sid):
                 if not row["included"] or row["deleted"]:

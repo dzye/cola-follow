@@ -15,6 +15,10 @@ const dialog = byId("dialog");
 const folderDialog = byId("folder-dialog");
 const confirmDialog = byId("confirm-dialog");
 const cleanupDialog = byId("cleanup-dialog");
+const moveDialog = byId("move-dialog");
+const moveForm = byId("move-form");
+const movePath = byId("move-path");
+const movePreview = byId("move-preview");
 const cleanupForm = byId("cleanup-form");
 const settingsForm = byId("settings-form");
 const passwordForm = byId("password-form");
@@ -140,6 +144,7 @@ function showLogin() {
   if (folderDialog.open) folderDialog.open = false;
   if (dialog.open) dialog.open = false;
   if (cleanupDialog.open) cleanupDialog.open = false;
+  if (moveDialog.open) moveDialog.open = false;
   if (confirmationResolve) finishConfirmation(false);
   shell.hidden = true;
   dashboard = null;
@@ -374,7 +379,7 @@ function cleanupDetails(c) {
 async function jobAction(item, action, button) {
   const c = item.cleanup;
   const sub = dashboard.subscriptions.find((s) => s.id === c.subscription_id);
-  if (!sub || button.disabled) return;
+  if (!sub || sub.move || button.disabled) return;
   const session = cleanupSession;
   const episode = "《" + sub.title + "》第 " + sub.season + " 季第 " + item.label + " 集";
   const data = {id: sub.id, action, job_id: item.id, version: c.version};
@@ -424,12 +429,13 @@ function cleanupView(row, inDialog) {
     const hidden = !c || (!inDialog && ["disabled", "unmanaged"].includes(c.state));
     info.hidden = reason.hidden = actions.hidden = hidden;
     if (hidden) return;
-    const state = cleanupStates[c.state];
+    const state = c.state === "waiting" && item.download?.kind === "complete" ? "等待清理核验" : cleanupStates[c.state];
     const terminal = ["deleted", "deleting", "unverified"].includes(c.state);
     setRowText(info, [!inDialog && terminal ? "" : state, cleanupDetails(c)].filter(Boolean).join(" · "));
     setRowText(reason, c.reason === state ? "" : c.reason);
     reason.classList.toggle("cleanup-issue", c.state === "blocked" || c.state === "unverified");
-    actions.hidden = terminal || (!c.can_manage && !c.can_delete);
+    actions.hidden = terminal || (!c.can_manage && !c.can_delete) ||
+      dashboard.subscriptions.some((s) => s.id === c.subscription_id && s.move);
     if (actions.hidden) return;
     if (!pin) {
       pin = actionButton("pin", "永久保留");
@@ -527,25 +533,126 @@ cleanupForm.onsubmit = async (event) => {
   }
 };
 
+let moveSession = null;
+function openMove(sub) {
+  moveSession = {sub};
+  byId("move-title").textContent = sub.title + " · 第 " + sub.season + " 季";
+  byId("move-source").textContent = sub.save_path;
+  setRowText(byId("move-previous"), sub.move ? "上次迁移未完成，目标是 " + sub.move.save_path +
+    "。可改选其他目录，或保留原路径将任务迁回。" : "");
+  const folder = sub.save_path.split("/").filter((part) => part && part !== ".").pop() || seriesFolderName(sub.title);
+  setupDirectoryPicker(byId("move-picker"), movePath, folder, sub.save_path);
+  setRowText(byId("move-full-path"), "");
+  moveForm.inert = movePreview.disabled = false;
+  byId("move-cancel").textContent = "取消";
+  formMessage("move-msg", "");
+  moveDialog.open = true;
+}
+
+function showLongDestination() {
+  if (!moveSession) return;
+  const input = movePath.shadowRoot.querySelector("input");
+  const clipped = input && input.scrollWidth > input.clientWidth && movePath.value !== moveSession.sub.save_path;
+  setRowText(byId("move-full-path"), clipped ? "新目录  " + movePath.value : "");
+}
+new ResizeObserver(showLongDestination).observe(movePath);
+function movePathChanged() {
+  formMessage("move-msg", "");
+  movePath.updateComplete.then(showLongDestination);
+}
+
+function moveSummary(sub, plan) {
+  return [
+    sub.title + " · 第 " + sub.season + " 季",
+    "原目录  " + plan.source,
+    sub.move && "上次目标  " + sub.move.save_path,
+    "新目录  " + plan.save_path,
+    "本季有 " + plan.total + " 个 qBittorrent 历史任务，需移动 " + (plan.total - plan.already) + " 个。" +
+      (plan.already ? plan.already + " 个已在新目录。" : ""),
+    plan.external && "另有 " + plan.external + " 个下载器原有任务将留在原处。",
+    plan.skipped && "跳过 " + plan.skipped + " 个已清理的任务。",
+    (plan.pending ? plan.pending + " 个待提交任务和" : "") + "后续新集将保存到新目录。",
+    "请确认 qBittorrent 可写入新目录，空间充足且没有同名文件。"
+  ].filter(Boolean).join("\n");
+}
+
+moveDialog.addEventListener("wa-hide", (event) => {
+  if (event.target === moveDialog) moveSession = null;
+});
+byId("move-cancel").onclick = () => { moveDialog.open = false; };
+moveForm.oninput = moveForm.onchange = movePathChanged;
+movePreview.onclick = () => moveForm.requestSubmit();
+moveForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const session = moveSession;
+  if (!session || movePreview.disabled) return;
+  const {sub} = session;
+  moveForm.inert = movePreview.disabled = true;
+  formMessage("move-msg", "正在核对本季的 qBittorrent 任务…");
+  try {
+    const plan = await api("move", {id: sub.id, action: "preview", save_path: movePath.value});
+    if (session !== moveSession) return;
+    if (plan.source !== sub.save_path) throw new Error("订阅原目录已更改，请刷新页面后重新选择。");
+    formMessage("move-msg", "");
+    if (!(await confirmAction("确认迁移目录？", moveSummary(sub, plan), "确认迁移")) || session !== moveSession) return;
+    byId("move-cancel").textContent = "关闭";
+    formMessage("move-msg", "正在提交迁移…");
+    const result = await api("move", {id: sub.id, action: "start", save_path: plan.save_path, token: plan.token});
+    if (session === moveSession) moveDialog.open = false;
+    await refreshDashboard();
+    notify(result.message);
+  } catch (e) {
+    if (session === moveSession) formMessage("move-msg", e.message, true);
+    else if (dashboard) notify(e.message);
+  } finally {
+    if (session === moveSession) {
+      byId("move-cancel").textContent = "取消";
+      moveForm.inert = movePreview.disabled = false;
+    }
+  }
+};
+
+const moveActions = ["move", "retry", "abandon"];
+function blockedByMove(action, move) {
+  return !!move && (move.state !== "failed" || !moveActions.includes(action));
+}
+
 function subButton(id, action, label) {
   const button = makeButton(label, "sub-action");
   button.dataset.subAction = action;
+  if (moveActions.includes(action)) button.setAttribute("aria-haspopup", "dialog");
   button.onclick = async () => {
     const sub = dashboard?.subscriptions.find((item) => item.id === id);
     if (!sub || button.disabled) return;
     const action = button.dataset.subAction;
     if (action === "manage") return openCleanup(sub);
+    if (action === "move") return openMove(sub);
+    if (action === "retry" && !(await confirmAction("重试迁移？", [
+      sub.title + " · 第 " + sub.season + " 季", "原目录  " + sub.save_path, "新目录  " + sub.move.save_path,
+      "已核对 " + sub.move.done + " / " + sub.move.total + " 个任务。将重新核对 qBittorrent 并继续迁移。"
+    ].join("\n"), "重试迁移"))) return;
+    if (action === "abandon" && !(await confirmAction("结束迁移并暂停追更？", [
+      sub.title + " · 第 " + sub.season + " 季", "订阅将保留原目录  " + sub.save_path,
+      "已移至 " + sub.move.save_path + " 的文件会留在原地。qBittorrent 已接收的移动操作不会撤回，历史文件位置以下载器为准。",
+      "本季将暂停追更并关闭自动清理。请核对文件位置后再恢复。"
+    ].join("\n"), "结束迁移"))) return;
     if (action === "remove" && !(await confirmAction("移除订阅", "移除《" + sub.title + "》的这季订阅？后续清理计划将取消，已下载的文件和记录会保留。", "移除订阅"))) return;
     const focused = document.activeElement === button;
     button.disabled = true;
+    button.dataset.busy = "true";
     try {
-      await api("subscription", {id, action});
+      const recovery = action === "retry" || action === "abandon";
+      const result = recovery
+        ? await api("move", {id, action, save_path: sub.move.save_path})
+        : await api("subscription", {id, action});
       await refreshDashboard();
+      if (recovery) notify(result.message);
       if (action === "pause" && sub.cleanup?.days) notify("已暂停追更。自动清理仍会执行，可在「管理」中关闭。");
     }
     catch (e) { notify(e.message); }
     finally {
-      button.disabled = false;
+      delete button.dataset.busy;
+      button.disabled = blockedByMove(action, dashboard?.subscriptions.find((item) => item.id === id)?.move);
       await button.updateComplete;
       if (focused && button.isConnected && document.activeElement === document.body) button.focus({preventScroll: true});
     }
@@ -564,15 +671,24 @@ function subscriptionView(id) {
   const actions = node("div", null, "sub-actions");
   const toggle = subButton(id, "pause", "暂停");
   const plan = node("p", null, "cleanup-info");
-  actions.append(toggle, subButton(id, "manage", "管理"), subButton(id, "remove", "移除"));
-  row.append(top, details, warning, path, note, plan, actions);
+  const moveStatus = node("p", null, "move-status");
+  moveStatus.setAttribute("role", "status");
+  const retry = subButton(id, "retry", "重试迁移");
+  const abandon = subButton(id, "abandon", "结束迁移");
+  actions.append(toggle, subButton(id, "manage", "管理"), subButton(id, "move", "迁移目录"),
+    retry, abandon, subButton(id, "remove", "移除"));
+  row.append(top, details, warning, path, moveStatus, note, plan, actions);
 
   function update(sub) {
     setRowText(title, sub.title);
     setRowText(season, "第 " + sub.season + " 季");
     const retrying = sub.failed && sub.retry_count > 0 && sub.retry_count < 3;
-    const state = !sub.active ? "已暂停" : retrying ? "等待重试" : sub.failed ? "检查异常" : sub.quality_warning ? "清晰度待处理" : "追更中";
-    const stateClass = !sub.active || retrying ? "muted" : sub.failed || sub.quality_warning ? "issue" : "active";
+    const {move} = sub;
+    const failed = move?.state === "failed";
+    const state = move ? (failed ? "迁移未完成" : "迁移中") :
+      !sub.active ? "已暂停" : retrying ? "等待重试" : sub.failed ? "检查异常" : sub.quality_warning ? "清晰度待处理" : "追更中";
+    const stateClass = move ? (failed ? "issue" : "active") :
+      !sub.active || retrying ? "muted" : sub.failed || sub.quality_warning ? "issue" : "active";
     chip.className = "chip " + stateClass;
     setRowText(chip, state);
     const start = sub.start_ep === null ? "正在核对起始集" : "从第 " + sub.start_ep + " 集起";
@@ -586,12 +702,22 @@ function subscriptionView(id) {
     setRowText(details, [startModes[sub.start_mode]?.label, start, quality, group, "已提交 " + sub.queued + " 集"]
       .filter(Boolean).join(" · "));
     setRowWarning(warning, sub.quality_warning);
-    setRowText(path, sub.save_path);
-    setRowText(note, [sub.checked ? timeLabel(sub.checked) : "", sub.note].filter(Boolean).join(" · "));
-    setRowText(plan, sub.cleanup?.days ? (dashboard.cleanup_ready ? "自动清理" : "清理未就绪") +
-      " · " + cleanupSummary(sub.cleanup) : "");
+    setRowText(path, move ? "原目录  " + sub.save_path : sub.save_path);
+    setRowText(moveStatus, move ? [
+      "迁移至  " + move.save_path, "已核对 " + move.done + " / " + move.total + " 个任务", move.message,
+      failed && "可重试，或点「迁移目录」改选路径、迁回原处。"
+    ].filter(Boolean).join("\n") : "");
+    moveStatus.classList.toggle("failed", failed);
     toggle.dataset.subAction = sub.active ? "pause" : "resume";
     setRowText(toggle, sub.active ? "暂停" : "继续追更");
+    for (const button of actions.children) {
+      const blocked = blockedByMove(button.dataset.subAction, move);
+      button.disabled = !!button.dataset.busy || blocked;
+      button.hidden = button === retry || button === abandon ? !failed : failed && blocked;
+    }
+    setRowText(note, move ? "" : [sub.checked ? timeLabel(sub.checked) : "", sub.note].filter(Boolean).join(" · "));
+    const cleanupLabel = move ? "清理暂缓" : dashboard.cleanup_ready ? "自动清理" : "清理未就绪";
+    setRowText(plan, sub.cleanup?.days ? cleanupLabel + " · " + cleanupSummary(sub.cleanup) : "");
   }
   return {row, update};
 }
@@ -674,7 +800,7 @@ function drawHome() {
   const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
     "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
   setRowText(byId("schedule"), schedule);
-  byId("check").disabled = !d.configured || !d.subscriptions.some((s) => s.active) || d.running;
+  byId("check").disabled = !d.configured || !d.subscriptions.some((s) => s.active && !s.move) || d.running;
   setRowText(byId("sub-count"), d.subscriptions.length);
   byId("selection-rule").hidden = !d.subscriptions.length;
   drawSubscriptions(d.subscriptions);
@@ -734,6 +860,43 @@ function folderPath(root, path) {
   return path ? root + "/" + path : root;
 }
 
+function seriesFolderName(title) {
+  return Array.from(String(title || "未命名剧集")
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "_")
+    .replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "")).slice(0, 100).join("") || "未命名剧集";
+}
+
+function seriesFolderPath(parent, folder) {
+  return folderPath(parent.replace(/\/+$/, ""), folder);
+}
+
+function setupDirectoryPicker(picker, input, folder, initialPath = "") {
+  picker.dataset.folder = folder;
+  picker.replaceChildren();
+  const preset = (name, path, value) => {
+    const option = node("wa-option", name + " · " + path);
+    option.setAttribute("value", value);
+    option.dataset.path = path;
+    picker.append(option);
+  };
+  preset("默认目录", dashboard.settings.save_path, "__default__");
+  for (const directory of dashboard.directories || []) {
+    preset(directory.name, directory.path, "dir-" + directory.id);
+  }
+  const customOption = node("wa-option", input === movePath ? "自定义" : "自定义本次路径…");
+  customOption.setAttribute("value", "__custom__");
+  picker.append(customOption);
+  picker.value = initialPath ? "__custom__" : "__default__";
+  input.value = initialPath || seriesFolderPath(dashboard.settings.save_path, folder);
+  picker.onchange = () => {
+    const option = [...picker.querySelectorAll("wa-option")].find((candidate) => candidate.value === picker.value);
+    if (!option) return;
+    if (option.value === "__custom__") input.focus();
+    else input.value = seriesFolderPath(option.dataset.path, folder);
+  };
+  input.oninput = () => { picker.value = "__custom__"; };
+}
+
 function drawFolderStart() {
   const enabled = dashboard.folder_browsing;
   byId("folder-start-path").textContent = enabled
@@ -743,7 +906,8 @@ function drawFolderStart() {
 
 async function openFolders(input, start = dashboard.folder_start) {
   const settingStart = input === null;
-  const subscription = input === subForm.elements.save_path;
+  const picker = input === movePath ? byId("move-picker") :
+    input === subForm.elements.save_path ? byId("directory-picker") : null;
   const enabled = dashboard.folder_browsing;
   folderDialog.setAttribute("label", !enabled ? "配置 NAS 目录浏览" : settingStart ? "选择 NAS 浏览起点" : "选择 NAS 文件夹");
   byId("folder-setup").hidden = enabled;
@@ -753,8 +917,9 @@ async function openFolders(input, start = dashboard.folder_start) {
     ? "起点只影响目录浏览。要看到更上层的文件夹，请在 Docker 中调整只读挂载。" : "点箭头展开，点名称选中。";
   byId("folder-path-label").textContent = settingStart ? "NAS 浏览起点" : "qBittorrent 保存路径";
   byId("folder-preview").hidden = folderAccept.hidden = !enabled;
-  folderAppend.hidden = !enabled || !subscription;
-  if (!folderDialog.open) folderAppend.checked = subscription;
+  folderAppend.hidden = !enabled || !picker;
+  folderAppend.textContent = input === movePath ? "在所选目录下追加原文件夹名" : "在所选目录下追加剧名文件夹";
+  if (!folderDialog.open) folderAppend.checked = !!picker;
   folderAccept.textContent = settingStart ? "设为起点" : "使用此目录";
   folderAccept.disabled = true;
   byId("folder-cancel").textContent = enabled ? "取消" : "关闭";
@@ -774,7 +939,7 @@ async function openFolders(input, start = dashboard.folder_start) {
   folderUp.onclick = () => openFolders(input, start.split("/").slice(0, -1).join("/"));
   let selected = null, root, savingStart = false;
   const parentPath = () => folderPath(root, selected.dataset.path);
-  const savePath = () => subscription && folderAppend.checked ? seriesFolderPath(parentPath(), chosen.title) : parentPath();
+  const savePath = () => picker && folderAppend.checked ? seriesFolderPath(parentPath(), picker.dataset.folder) : parentPath();
   function preview() {
     if (!selected || !tree.isConnected) return;
     const path = savePath();
@@ -831,11 +996,11 @@ async function openFolders(input, start = dashboard.folder_start) {
       return;
     }
     input.value = savePath();
+    if (input === movePath) movePathChanged();
     if (input === directoryForm.elements.path && !directoryForm.elements.name.value?.trim()) {
       directoryForm.elements.name.value = Array.from(parentPath().split("/").pop()).slice(0, 80).join("");
     }
-    if (subscription) {
-      const picker = byId("directory-picker");
+    if (picker) {
       picker.querySelector('[value="__nas__"]')?.remove();
       if (folderAppend.checked) {
         const option = node("wa-option", "NAS · " + parentPath());
@@ -873,6 +1038,7 @@ for (const button of document.querySelectorAll(".folder-field wa-button")) {
 byId("browse-default").onclick = () => openFolders(settingsForm.elements.save_path);
 byId("browse-preset").onclick = () => openFolders(directoryForm.elements.path);
 byId("browse-subscription").onclick = () => openFolders(subForm.elements.save_path);
+byId("browse-move").onclick = () => openFolders(movePath);
 byId("folder-start-edit").onclick = () => openFolders(null, "");
 byId("folder-cancel").onclick = () => { folderDialog.open = false; };
 folderDialog.addEventListener("wa-hide", () => {
@@ -939,14 +1105,16 @@ async function refreshDashboard() {
   const d = await api("dashboard");
   // A poll started before a subscription change must not overwrite its result.
   if (request !== dashboardRequest) return;
-  const previousWarnings = dashboard ? new Map(dashboard.subscriptions.map((s) => [s.id, s.quality_warning])) : null;
+  const previous = dashboard ? new Map(dashboard.subscriptions.map((s) => [s.id, s])) : null;
   dashboard = d;
   drawHome();
   if (view === "parameters") drawDirectories();
   if (view === "settings") drawAgents();
-  if (previousWarnings && !document.hidden && !dialog.open && !cleanupDialog.open && !confirmDialog.open && view === "home") {
-    const changed = d.subscriptions.find((s) => s.quality_warning && s.quality_warning !== previousWarnings.get(s.id));
-    if (changed) notify(changed.title + "：" + changed.quality_warning);
+  if (previous && !document.hidden && !dialog.open && !cleanupDialog.open && !moveDialog.open && !confirmDialog.open && view === "home") {
+    const moved = d.subscriptions.find((s) => !s.move && previous.get(s.id)?.move?.save_path === s.save_path);
+    const changed = d.subscriptions.find((s) => s.quality_warning && s.quality_warning !== previous.get(s.id)?.quality_warning);
+    if (moved) notify("《" + moved.title + "》第 " + moved.season + " 季目录迁移完成");
+    else if (changed) notify(changed.title + "：" + changed.quality_warning);
   }
 }
 
@@ -1089,13 +1257,6 @@ function modeChanged() {
   byId("mode-hint").textContent = startModes[mode].hint;
 }
 byId("mode").onchange = modeChanged;
-function seriesFolderPath(parent, title) {
-  const folder = Array.from(String(title || "未命名剧集")
-    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "_")
-    .replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "")).slice(0, 100).join("") || "未命名剧集";
-  const base = String(parent || "").replace(/\/+$/, "");
-  return (base || "") + "/" + folder;
-}
 // The dialog body scrolls independently of the document.
 function dialogBody() {
   return dialog.shadowRoot.querySelector('[part~="body"]');
@@ -1117,23 +1278,7 @@ function choose(item, button) {
   byId("season-hint").textContent = hasSeason
     ? "季号来自 COLAPT 搜索结果，订阅会跟踪这一季。"
     : "搜索结果未标注季号，请根据站点条目信息填写。不会默认按第 1 季处理。";
-  const picker = byId("directory-picker");
-  picker.replaceChildren();
-  const defaultOption = node("wa-option", "默认目录 · " + dashboard.settings.save_path);
-  defaultOption.setAttribute("value", "__default__");
-  defaultOption.dataset.path = dashboard.settings.save_path;
-  picker.append(defaultOption);
-  for (const directory of dashboard.directories || []) {
-    const option = node("wa-option", directory.name + " · " + directory.path);
-    option.setAttribute("value", "dir-" + directory.id);
-    option.dataset.path = directory.path;
-    picker.append(option);
-  }
-  const customOption = node("wa-option", "自定义本次路径…");
-  customOption.setAttribute("value", "__custom__");
-  picker.append(customOption);
-  picker.value = "__default__";
-  subForm.elements.save_path.value = seriesFolderPath(dashboard.settings.save_path, item.title);
+  setupDirectoryPicker(byId("directory-picker"), subForm.elements.save_path, seriesFolderName(item.title));
   byId("chosen-title").textContent = item.title;
   byId("chosen-meta").textContent = [item.year || "年份未标注", hasSeason ? "第 " + item.season + " 季" : "季号未标注", item.id,
     item.episodes ? "共 " + item.episodes + " 集" : "总集数待定"].join(" · ");
@@ -1143,16 +1288,6 @@ function choose(item, button) {
   dialogBody().scrollTop = 0;
   byId("chosen-title").focus({preventScroll: true});
 }
-byId("directory-picker").onchange = (event) => {
-  const picker = event.currentTarget;
-  const option = [...picker.querySelectorAll("wa-option")].find((candidate) => candidate.value === picker.value);
-  if (!option) return;
-  if (option.value !== "__custom__") {
-    subForm.elements.save_path.value = seriesFolderPath(option.dataset.path || "", chosen?.title);
-  }
-  else subForm.elements.save_path.focus();
-};
-subForm.elements.save_path.oninput = () => { byId("directory-picker").value = "__custom__"; };
 async function search(term, page) {
   const generation = ++searchGeneration;
   byId("search-msg").textContent = "正在搜索…";
@@ -1220,7 +1355,7 @@ subForm.onsubmit = async (e) => {
 };
 
 setInterval(async () => {
-  if (refreshing || document.hidden || shell.hidden || dialog.open || cleanupDialog.open || confirmDialog.open || view !== "home") return;
+  if (refreshing || document.hidden || shell.hidden || dialog.open || cleanupDialog.open || moveDialog.open || confirmDialog.open || view !== "home") return;
   refreshing = true;
   try { await refreshDashboard(); }
   catch (e) { if (dashboard) byId("schedule").textContent = e.message; }

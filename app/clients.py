@@ -230,6 +230,8 @@ class QB:
             return open_http(self.opener, req, "qBittorrent")
         except error.HTTPError as exc:
             with exc:
+                if exc.code == 404 and path.startswith("app/getDirectoryContent?"):
+                    return b"[]"  # A new save directory is created by setLocation.
                 raise Problem(f"qBittorrent 返回 HTTP {exc.code}，请检查 WebUI 地址、权限或任务状态", "qb_error") from None
 
     def login(self):
@@ -280,6 +282,24 @@ class QB:
         if not isinstance(items, list):
             raise Problem("qBittorrent 文件清单格式异常", "qb_error")
         return items
+
+    def directory_entries(self, path):
+        self.login()
+        if self.version < (5, 0):
+            return None
+        entries = decode(self.call("app/getDirectoryContent?" + parse.urlencode({"dirPath": path})), "qBittorrent")
+        if not isinstance(entries, list) or not all(isinstance(s, str) for s in entries):
+            raise Problem("无法核对 qBittorrent 目标目录")
+        return [PurePosixPath(s).name for s in entries]
+
+    def set_location(self, hash_value, path):
+        if not hash_value or info_hash(hash_value) != hash_value:
+            raise Problem("拒绝迁移无效的任务编号")
+        data = parse.urlencode({"hashes": hash_value, "location": valid_path(path)}).encode()
+        self.login()
+        result = self.call("torrents/setLocation", data, "application/x-www-form-urlencoded")
+        if result.strip().lower().startswith(b"fails"):
+            raise Problem("qBittorrent 未接受迁移，请检查目标目录和写入权限")
 
     def download_limit(self):
         """Return the effective global download limit in bytes/s, or fail closed."""

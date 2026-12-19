@@ -239,6 +239,27 @@
     <wa-button id="cleanup-close" slot="footer" appearance="outlined" type="button">关闭</wa-button>
     <wa-button id="cleanup-save" slot="footer" appearance="filled" variant="brand" class="primary" type="button">保存设置</wa-button>
   </wa-dialog>
+  <wa-dialog id="move-dialog" label="迁移订阅目录">
+    <h3 id="move-title"></h3>
+    <p class="hint">订阅原目录</p>
+    <p id="move-source" class="path"></p>
+    <p id="move-previous" class="hint" hidden></p>
+    <form id="move-form">
+      <div class="folder-field">
+        <wa-select id="move-picker" label="选择新父目录"></wa-select>
+        <wa-button id="browse-move" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
+      </div>
+      <wa-input id="move-path" name="save_path" label="qBittorrent 新保存目录" maxlength="1024" required placeholder="/downloads/电视剧/剧名"></wa-input>
+      <p class="hint">选择父目录会保留原文件夹名，也可以直接填写最终路径。</p>
+      <div class="move-hint">
+        <p id="move-full-path" class="path" hidden></p>
+        <p>qBittorrent 会移动本季由可乐追剧提交的文件并保留原任务，方便继续做种。后续新集也会保存到新目录。</p>
+      </div>
+    </form>
+    <span id="move-msg" role="status" slot="footer"></span>
+    <wa-button id="move-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>
+    <wa-button id="move-preview" slot="footer" appearance="filled" variant="brand" class="primary" type="button">预览迁移</wa-button>
+  </wa-dialog>
   <wa-dialog id="folder-dialog" label="选择 NAS 文件夹">
     <div id="folder-setup" hidden>
       <p>尚未授权 NAS 文件夹。可在 Docker 中为 Cola 设置只读访问，也可以继续手填路径。</p>

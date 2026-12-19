@@ -43,6 +43,11 @@ CREATE TABLE IF NOT EXISTS subscriptions(
     quality_warning TEXT NOT NULL DEFAULT '', preferred_group TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS live_sub ON subscriptions(media_id, season) WHERE removed=0;
+CREATE TABLE IF NOT EXISTS subscription_moves(
+    subscription_id INTEGER PRIMARY KEY REFERENCES subscriptions(id),
+    save_path TEXT NOT NULL, plan TEXT NOT NULL, state TEXT NOT NULL,
+    total INTEGER NOT NULL, done INTEGER NOT NULL, message TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS jobs(
     id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, season INTEGER NOT NULL, torrent_id INTEGER NOT NULL,
     title TEXT NOT NULL, release_name TEXT NOT NULL, label TEXT NOT NULL, hash TEXT NOT NULL,
@@ -299,6 +304,10 @@ class Store:
         rows = self.rows("SELECT * FROM subscriptions WHERE id=? AND removed=0", (sub_id,))
         return rows[0] if rows else None
 
+    def moving(self, sub_id):
+        # Keep conflicting changes blocked after partial failure, until reconciled.
+        return bool(self.rows("SELECT 1 FROM subscription_moves WHERE subscription_id=?", (sub_id,)))
+
     def note(self, sub_id, text, failed=False, quality_warning=None, retryable=False):
         self.write("""
             UPDATE subscriptions SET checked=?,note=?,failed=?,quality_warning=COALESCE(?,quality_warning),
@@ -314,10 +323,17 @@ class Store:
         subs = self.rows("""
             SELECT s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
                    s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
+                   m.save_path AS target,m.state AS move_state,m.total,m.done,m.message,
               (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
-            FROM subscriptions s WHERE s.removed=0 ORDER BY s.id DESC
+            FROM subscriptions s LEFT JOIN subscription_moves m ON m.subscription_id=s.id
+            WHERE s.removed=0 ORDER BY s.id DESC
         """)
+        for sub in subs:
+            move = {key: sub.pop(key) for key in ("total", "done", "message")}
+            move.update(save_path=sub.pop("target"), state=sub.pop("move_state"))
+            if move["state"]:
+                sub["move"] = move
         history = self.rows("""
             SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,updated,replacement_json,selection_note,prepare_new
             FROM jobs ORDER BY updated DESC,id DESC LIMIT 50
@@ -333,8 +349,10 @@ class Store:
         try:
             with self.db() as db:
                 db.execute("BEGIN IMMEDIATE")
-                live = db.execute("SELECT active,removed FROM subscriptions WHERE id=?", (sub["id"],)).fetchone()
-                if not live or not live["active"] or live["removed"]:
+                live = db.execute("""SELECT 1 FROM subscriptions WHERE id=? AND active=1 AND removed=0
+                    AND save_path=? AND NOT EXISTS (SELECT 1 FROM subscription_moves WHERE subscription_id=?)""",
+                    (sub["id"], sub["save_path"], sub["id"])).fetchone()
+                if not live:
                     return None
                 cursor = db.execute("""
                     INSERT INTO jobs(media_id,season,torrent_id,title,release_name,label,hash,save_path,created,updated)
