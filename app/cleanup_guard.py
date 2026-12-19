@@ -1,5 +1,6 @@
 """Fail-closed, read-only checks for qBittorrent's task-wide file deletion."""
 import hashlib
+import json
 import os
 import re
 import stat
@@ -271,6 +272,18 @@ def _inspect(qb, job, tag, seed_hours, snapshot):
         raise Problem("下载任务或专属标签不匹配")
     if row.get("save_path") != path or job.get("actual_path") != path:
         raise Problem("下载任务保存目录已变更")
+    if job.get("submission") is not None:
+        # Newer submissions also have an ownership proof independent of the
+        # cleanup mount. A manual re-add can have the same hash and timestamp.
+        from .replacement import downloader, verify_task
+        try:
+            owner = json.loads(job["submission"])
+        except (TypeError, ValueError):
+            raise Problem("无法核对原任务标记") from None
+        if (not isinstance(owner, dict) or not isinstance(owner.get("tag"), str) or not owner["tag"]
+                or owner.get("downloader") != downloader(qb) or owner.get("hash") != value):
+            raise Problem("下载器或原任务标记已变化")
+        verify_task(job, {**owner, "cleanup_tag": tag}, row)
     if (row.get("state") not in ("uploading", "stalledUP", "queuedUP", "pausedUP", "stoppedUP", "forcedUP")
             or type(row.get("progress")) not in (float, int) or row["progress"] != 1):
         raise Problem("下载未完成或正在校验、移动")

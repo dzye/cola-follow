@@ -38,7 +38,7 @@ class LocalQB:
         return [dict(name=self.paths[h].name, progress=self.tasks[h]["progress"], size=4)]
 
     def mark_for_cleanup(self, h, tag):
-        self.tasks[h]["tags"] = tag
+        self.tasks[h]["tags"] = ", ".join(filter(None, (self.tasks[h]["tags"], tag)))
 
     def export_torrent(self, h):
         return self.torrents[h]
@@ -145,6 +145,47 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.qb.removed, [one.hash, two.hash])
         self.assertEqual(self.status(three)["state"], "protected")
 
+    def test_move_preview_and_restart_preserve_pins_manual_extensions_and_exclusions(self):
+        first, pinned, extended, excluded = [self.episode(i) for i in range(1, 5)]
+        self.cycle()
+        self.change(pinned, "pin")
+        self.change(extended, "extend", days=90)
+        original = self.status(extended)["due_at"]
+        self.store.write("UPDATE cleanup_files SET included=0 WHERE job_id=?", (excluded.id,))
+        self.clock.return_value += 5 * DAY
+        later = self.episode(5)
+        self.cycle()
+        self.clock.return_value += 26 * DAY
+        report = self.app.cleanup.move_preview(self.sid)
+        self.assertEqual((report["overdue"], report["soon"]), (1, 1))
+        with self.store.db() as db:
+            self.app.cleanup.apply_move(db, self.sid, "restart")
+        self.reload_app()
+        self.cycle()
+        self.assertEqual(self.status(pinned)["state"], "pinned")
+        self.assertEqual(self.status(extended)["due_at"], original)
+        self.assertEqual(self.status(excluded)["state"], "unmanaged")
+        for item in (first, later):
+            self.assertEqual(self.status(item)["due_at"], time.time() + 30 * DAY)
+        self.assertFalse(self.qb.removed)
+        self.cycle(31)
+        self.assertCountEqual(self.qb.removed, [first.hash, later.hash])
+
+    def test_move_keep_and_disable_never_enroll_old_files(self):
+        one = self.episode(1)
+        self.cycle(10)
+        before = self.status(one)["due_at"]
+        with self.store.db() as db:
+            self.app.cleanup.apply_move(db, self.sid, "keep")
+        self.assertEqual(self.status(one)["due_at"], before)
+        with self.store.db() as db:
+            self.app.cleanup.apply_move(db, self.sid, "disable")
+        self.assertEqual(self.action("list")["cleanup"]["days"], 0)
+        self.episode(2)
+        self.configure(1)
+        self.cycle(60)
+        self.assertFalse(self.qb.removed)
+
     def test_pin_extend_and_stale_single_item_action(self):
         one, two = self.episode(1), self.episode(2)
         self.cycle()
@@ -202,15 +243,16 @@ class CleanupTests(unittest.TestCase):
         options = dict(days=30, include_history=True)
         preview = self.action("preview", **options)
         self.assertEqual([i["id"] for i in preview["affected"]], [one.id])
-        self.assertFalse(self.qb.tasks[one.hash]["tags"])
+        initial = self.qb.tasks[one.hash]["tags"]
+        self.assertNotIn("cola-", initial)
         copy = self.folder / "copy"
         copy.write_bytes(one.path.read_bytes())
         copy.replace(one.path)
         with self.assertRaises(Problem):
             self.action("save", token=preview["token"], **options)
-        self.assertFalse(self.qb.tasks[one.hash]["tags"])
+        self.assertEqual(self.qb.tasks[one.hash]["tags"], initial)
         self.configure(**options)
-        self.assertTrue(self.qb.tasks[one.hash]["tags"])
+        self.assertIn("cola-", self.qb.tasks[one.hash]["tags"])
         self.cycle()
         self.assertEqual(self.qb.removed, [one.hash])
 
@@ -223,6 +265,51 @@ class CleanupTests(unittest.TestCase):
                 self.change(one, "delete")
         self.assertFalse(self.qb.removed)
         self.assertTrue(one.path.is_file())
+
+    def test_manual_readd_at_same_time_cannot_enter_history_without_submission_tag(self):
+        with patch.dict(os.environ, COLA_MEDIA_ROOT=""):
+            one = self.episode(1)
+        self.qb.tasks[one.hash]["tags"] = ""
+        self.assertFalse(self.configure(1, include_history=True))
+        self.cycle(60)
+        self.assertTrue(one.path.exists())
+        self.assertFalse(self.qb.removed)
+
+    def test_failed_tag_and_readback_do_not_assign_ownership_or_block_retry(self):
+        with patch.dict(os.environ, COLA_MEDIA_ROOT=""):
+            one = self.episode(1)
+        options = dict(days=30, include_history=True)
+        token = self.action("preview", **options)["token"]
+        original = self.qb.find
+        def failure(h, tag):
+            self.qb.find = lambda _: (_ for _ in ()).throw(Problem("offline"))
+            raise Problem("timeout")
+        with patch.object(self.qb, "mark_for_cleanup", side_effect=failure):
+            with self.assertRaises(Problem):
+                self.action("save", token=token, **options)
+        self.qb.find = original
+        self.reload_app()
+        row = self.app.cleanup._rows(self.sid)[0]
+        self.assertFalse(row["owner_tag"] or row["included"])
+        self.assertTrue(row["pending_tag"])
+        self.assertEqual(len(self.configure(**options)), 1)
+        self.assertTrue(self.status(one)["can_delete"])
+
+    def test_lost_tag_acknowledgement_reuses_proof_after_restart(self):
+        with patch.dict(os.environ, COLA_MEDIA_ROOT=""):
+            one = self.episode(1)
+        token = self.action("preview", days=30, include_history=True)["token"]
+        def interrupt(h, tag):
+            self.qb.tasks[h]["tags"] += ", " + tag
+            raise RuntimeError("shutdown")
+        with patch.object(self.qb, "mark_for_cleanup", side_effect=interrupt):
+            with self.assertRaises(RuntimeError):
+                self.action("save", token=token, days=30, include_history=True)
+        self.reload_app()
+        with patch.object(self.qb, "mark_for_cleanup") as mark:
+            self.assertEqual(len(self.configure(30, include_history=True)), 1)
+            self.assertTrue(self.status(one)["can_delete"])
+            self.assertEqual(mark.call_args.args[1], self.qb.tasks[one.hash]["tags"].split(", ")[1])
 
     def test_changed_content_before_first_observation_blocks_cleanup(self):
         one = self.episode(1)
@@ -262,6 +349,40 @@ class CleanupTests(unittest.TestCase):
         self.reload_app()
         self.cycle(1)
         self.assertEqual(self.status(one)["state"], "unverified")
+        one.path.unlink()
+        self.cycle(1)
+        self.assertEqual(self.status(one)["state"], "deleted")
+        self.assertFalse(self.qb.removed)
+
+    def test_unconfirmed_deletion_can_be_resolved_only_for_exact_original_task(self):
+        one = self.episode(1)
+        self.cycle()
+        with patch.object(self.qb, "remove_with_files", side_effect=Problem("timeout")) as request:
+            self.change(one, "delete")
+            with self.assertRaises(Problem):
+                self.change(one, "retain")
+            self.reload_app()
+            self.cycle(1)
+            stale = self.app.cleanup._rows(self.sid)[0]
+            with patch.dict(self.qb.tasks[one.hash], tags=""):
+                with self.assertRaises(Problem):
+                    self.change(one, "retain")
+            self.assertEqual(self.status(one)["state"], "unverified")
+            self.change(one, "retain")
+            self.app.cleanup._reconcile(stale, self.qb)
+            self.cycle(40)
+            request.assert_called_once_with(one.hash)
+            self.assertEqual(self.status(one)["state"], "pinned")
+            self.assertTrue(one.path.exists())
+            self.assertFalse(self.app.cleanup._rows(self.sid)[0]["requested"])
+
+    def test_late_success_reconciles_even_if_cleanup_was_disabled(self):
+        one = self.episode(1)
+        self.cycle()
+        with patch.object(self.qb, "remove_with_files", side_effect=Problem("timeout")):
+            self.change(one, "delete")
+        self.configure(0)
+        del self.qb.tasks[one.hash]
         one.path.unlink()
         self.cycle(1)
         self.assertEqual(self.status(one)["state"], "deleted")

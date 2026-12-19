@@ -383,7 +383,12 @@ async function jobAction(item, action, button) {
   const session = cleanupSession;
   const episode = "《" + sub.title + "》第 " + sub.season + " 季第 " + item.label + " 集";
   const data = {id: sub.id, action, job_id: item.id, version: c.version};
-  if (action === "delete") {
+  if (action === "retain") {
+    if (!(await confirmAction("核对并保留这一集？", [
+      episode, "请先确认 qBittorrent 已结束处理上次删除请求，原任务和文件仍在。已发出的删除请求无法撤回。",
+      "提交满一分钟后可重新核对。核对通过会解除待核实状态，永久保留这一集，不会再次请求删除。"
+    ].join("\n"), "核对并保留"))) return;
+  } else if (action === "delete") {
     const message = [episode, (item.actual_path || item.save_path || sub.save_path) + "/" + c.filename, fileSize(c.size),
       "将立即删除 qBittorrent 任务和 NAS 上的对应文件，无法撤销。记录会保留，不会自动补下。"].filter(Boolean).join("\n");
     if (!(await confirmAction("立即删除这一集？", message, "删除任务和文件"))) return;
@@ -415,7 +420,7 @@ function cleanupView(row, inDialog) {
   const reason = node("p", null, "hint");
   const actions = node("div", null, "cleanup-actions");
   row.append(info, reason, actions);
-  let current, pin, extend, remove;
+  let current, pin, extend, remove, retain;
   function actionButton(action, label, appearance) {
     const button = makeButton(label, "sub-action", appearance);
     button.dataset.cleanupAction = action;
@@ -434,14 +439,17 @@ function cleanupView(row, inDialog) {
     setRowText(info, [!inDialog && terminal ? "" : state, cleanupDetails(c)].filter(Boolean).join(" · "));
     setRowText(reason, c.reason === state ? "" : c.reason);
     reason.classList.toggle("cleanup-issue", c.state === "blocked" || c.state === "unverified");
-    actions.hidden = terminal || (!c.can_manage && !c.can_delete) ||
-      dashboard.subscriptions.some((s) => s.id === c.subscription_id && s.move);
+    const recover = c.state === "unverified";
+    actions.hidden = (!recover && (terminal || (!c.can_manage && !c.can_delete))) ||
+      !dashboard.subscriptions.some((s) => s.id === c.subscription_id && !s.move);
     if (actions.hidden) return;
     if (!pin) {
       pin = actionButton("pin", "永久保留");
       extend = actionButton("extend", "延期");
       remove = actionButton("delete", "立即删除", "plain");
+      retain = actionButton("retain", "核对并保留");
     }
+    retain.hidden = !recover;
     pin.dataset.cleanupAction = c.pinned ? "unpin" : "pin";
     setRowText(pin, c.pinned ? "取消保留" : "永久保留");
     pin.hidden = !c.can_manage;
@@ -534,8 +542,25 @@ cleanupForm.onsubmit = async (event) => {
 };
 
 let moveSession = null;
+const moveRetention = byId("move-retention");
+function retentionMessage(rule, mode) {
+  if (!rule?.days) return "本季自动清理已关闭。";
+  if (mode === "disable") return "迁移成功后关闭本季自动清理，保留历史和后续下载。";
+  if (mode === "keep") return "沿用原到期日。已到期的 qBittorrent 任务和 NAS 文件可能在迁移后立即被删除。";
+  return "已纳入清理的剧集从迁移成功起至少再保留 " + rule.days + " 天。延期和永久保留仍然有效。";
+}
+function updateRetentionHint() {
+  const hint = byId("move-retention-hint");
+  setRowText(hint, retentionMessage(moveSession.sub.cleanup, moveRetention.value));
+  hint.classList.toggle("cleanup-issue", moveRetention.value === "keep");
+}
+moveRetention.addEventListener("change", () => { if (moveSession) updateRetentionHint(); });
+
 function openMove(sub) {
   moveSession = {sub};
+  moveRetention.hidden = !sub.cleanup?.days;
+  moveRetention.value = "restart";
+  updateRetentionHint();
   byId("move-title").textContent = sub.title + " · 第 " + sub.season + " 季";
   byId("move-source").textContent = sub.save_path;
   setRowText(byId("move-previous"), sub.move ? "上次迁移未完成，目标是 " + sub.move.save_path +
@@ -561,7 +586,8 @@ function movePathChanged() {
   movePath.updateComplete.then(showLongDestination);
 }
 
-function moveSummary(sub, plan) {
+function moveSummary(sub, plan, mode) {
+  const rule = plan.cleanup;
   return [
     sub.title + " · 第 " + sub.season + " 季",
     "原目录  " + plan.source,
@@ -572,6 +598,10 @@ function moveSummary(sub, plan) {
     plan.external && "另有 " + plan.external + " 个下载器原有任务将留在原处。",
     plan.skipped && "跳过 " + plan.skipped + " 个已清理的任务。",
     (plan.pending ? plan.pending + " 个待提交任务和" : "") + "后续新集将保存到新目录。",
+    rule.days && "原清理计划 · " + cleanupSummary(rule),
+    rule.days && "已到期 " + rule.overdue + " 集，未来 7 天内到期 " + rule.soon + " 集。" +
+      (rule.unknown ? "另有 " + rule.unknown + " 集待核验。" : ""),
+    retentionMessage(rule, mode),
     "请确认 qBittorrent 可写入新目录，空间充足且没有同名文件。"
   ].filter(Boolean).join("\n");
 }
@@ -590,14 +620,15 @@ moveForm.onsubmit = async (event) => {
   moveForm.inert = movePreview.disabled = true;
   formMessage("move-msg", "正在核对本季的 qBittorrent 任务…");
   try {
-    const plan = await api("move", {id: sub.id, action: "preview", save_path: movePath.value});
+    const retention = moveRetention.value;
+    const plan = await api("move", {id: sub.id, action: "preview", save_path: movePath.value, retention});
     if (session !== moveSession) return;
     if (plan.source !== sub.save_path) throw new Error("订阅原目录已更改，请刷新页面后重新选择。");
     formMessage("move-msg", "");
-    if (!(await confirmAction("确认迁移目录？", moveSummary(sub, plan), "确认迁移")) || session !== moveSession) return;
+    if (!(await confirmAction("确认迁移目录？", moveSummary(sub, plan, retention), "确认迁移")) || session !== moveSession) return;
     byId("move-cancel").textContent = "关闭";
     formMessage("move-msg", "正在提交迁移…");
-    const result = await api("move", {id: sub.id, action: "start", save_path: plan.save_path, token: plan.token});
+    const result = await api("move", {id: sub.id, action: "start", save_path: plan.save_path, retention, token: plan.token});
     if (session === moveSession) moveDialog.open = false;
     await refreshDashboard();
     notify(result.message);
@@ -629,6 +660,7 @@ function subButton(id, action, label) {
     if (action === "move") return openMove(sub);
     if (action === "retry" && !(await confirmAction("重试迁移？", [
       sub.title + " · 第 " + sub.season + " 季", "原目录  " + sub.save_path, "新目录  " + sub.move.save_path,
+      retentionMessage(sub.cleanup, sub.move.retention),
       "已核对 " + sub.move.done + " / " + sub.move.total + " 个任务。将重新核对 qBittorrent 并继续迁移。"
     ].join("\n"), "重试迁移"))) return;
     if (action === "abandon" && !(await confirmAction("结束迁移并暂停追更？", [

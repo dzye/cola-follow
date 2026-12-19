@@ -127,6 +127,8 @@ class Store:
                 db.execute("ALTER TABLE jobs ADD COLUMN name_checked INTEGER NOT NULL DEFAULT 0")
             if "speed_json" not in job_columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN speed_json TEXT NOT NULL DEFAULT ''")
+            if "pending_tag" not in {r["name"] for r in db.execute("PRAGMA table_info(cleanup_files)")}:
+                db.execute("ALTER TABLE cleanup_files ADD COLUMN pending_tag TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def db(self):
@@ -324,6 +326,7 @@ class Store:
             SELECT s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
                    s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
                    m.save_path AS target,m.state AS move_state,m.total,m.done,m.message,
+                   json_extract(m.plan,'$.retention') AS move_retention,
               (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued
             FROM subscriptions s LEFT JOIN subscription_moves m ON m.subscription_id=s.id
@@ -332,6 +335,7 @@ class Store:
         for sub in subs:
             move = {key: sub.pop(key) for key in ("total", "done", "message")}
             move.update(save_path=sub.pop("target"), state=sub.pop("move_state"))
+            move["retention"] = sub.pop("move_retention") or "restart"
             if move["state"]:
                 sub["move"] = move
         history = self.rows("""
@@ -343,6 +347,31 @@ class Store:
     def covered(self, sub):
         rows = self.rows("SELECT n FROM episodes WHERE media_id=? AND season=?", (sub["media_id"], sub["season"]))
         return {r["n"] for r in rows}
+
+    def previous_pending(self, sub, start):
+        """Release unsubmitted reservations in the new range. Keep uncertain POSTs covered."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # Before cleanup_files existed, a removed subscription could leave
+            # reservations with no association. Never adopt those as our own.
+            rows = db.execute("""
+                SELECT j.id,j.label,j.hash,j.tried,j.prepare_new,j.replacement_json,j.speed_json
+                FROM jobs j LEFT JOIN cleanup_files c ON c.job_id=j.id
+                LEFT JOIN subscriptions old ON old.id=c.subscription_id
+                WHERE j.media_id=? AND j.season=? AND j.state='pending'
+                  AND (old.removed=1 OR (c.job_id IS NULL AND j.created<?))
+                  AND EXISTS (SELECT 1 FROM episodes WHERE job_id=j.id AND n>=?)
+                  AND EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND removed=0 AND active=1)
+                """, (sub["media_id"], sub["season"], sub["created"], start, sub["id"])).fetchall()
+            uncertain = []
+            for job in rows:
+                if job["tried"] or job["prepare_new"] or job["replacement_json"]:
+                    uncertain.append(dict(job))
+                else:
+                    # Cascade only the never-submitted job's episode keys and
+                    # retention reservation. It has no download to remove in qB.
+                    db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
+            return uncertain
 
     def reserve(self, sub, release, numbers, hash_value, label):
         now = time.time()

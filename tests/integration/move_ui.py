@@ -100,6 +100,8 @@ def check(browser, width, output, *, abandon=False):
             expect(loc("#confirm-message")).to_contain_text(target)
             expect(loc("#confirm-message")).to_contain_text("需移动 3 个")
             expect(loc("#confirm-message")).to_contain_text("1 个待提交任务")
+            expect(loc("#confirm-message")).to_contain_text("已到期 0 集")
+            assert result["retention"] == loc("#move-retention").evaluate("el => el.value")
 
         def confirm_recovery(action):
             with page.expect_response("**/api/move") as response:
@@ -166,12 +168,21 @@ def check(browser, width, output, *, abandon=False):
             if width == 320:
                 expect(loc("#move-full-path")).to_contain_text(target)
             layout("destination")
+            expect(loc("#move-retention-hint")).to_contain_text("至少再保留 30 天")
+            tap("#move-retention [part=combobox]")
+            tap('#move-retention wa-option[value="keep"]')
+            expect(loc("#move-retention-hint")).to_contain_text("立即被删除")
             preview()
+            expect(loc("#confirm-message")).to_contain_text("立即被删除")
             layout("preview")
             tap("#confirm-cancel")
             expect(loc("#confirm-accept")).to_be_hidden()
             assert not calls and store.current(1)["save_path"] == original
+            selection = "disable" if width == 320 else "restart"
+            tap("#move-retention [part=combobox]")
+            tap(f'#move-retention wa-option[value="{selection}"]')
             preview()
+            expect(loc("#confirm-message")).to_contain_text("关闭本季自动清理" if selection == "disable" else "至少再保留 30 天")
             tap("#confirm-accept")
             expect(loc("#move-form")).to_be_hidden()
             expect(loc(".move-status")).to_be_visible()
@@ -216,6 +227,7 @@ def check(browser, width, output, *, abandon=False):
             assert store.current(1)["save_path"] == target and store.covered(sub) == {1, 2, 3, 4}
             assert all(t["save_path"] == target and t["state"] == "stalledUP" for t in qb.tasks.values())
             assert store.config()["save_path"] == "/downloads"
+            assert app.cleanup._rule(1)["days"] == (0 if selection == "disable" else 30)
             layout("complete")
             assert not errors, errors
             print(width, "PASS", flush=True)

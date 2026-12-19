@@ -405,7 +405,7 @@ class QB:
             return f"有 {warnings} 个文件未能展平；请检查 qBittorrent 中此任务的文件路径"
         return ""
 
-    def standardize_video(self, hash_value, title, season, label):
+    def standardize_video(self, hash_value, title, season, label, *, verify=None):
         """Rename videos only when every file maps unambiguously to one episode."""
         episodes = episode_range(label)
         if not episodes:
@@ -446,20 +446,16 @@ class QB:
             current_torrent = self.find(hash_value)
             if not current_torrent:
                 return "找不到下载任务，视频文件名未统一"
-            all_torrents = {str(row.get("hash") or ""): row for row in self.find_many().values()
-                            if isinstance(row, dict)}
-            for other_hash, other in all_torrents.items():
-                same_torrent = hash_value in {str(other.get(key) or "").lower() for key in ("hash", "infohash_v1", "infohash_v2")}
-                if (not other_hash or same_torrent
-                        or other.get("save_path") != current_torrent.get("save_path")):
-                    continue
-                other_names = {str(entry.get("name") or "").replace("\\", "/").casefold()
-                               for entry in self.files(other_hash) if isinstance(entry, dict)}
-                if any(old.casefold() in other_names or new.casefold() in other_names for old, new in renames):
-                    return "文件被其他下载任务使用或目标文件名冲突，未自动重命名"
+            from .move_guard import check_rename_conflicts
+            try:
+                check_rename_conflicts(self, current_torrent, set(path for pair in renames for path in pair))
+            except Problem:
+                return "无法排除与其他下载任务共用文件或目标文件名冲突，未自动重命名"
             for old, new in renames:
                 if old == new:
                     continue
+                if verify:
+                    verify(self.find(hash_value))
                 self.rename_file(hash_value, old, new)
                 # qB moves files asynchronously. Only report success after it reflects the new path.
                 for _ in range(3):
@@ -484,7 +480,7 @@ class QB:
         if self.version >= (5, 0):
             fields.append(("contentLayout", "NoSubfolder"))
         if tag:
-            if not re.fullmatch(r"cola-[a-f0-9]{32}", tag):
+            if not re.fullmatch(r"(?:cola|colafollow)-[a-f0-9]{32}", tag):
                 raise Problem("任务归属标记无效")
             fields.append(("tags", tag))
         for key, value in fields:

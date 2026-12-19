@@ -61,7 +61,7 @@ def fixture(root):
     dest = root / "时光代理人"
     dest.mkdir()
     store = Store(root / "state")
-    store.save_config({"api_key": "offline", "qb_url": Downloads.base, "save_path": "/downloads"})
+    store.save_config({"api_key": "offline", "qb_url": Downloads.base, "qb_user": Downloads.user, "save_path": "/downloads"})
     qb = Downloads(dest)
     app = Application(store, "only-for-tests", Site, lambda _: qb)
     sub = store.current(store.add_sub({"media_id": "fixture", "title": dest.name}, 1, 1, [], "/downloads/" + dest.name))
@@ -180,6 +180,24 @@ def check(browser, width, output):
             tap("#confirm-accept")
             expect(loc('#cleanup-items [data-job-id="1"] .cleanup-info')).to_contain_text("已清理")
             shot("cleaned")
+            # Simulate an unresolved cleanup after a restart, with the original
+            # task and file still present. Recovery must protect this episode.
+            app.store.write("UPDATE jobs SET state='cleaning' WHERE id=2")
+            app.store.write("UPDATE cleanup_files SET requested=?,reason='暂未确认' WHERE job_id=2", (time.time()-90,))
+            tap("#cleanup-close")
+            expect(loc("#cleanup-dialog")).to_be_hidden()
+            manage()
+            recover = '#cleanup-items [data-job-id="2"] [data-cleanup-action=retain]'
+            tap(recover)
+            expect(loc("#confirm-message")).to_contain_text("无法撤回")
+            tap("#confirm-cancel")
+            expect(loc("#confirm-dialog")).to_be_hidden()
+            assert items()[1]["cleanup"]["state"] == "unverified"
+            tap(recover)
+            tap("#confirm-accept")
+            expect(loc('#cleanup-items [data-job-id="2"] .cleanup-info')).to_contain_text("永久保留")
+            assert items()[1]["cleanup"]["pinned"]
+            shot("recovered")
             choose("#cleanup-form", "0")
             save()
             assert app.dashboard()["subscriptions"][0]["cleanup"]["days"] == 0

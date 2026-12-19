@@ -257,9 +257,11 @@ class Application:
         downloader.login()
         with self.cleanup.lock:
             current = self.store.config()
-            if (any(current.get(k) != config[k] for k in ("qb_url", "qb_user"))
-                    and self.store.rows("SELECT 1 FROM subscription_moves")):
-                raise Problem("请先完成目录迁移，再切换下载器地址或账号", status=409)
+            if any(current.get(k) != config[k] for k in ("qb_url", "qb_user")):
+                if self.store.rows("SELECT 1 FROM subscription_moves"):
+                    raise Problem("请先完成目录迁移，再切换下载器地址或账号", status=409)
+                if self.tracker.scanning:
+                    raise Problem("正在检查订阅，请等本次检查结束后再切换下载器地址或账号", status=409)
             self.store.save_config(config)
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"

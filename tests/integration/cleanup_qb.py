@@ -149,7 +149,13 @@ def run(root, qb, config, mode):
             return torrent
 
     assert not path.exists()
-    app.tracker.deliver(job, OfflineSite(), qb, sub)
+    if mode == "legacy":
+        # A pre-registration client submitted the torrent without a tag.
+        store.write("UPDATE jobs SET tried=?,state='sent',actual_path=save_path WHERE id=?",
+                    (time.time(), job["id"]))
+        qb.add(torrent, str(dest))
+    else:
+        app.tracker.deliver(job, OfflineSite(), qb, sub)
     wait_for(lambda: qb.find(info_hash), "new torrent did not appear")
     # qB may register a new task asynchronously after the add response.
     job = store.rows("SELECT * FROM jobs WHERE id=?", (job["id"],))[0]

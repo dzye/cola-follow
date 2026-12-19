@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import PurePosixPath
 
+from . import replacement as guard
 from .clients import Cola, Problem, QB, info_hash
 from .cleanup import Cleanup
 from .episodes import coverage, format_episodes, linked_season, number, published_time
@@ -18,8 +19,8 @@ SLOW_WINDOW = 30 * 60
 SLOW_MAX_GAP = 2 * 60 * 60
 SLOW_BYTES_PER_SECOND = 32 * 1024
 SLOW_MAX_PROGRESS = 0.5
-SLOW_COOLDOWN = 6 * 60 * 60
-SLOW_MAX_SWITCHES = 2
+SWITCH_COOLDOWN = 6 * 60 * 60
+MAX_SWITCHES = 2
 
 
 def resolution_key(release):
@@ -63,6 +64,20 @@ def speed_history(job):
     except (ValueError, TypeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def switch_history(job):
+    """1.6.0 counted only slow swaps, but recorded tried hashes for both reasons."""
+    health = speed_history(job)
+    tried = health.get("tried") if isinstance(health.get("tried"), list) else []
+    tried = list(dict.fromkeys(info_hash(value) for value in tried if info_hash(value)))
+    count = health.get("switches", health.get("slow_switches", 0))
+    last = health.get("last_switch", health.get("last_slow_switch", 0))
+    if type(count) is not int or count < 0 or type(last) not in (float, int) or not math.isfinite(last):
+        return MAX_SWITCHES, 0, tried
+    if tried and "last_switch" not in health:
+        last = max(last, job["updated"])
+    return max(count, len(tried) - 1), last, tried
 
 
 def wait_for_qb(qb, hash_value, ready):
@@ -227,7 +242,7 @@ class Tracker:
         subs = self.store.rows("SELECT * FROM subscriptions WHERE active=1 AND removed=0 ORDER BY checked IS NOT NULL,checked,id")
         for sub in subs:
             try:
-                self.scan(sub, site, qb)
+                self.scan(sub, site, qb, config=config)
             except Problem as exc:
                 retryable = exc.code in ("colapt_network", "network_transient", "rate_limited")
                 message = f"{exc} · 下次检查将自动重试" if retryable else str(exc)
@@ -372,7 +387,8 @@ class Tracker:
         data = site.torrent(candidate["id"])
         verify_torrent(data, target_hash)
         self.prepared_torrents[(candidate["id"], target_hash)] = (time.monotonic(), data)
-        replacement = {"phase": "stopping", "reason": reason, "old_hash": job["hash"], "new_hash": target_hash,
+        replacement = {"phase": "stopping", "downloader": guard.downloader(qb),
+                       "reason": reason, "old_hash": job["hash"], "new_hash": target_hash,
                        "new_id": candidate["id"], "new_name": candidate["release_name"], "backups": []}
         note = "原任务持续低速，正在安全尝试做种更多的版本" if reason == "slow" else "原任务长期没有做种，正在安全更换版本"
         with self.store.db() as db:
@@ -391,160 +407,160 @@ class Tracker:
         except (ValueError, TypeError):
             self.replacement_note(job["id"], "更换记录异常，保留原任务，请检查")
             return
-        old_hash = replacement.get("old_hash")
-        if old_hash != job["hash"] or not info_hash(replacement.get("new_hash")):
+        old_hash = job["hash"]
+        if (not isinstance(replacement, dict) or replacement.get("old_hash") != old_hash
+                or not info_hash(replacement.get("new_hash"))):
             self.replacement_note(job["id"], "更换记录异常，保留原任务，请检查")
             return
-
-        def save(phase, note=None):
-            replacement["phase"] = phase
-            self.store.write("UPDATE jobs SET replacement_json=?,selection_note=? WHERE id=?",
-                             (json.dumps(replacement), note or "正在安全更换版本", job["id"]))
-
         if not self.active(sub):
             return
+        if replacement.get("downloader", guard.downloader(qb)) != guard.downloader(qb):
+            self.replacement_note(job["id"], "换源尚未完成，请切回原下载器继续")
+            return
+        try:
+            owner = guard.ownership(self.store, job, sub, qb, speed_history(job))
+            self._replace(job, sub, qb, replacement, owner)
+        except guard.UnsafeReplacement as exc:
+            # Undo only our own stop and only before any rename was attempted.
+            # Never start a manually stopped or re-added torrent.
+            if replacement.get("phase") == "stopping" and replacement.get("stop_requested"):
+                try:
+                    owner = guard.ownership(self.store, job, sub, qb, speed_history(job))
+                    current = qb.find(old_hash)
+                    guard.verify_task(job, owner, current)
+                    if current.get("state") in ("stoppedDL", "pausedDL", "stoppedUP", "pausedUP"):
+                        qb.start(old_hash)
+                except guard.UnsafeReplacement:
+                    pass
+            self.prepared_torrents.pop((replacement["new_id"], replacement["new_hash"]), None)
+            self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=? AND hash=?",
+                             (str(exc), job["id"], old_hash))
+
+    def _replace(self, job, sub, qb, replacement, owner):
+        old_hash = job["hash"]
+
+        def save(phase, note):
+            replacement["phase"] = phase
+            self.store.write("UPDATE jobs SET replacement_json=?,selection_note=? WHERE id=?",
+                             (json.dumps(replacement), note, job["id"]))
+
+        def stopped():
+            current = qb.find(old_hash)
+            guard.verify_task(job, owner, current)
+            if (current.get("state") not in ("stoppedDL", "pausedDL")
+                    or type(current.get("progress")) not in (int, float) or not 0 <= current["progress"] < 1):
+                raise guard.UnsafeReplacement("原任务状态变化，已停止更换，请核对 qBittorrent")
+            return current
+
         old = qb.find(old_hash)
-        phase = replacement.get("phase")
+        phase = replacement["phase"]
         if phase == "stopping":
-            if not old:
-                self.replacement_note(job["id"], "原任务已不在下载器中，未自动提交替代版本")
-                return
+            guard.verify_task(job, owner, old)
             progress = old.get("progress")
-            if type(progress) in (int, float) and progress >= 1:
-                if replacement.get("stop_requested") and old.get("state") in ("stoppedUP", "pausedUP"):
-                    qb.start(old_hash)
-                self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                 ("原任务已完成，无需更换", job["id"]))
-                return
-            if old.get("state") in ("stoppedDL", "pausedDL") and not replacement.get("stop_requested"):
-                self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                 ("原任务已停止，未自动更换", job["id"]))
-                return
-            if old.get("state") not in ("stoppedDL", "pausedDL"):
+            if type(progress) not in (int, float) or not 0 <= progress < 1:
+                raise guard.UnsafeReplacement("原任务已完成或进度未知，已停止更换")
+            backups = replacement.get("backups") or guard.backup_plan(qb, old_hash)
+            if old.get("state") in ("stoppedDL", "pausedDL"):
+                if not replacement.get("stop_requested"):
+                    raise guard.UnsafeReplacement("原任务已停止，未自动更换")
+            else:
+                # Check *before* stopping and again after qB confirms the asynchronous stop.
+                guard.check_files(qb, job, owner, old, backups, "stopping")
+                old = qb.find(old_hash)
+                guard.verify_task(job, owner, old)
+                progress = old.get("progress")
                 if replacement.get("reason") == "slow":
                     instant = old.get("dlspeed")
                     if (old.get("state") not in ("downloading", "stalledDL")
                             or type(progress) not in (int, float) or not 0 <= progress < SLOW_MAX_PROGRESS
                             or type(instant) is not int or not 0 <= instant < 2 * SLOW_BYTES_PER_SECOND):
-                        self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                         ("原任务状态或速度已变化，取消本次更换", job["id"]))
-                        return
+                        raise guard.UnsafeReplacement("原任务状态或速度已变化，取消本次更换")
                     if (type(old.get("dl_limit")) is not int or old["dl_limit"] > 0
                             or not hasattr(qb, "download_limit") or qb.download_limit() != 0):
-                        self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                         ("下载器存在限速或状态未知，未按低速更换", job["id"]))
-                        return
-                else:
-                    if old.get("state") != "stalledDL":
-                        self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                         ("原任务已恢复活动，无需更换", job["id"]))
-                        return
-                    if old.get("num_complete") != 0 or old.get("num_seeds") != 0 or old.get("dlspeed") != 0:
-                        self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                         ("原任务已有可用连接，已取消更换", job["id"]))
-                        return
+                        raise guard.UnsafeReplacement("下载器存在限速或状态未知，未按低速更换")
+                elif (old.get("state") != "stalledDL" or old.get("num_complete") != 0
+                      or old.get("num_seeds") != 0 or old.get("dlspeed") != 0
+                      or type(progress) not in (int, float) or not 0 <= progress < 1):
+                    raise guard.UnsafeReplacement("原任务已恢复活动或状态变化，已取消更换")
                 if not self.active(sub):
                     return
-                replacement["stop_requested"] = True
+                replacement.update(stop_requested=True, backups=backups)
                 save("stopping", "正在停止原任务并确认状态")
                 qb.stop(old_hash)
                 old = wait_for_qb(qb, old_hash,
-                                  lambda row: row and row.get("state") in ("stoppedDL", "pausedDL"))
-                if not old or old.get("state") not in ("stoppedDL", "pausedDL"):
+                                  lambda row: row and row.get("state") in ("stoppedDL", "pausedDL", "stoppedUP", "pausedUP"))
+                if not old or old.get("state") not in ("stoppedDL", "pausedDL", "stoppedUP", "pausedUP"):
                     return
-            if type(old.get("progress")) not in (int, float) or old["progress"] >= 1:
-                qb.start(old_hash)
-                self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=?",
-                                 ("原任务已完成或进度未知，已停止更换", job["id"]))
-                return
-            files = qb.files(old_hash)
-            paths = [str(entry.get("name") or "").replace("\\", "/") for entry in files if isinstance(entry, dict)]
-            if not paths or len(paths) > 50 or any(not p or PurePosixPath(p).is_absolute()
-                                                   or ".." in PurePosixPath(p).parts for p in paths):
-                self.replacement_note(job["id"], "原任务文件路径无法安全确认，已保留任务")
-                return
-            # Do not rename shared files belonging to another torrent.
-            all_items = qb.find_many()
-            others = {str(row.get("hash") or ""): row for row in all_items.values() if isinstance(row, dict)}
-            old_paths = {p.casefold() for p in paths}
-            for other_hash, row in others.items():
-                same_torrent = old_hash in {str(row.get(key) or "").lower() for key in ("hash", "infohash_v1", "infohash_v2")}
-                if not other_hash or same_torrent or row.get("save_path") != old.get("save_path"):
-                    continue
-                if old_paths & {str(entry.get("name") or "").replace("\\", "/").casefold()
-                                for entry in qb.files(other_hash) if isinstance(entry, dict)}:
-                    self.replacement_note(job["id"], "原文件被其他任务共用，已保留任务，未自动更换")
-                    return
-            backups = []
-            backup_token = secrets.token_hex(6)
-            for index, path in enumerate(paths):
-                part = PurePosixPath(path)
-                backup = f".cola-incomplete-{old_hash[:12]}-{backup_token}-{index}{part.suffix}"
-                backup_path = str(part.parent / backup) if str(part.parent) != "." else backup
-                if backup_path.casefold() in old_paths:
-                    self.replacement_note(job["id"], "保留文件名冲突，未自动更换")
-                    return
-                backups.append({"old": path, "new": backup_path})
             replacement["backups"] = backups
-            save("backing_up", "原任务已停止，正在保留已有文件")
             phase = "backing_up"
         if phase == "backing_up":
-            if not old:
-                self.replacement_note(job["id"], "原任务已不在下载器中，未自动提交替代版本")
-                return
-            if old.get("state") not in ("stoppedDL", "pausedDL"):
-                self.replacement_note(job["id"], "原任务不再处于停止状态，已暂停更换")
-                return
-            for mapping in replacement.get("backups", []):
+            backups = replacement["backups"]
+            names = guard.check_files(qb, job, owner, stopped(), backups, replacement["phase"])
+            for mapping in backups:
+                if mapping["new"] in names:
+                    continue
                 if not self.active(sub):
                     return
-                names = {str(item.get("name") or "").replace("\\", "/") for item in qb.files(old_hash)
-                         if isinstance(item, dict)}
-                if mapping["new"] in names and mapping["old"] not in names:
-                    continue
-                if mapping["old"] not in names or mapping["new"] in names:
-                    self.replacement_note(job["id"], "原任务文件状态不明确，未自动更换")
-                    return
+                stopped()
+                if replacement["phase"] == "stopping":
+                    save("backing_up", "原任务已停止，正在保留已有文件")
                 qb.rename_file(old_hash, mapping["old"], mapping["new"])
-                names = {str(item.get("name") or "").replace("\\", "/") for item in qb.files(old_hash)
-                         if isinstance(item, dict)}
+                names = set(guard.file_names(qb, old_hash))
                 if mapping["new"] not in names or mapping["old"] in names:
                     return
             save("removing", "已有文件已保留，正在移除原下载任务")
             phase = "removing"
         if phase == "removing":
             if old:
-                if old.get("state") not in ("stoppedDL", "pausedDL"):
-                    self.replacement_note(job["id"], "原任务不再处于停止状态，已暂停更换")
-                    return
+                guard.check_files(qb, job, owner, stopped(), replacement["backups"], phase)
                 if not self.active(sub):
                     return
+                stopped()
+                replacement["remove_requested"] = True
+                save("removing", "正在确认移除原下载任务")
                 qb.remove_without_files(old_hash)
                 if wait_for_qb(qb, old_hash, lambda row: row is None):
                     return
+            elif not replacement.get("remove_requested"):
+                raise guard.UnsafeReplacement("原任务已不在下载器中，未自动提交替代版本")
             # The episode reservation stays on the same job throughout the swap.
             health = speed_history(job)
-            tried = health.get("tried") if isinstance(health.get("tried"), list) else []
-            health["tried"] = list(dict.fromkeys([value for value in tried if info_hash(value)]
-                                                  + [old_hash, replacement["new_hash"]]))[-20:]
+            count, _, tried = switch_history(job)
+            health["tried"] = list(dict.fromkeys(tried + [old_hash, replacement["new_hash"]]))[-20:]
+            health["switches"] = count + 1
+            health["last_switch"] = time.time()
+            health.pop("owner", None)
+            health["replacement_downloader"] = owner["downloader"]
             health.pop("sample", None)
             if replacement.get("reason") == "slow":
-                count = health.get("slow_switches")
-                health["slow_switches"] = (count if type(count) is int and count >= 0 else 0) + 1
-                health["last_slow_switch"] = time.time()
+                health["slow_switches"] = health.get("slow_switches", 0) + 1
+                health["last_slow_switch"] = health["last_switch"]
             note = ("原任务持续低速，已尝试做种更多的版本；原文件已保留，实际速度仍需观察"
                     if replacement.get("reason") == "slow" else "已自动选用有做种的其他版本；原任务已有文件已保留")
-            self.store.write("""UPDATE jobs SET torrent_id=?,release_name=?,hash=?,state='pending',tried=0,prepare_new=1,name_checked=0,
-                                actual_path='',layout_warning='',replacement_json='',selection_note=?,speed_json=?,updated=?
-                                WHERE id=? AND hash=?""",
-                             (replacement["new_id"], replacement["new_name"], replacement["new_hash"],
-                              note, json.dumps(health), time.time(), job["id"], old_hash))
+            # The reservation and user protections survive. Ownership and
+            # content proofs belong only to the task that was just removed.
+            with self.store.db() as db:
+                changed = db.execute("""UPDATE jobs SET torrent_id=?,release_name=?,hash=?,state='pending',
+                    tried=0,prepare_new=1,name_checked=0,actual_path='',layout_warning='',replacement_json='',
+                    selection_note=?,speed_json=?,updated=? WHERE id=? AND hash=?""",
+                    (replacement["new_id"], replacement["new_name"], replacement["new_hash"],
+                     note, json.dumps(health), time.time(), job["id"], old_hash))
+                if changed.rowcount:
+                    db.execute("""UPDATE cleanup_files SET owner_tag='',pending_tag='',registered_hash='',source_name='',downloader='',
+                        piece_length=NULL,pieces_digest=NULL,snapshot=NULL,reason='' WHERE job_id=?""", (job["id"],))
 
     def active(self, sub):
         current = self.store.current(sub["id"])
         return current and current["active"]
 
     def deliver(self, job, site, qb, sub):
+        health = speed_history(job)
+        proof = health.get("owner", {})
+        if not isinstance(proof, dict):
+            raise Problem("下载记录异常，请核对任务归属")
+        previous = proof.get("downloader") or health.get("replacement_downloader")
+        if previous and previous != guard.downloader(qb):
+            raise Problem("任务已向另一台下载器提交，请核对 qBittorrent 设置")
         existing = qb.find(job["hash"])
         was_tried = bool(job["tried"])
         if not existing:
@@ -554,26 +570,46 @@ class Tracker:
             prepared = self.prepared_torrents.pop((job["torrent_id"], job["hash"]), None)
             data = prepared[1] if prepared and time.monotonic() - prepared[0] < 600 else site.torrent(job["torrent_id"])
             verify_torrent(data, job["hash"])
-            if not self.active(sub):
-                return False
-            self.store.write("UPDATE jobs SET tried=?,updated=? WHERE id=?", (time.time(), time.time(), job["id"]))
-            tag = self.cleanup.register(job, data, qb)
-            if tag:
-                qb.add(data, job["save_path"], stopped=bool(job.get("prepare_new")), tag=tag)
-            elif job.get("prepare_new"):
-                if not hasattr(qb, "add_stopped"):
-                    raise Problem("下载器不支持安全准备替代任务", "qb_error")
-                qb.add_stopped(data, job["save_path"])
-            else:
-                qb.add(data, job["save_path"])
+            # Claim only this subscription's live reservation. A removal and a
+            # new scan may have released it while the torrent was in flight.
+            job["tried"] = time.time()
+            with self.store.db() as db:
+                claimed = db.execute("""UPDATE jobs SET tried=?,updated=? WHERE id=? AND hash=? AND state='pending'
+                    AND EXISTS (SELECT 1 FROM cleanup_files c JOIN subscriptions s ON s.id=c.subscription_id
+                                WHERE c.job_id=jobs.id AND s.id=? AND s.active=1 AND s.removed=0)""",
+                    (job["tried"], job["tried"], job["id"], job["hash"], sub["id"]))
+                if not claimed.rowcount:
+                    return False
+            # A task can be tracked even without NAS cleanup permission. Keep
+            # its tag separate from the "cola-" prefix reserved for deletion.
+            tag = self.cleanup.register(job, data, qb) or "colafollow-" + secrets.token_hex(16)
+            health.pop("replacement_downloader", None)
+            health["owner"] = dict(hash=job["hash"], downloader=guard.downloader(qb), tag=tag)
+            self.store.write("UPDATE jobs SET speed_json=? WHERE id=?", (json.dumps(health), job["id"]))
+            qb.add(data, job["save_path"], stopped=bool(job.get("prepare_new")), tag=tag)
             was_tried = True
             existing = (wait_for_qb(qb, job["hash"], lambda row: row is not None)
                         if job.get("prepare_new") else qb.find(job["hash"]))
         if existing is None:
             return False
-        flatten = getattr(qb, "standardize_video", None) or getattr(qb, "flatten_files", None)
-        layout_warning = flatten(job["hash"], job["title"], job["season"], job["label"]) if flatten and was_tried else ""
-        if job.get("prepare_new"):
+        if was_tried:
+            try:
+                proof = guard.ownership(self.store, job, sub, qb, health)
+                guard.verify_task(job, proof, existing)
+            except guard.UnsafeReplacement as exc:
+                # An add timeout followed by a user's manual add must not grant
+                # us permission to rename or resume their task.
+                self.replacement_note(job["id"], str(exc))
+                was_tried = False
+            else:
+                proof["added"] = existing["added_on"]
+                health["owner"] = {k: v for k, v in proof.items() if k != "cleanup_tag"}
+                self.store.write("UPDATE jobs SET speed_json=? WHERE id=?", (json.dumps(health), job["id"]))
+        layout_warning = ""
+        if was_tried and hasattr(qb, "standardize_video"):
+            layout_warning = qb.standardize_video(job["hash"], job["title"], job["season"], job["label"],
+                                                  verify=lambda row: guard.verify_task(job, proof, row))
+        if job.get("prepare_new") and was_tried:
             if layout_warning:
                 self.store.write("UPDATE jobs SET layout_warning=?,selection_note=? WHERE id=?",
                                  (layout_warning, "替代任务已停止，等待安全确认文件名", job["id"]))
@@ -581,6 +617,7 @@ class Tracker:
             current = qb.find(job["hash"])
             if not current or current.get("state") in ("error", "missingFiles"):
                 raise Problem("替代任务状态异常，未自动启动", "qb_error")
+            guard.verify_task(job, proof, current)
             if current.get("state") in ("stoppedDL", "pausedDL"):
                 if not self.active(sub):
                     return False
@@ -591,17 +628,26 @@ class Tracker:
                 raise Problem("替代任务状态异常，未自动确认", "qb_error")
             if not current or current.get("state") in ("stoppedDL", "pausedDL", "checkingResumeData"):
                 return False
-        self.store.write("UPDATE jobs SET state=?,actual_path=?,layout_warning=?,name_checked=?,prepare_new=0,updated=? WHERE id=?",
-                         ("sent" if was_tried else "existing", existing.get("save_path") or "",
-                          layout_warning, bool(was_tried), time.time(), job["id"]))
-        return True
+        with self.store.db() as db:
+            confirmed = db.execute("""UPDATE jobs SET state=?,actual_path=?,layout_warning=?,name_checked=?,
+                prepare_new=0,updated=? WHERE id=? AND hash=? AND state='pending'
+                AND EXISTS (SELECT 1 FROM cleanup_files WHERE job_id=jobs.id AND subscription_id=?)""",
+                ("sent" if was_tried else "existing", existing.get("save_path") or "", layout_warning,
+                 bool(was_tried), time.time(), job["id"], job["hash"], sub["id"]))
+            return bool(confirmed.rowcount)
 
-    def scan(self, sub, site, qb):
+    def scan(self, sub, site, qb, *, config=None):
         # A cycle can have queued this subscription before a move finished.
         # Claim the scan under the same short lock as the migration, never
         # holding that lock across site requests or file transfers.
         sid = sub["id"]
         with self.cleanup.lock:
+            # A settings change between scans invalidates the old cycle's
+            # client. Saving settings wakes the scheduler for a fresh cycle.
+            if config is not None:
+                current = self.store.config()
+                if any(current.get(k) != config.get(k) for k in ("qb_url", "qb_user")):
+                    return
             sub = self.store.current(sid)
             if not sub or not sub["active"] or sid in self.scanning or self.store.moving(sid):
                 return
@@ -614,7 +660,10 @@ class Tracker:
 
     def _scan(self, sub, site, qb):
         media = json.loads(sub["media_json"])
-        key = (sub["media_id"], sub["season"])
+        # Episodes deduplicate across subscriptions. Only jobs reserved by
+        # this subscription can be retried, renamed or replaced by this scan.
+        owned = " FROM jobs j JOIN cleanup_files c ON c.job_id=j.id WHERE c.subscription_id=?"
+        owner_id = (sub["id"],)
         start_mode = sub.get("start_mode", "legacy")
         start = sub["start_ep"]
         completed, waiting, unknown, overlapping = 0, 0, 0, 0
@@ -622,7 +671,7 @@ class Tracker:
         errors, temporary_errors = [], []
 
         # Resume interrupted swaps before issuing any new torrent for the episode.
-        replacing = self.store.rows("SELECT * FROM jobs WHERE media_id=? AND season=? AND replacement_json!=''", key)
+        replacing = self.store.rows("SELECT j.*" + owned + " AND j.replacement_json!=''", owner_id)
         for job in replacing:
             try:
                 self.continue_replacement(job, sub, qb)
@@ -640,7 +689,9 @@ class Tracker:
                 if exc.code in ("not_found", "gone", "permission_denied"):
                     # find() already confirmed the downloader had no matching task.
                     unavailable.add(job["torrent_id"])
-                    self.store.write("DELETE FROM jobs WHERE id=? AND state='pending'", (job["id"],))
+                    self.store.write("""DELETE FROM jobs WHERE id=? AND state='pending' AND hash=?
+                        AND EXISTS (SELECT 1 FROM cleanup_files WHERE job_id=jobs.id AND subscription_id=?)""",
+                        (job["id"], job["hash"], sub["id"]))
                     errors.append(str(exc))
                 elif exc.code == "colapt_network":
                     # Keep the reservation and let other episodes make progress.
@@ -649,15 +700,12 @@ class Tracker:
                     raise
 
         def retry_pending(first):
-            # A removed subscription can leave pending jobs for this season. Preserve
-            # their history, but don't submit earlier episodes under the new selection.
-            # An interrupted replacement must still finish its recovery.
-            pending = self.store.rows("""
-                SELECT j.* FROM jobs j WHERE j.media_id=? AND j.season=? AND j.state='pending'
+            pending = self.store.rows("SELECT j.*" + owned + """
+                AND j.state='pending'
                 AND (j.prepare_new=1 OR ? IS NULL OR NOT EXISTS (
                     SELECT 1 FROM episodes e WHERE e.media_id=j.media_id AND e.season=j.season
                     AND e.job_id=j.id AND e.n<?))
-                ORDER BY j.id""", (*key, first, first))
+                ORDER BY j.id""", (*owner_id, first, first))
             for job in pending:
                 if not self.active(sub):
                     return False
@@ -724,6 +772,23 @@ class Tracker:
             if start_mode != "legacy" and not retry_pending(start):
                 return
 
+        for job in self.store.previous_pending(sub, start):
+            # The old POST may have succeeded without an acknowledgement.
+            # Only observe it. Never resend, rename, resume or claim its files.
+            if job["prepare_new"] or job["replacement_json"]:
+                errors.append(f"旧订阅第 {job['label']} 集换源未完成，请核对 qBittorrent")
+                continue
+            prior = speed_history(job).get("owner")
+            if prior and (not isinstance(prior, dict) or prior.get("downloader") != guard.downloader(qb)):
+                errors.append(f"旧订阅第 {job['label']} 集下载器已变化，请核对原 qBittorrent")
+                continue
+            found = qb.find(job["hash"])
+            if not found:
+                errors.append(f"旧订阅第 {job['label']} 集提交结果未确认，暂不重复下载，请核对 qBittorrent")
+                continue
+            self.store.write("""UPDATE jobs SET state='existing',actual_path=?,updated=?
+                                WHERE id=? AND state='pending' AND tried=? AND hash=?""",
+                             (found.get("save_path") or "", time.time(), job["id"], job["tried"], job["hash"]))
         known = self.store.covered(sub)
         if unavailable:
             candidates = [(nums, release) for nums, release in candidates if release["id"] not in unavailable]
@@ -760,7 +825,7 @@ class Tracker:
                               if resolution_key(release) == locked]
         preferred = sub.get("preferred_group", "")
         if not preferred:
-            for old in self.store.rows("SELECT release_name FROM jobs WHERE media_id=? AND season=? ORDER BY id", key):
+            for old in self.store.rows("SELECT j.release_name" + owned + " ORDER BY j.id", owner_id):
                 preferred = release_group(old)
                 if preferred:
                     break
@@ -785,8 +850,8 @@ class Tracker:
 
         # Replace only app-submitted single-episode tasks with a verified seeded alternative.
         # A period of inactivity prevents switching just because a tracker briefly reports zero.
-        submitted = self.store.rows("""SELECT * FROM jobs WHERE media_id=? AND season=? AND state='sent'
-                                       AND replacement_json='' ORDER BY id""", key)
+        submitted = self.store.rows("SELECT j.*" + owned + """
+                                    AND j.state='sent' AND j.replacement_json='' ORDER BY j.id""", owner_id)
         for job in submitted:
             if not self.active(sub):
                 return
@@ -797,7 +862,10 @@ class Tracker:
                 current = qb.find(job["hash"])
                 if (current and not job.get("name_checked") and current.get("progress") == 1
                         and hasattr(qb, "standardize_video")):
-                    warning = qb.standardize_video(job["hash"], job["title"], job["season"], job["label"])
+                    proof = guard.ownership(self.store, job, sub, qb, speed_history(job))
+                    guard.verify_task(job, proof, current)
+                    warning = qb.standardize_video(job["hash"], job["title"], job["season"], job["label"],
+                                                   verify=lambda row: guard.verify_task(job, proof, row))
                     self.store.write("UPDATE jobs SET name_checked=1,layout_warning=? WHERE id=?", (warning, job["id"]))
                 if not current:
                     continue
@@ -811,6 +879,14 @@ class Tracker:
                     if str(job.get("selection_note") or "").startswith("下载持续偏慢，暂无"):
                         self.replacement_note(job["id"], "")
                     continue
+                count, last_switch, tried = switch_history(job)
+                if count >= MAX_SWITCHES:
+                    self.replacement_note(job["id"], "本集自动换源已达两次上限，请手动检查下载任务")
+                    continue
+                if last_switch and time.time() - last_switch < SWITCH_COOLDOWN:
+                    continue
+                proof = guard.ownership(self.store, job, sub, qb, speed_history(job))
+                guard.verify_task(job, proof, current)
                 reason = "slow" if slow else "no_seeds"
                 episode = nums[0]["n"]
                 # A manually added pack can already include this episode. Never add a third copy.
@@ -831,21 +907,15 @@ class Tracker:
                                and release.get("download_allowed") is True and (seed_count(release) or 0) > 0
                                and (not consistent or resolution_key(release) == sub.get("locked_resolution"))
                                and (consistent or not sub["resolution"] or release.get("resolution") == sub["resolution"])]
+                options = [release for release in options if info_hash(release.get("info_hash")) not in tried]
                 if slow:
-                    health = speed_history(job)
-                    count, last_switch = health.get("slow_switches", 0), health.get("last_slow_switch", 0)
-                    if (type(count) is not int or count < 0 or count >= SLOW_MAX_SWITCHES
-                            or type(last_switch) not in (int, float) or time.time() - last_switch < SLOW_COOLDOWN):
-                        continue
                     current_counts = [seed_count(release) for covered, release in observed_releases
                                       if episode in covered and (release.get("id") == job["torrent_id"]
                                       or info_hash(release.get("info_hash")) == job["hash"])]
                     current_counts = [value for value in current_counts if value is not None]
-                    tried = health.get("tried") if isinstance(health.get("tried"), list) else []
                     if current_counts:
                         minimum = max(3, 2 * max(current_counts))
-                        options = [release for release in options if seed_count(release) >= minimum
-                                   and info_hash(release.get("info_hash")) not in tried]
+                        options = [release for release in options if seed_count(release) >= minimum]
                     else:
                         options = []
                     if not options:
@@ -865,6 +935,8 @@ class Tracker:
                         if fresh["state"] == "pending" and self.active(sub):
                             dispatch(fresh)
                         break
+            except guard.UnsafeReplacement as exc:
+                self.replacement_note(job["id"], str(exc))
             except Problem as exc:
                 self.replacement_note(job["id"], f"自动重选暂未完成：{exc}；下次检查继续")
         # Keep the preferred group when seed availability is comparable; otherwise
@@ -885,7 +957,7 @@ class Tracker:
         foreign_coverage = []
         if candidates and hasattr(qb, "find_many"):
             qb_hashes = set(qb.find_many())
-            managed = {row["hash"] for row in self.store.rows("SELECT hash FROM jobs WHERE media_id=? AND season=?", key)}
+            managed = {row["hash"] for row in self.store.rows("SELECT j.hash" + owned, owner_id)}
             foreign_coverage = [(covered, info_hash(version.get("info_hash")))
                                 for covered, version in observed_releases
                                 if info_hash(version.get("info_hash")) in qb_hashes

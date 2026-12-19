@@ -66,6 +66,8 @@ class Site:
 
 
 class Downloader:
+    base, user = 'http://qb:8080', 'u'
+
     def __init__(self):
         self.items, self.added, self.lose_ack = {}, [], False
 
@@ -75,9 +77,9 @@ class Downloader:
     def find(self, info_hash):
         return self.items.get(info_hash)
 
-    def add(self, data, path):
+    def add(self, data, path, stopped=False, tag=None):
         hash_value = hashlib.sha1(data[7:-1]).hexdigest()
-        self.items[hash_value] = {"hash": hash_value, "save_path": path}
+        self.items[hash_value] = {"hash": hash_value, "save_path": path, "tags": tag, "added_on": int(time.time())}
         self.added.append((hash_value, path))
         if self.lose_ack:
             raise Problem("模拟提交后断线")
@@ -89,19 +91,15 @@ class ReplacementDownloader(Downloader):
         self.file_lists, self.retained, self.events = {}, [], []
         self.lose_remove_ack = False
 
-    def add(self, data, path):
-        super().add(data, path)
+    def add(self, data, path, stopped=False, tag=None):
+        super().add(data, path, stopped=stopped, tag=tag)
         value = hashlib.sha1(data[7:-1]).hexdigest()
         self.items[value].update({"state": "downloading", "progress": 0, "dlspeed": 1,
                                   "num_complete": 1, "num_seeds": 1, "last_activity": time.time()})
         self.file_lists[value] = [{"name": f"old-{value[:6]}.mkv"}]
-        self.events.append(("add", value))
-
-    def add_stopped(self, data, path):
-        self.add(data, path)
-        value = hashlib.sha1(data[7:-1]).hexdigest()
-        self.items[value]["state"] = "stoppedDL"
-        self.events[-1] = ("add_stopped", value)
+        if stopped:
+            self.items[value]["state"] = "stoppedDL"
+        self.events.append(("add_stopped" if stopped else "add", value))
 
     def find_many(self, hashes=None):
         return {h: item for h, item in self.items.items() if not hashes or h in hashes}
@@ -129,7 +127,7 @@ class ReplacementDownloader(Downloader):
             self.lose_remove_ack = False
             raise Problem("模拟移除后断线", "network_transient")
 
-    def standardize_video(self, value, title, season, label):
+    def standardize_video(self, value, title, season, label, *, verify=None):
         self.events.append(("standardize", value))
         return ""
 
@@ -158,10 +156,11 @@ class LaggedReplacementDownloader(ReplacementDownloader):
         super().remove_without_files(value)
         self.stale[value] = [old, old]
 
-    def add_stopped(self, data, path):
-        super().add_stopped(data, path)
-        value = hashlib.sha1(data[7:-1]).hexdigest()
-        self.stale[value] = [None, None]
+    def add(self, data, path, stopped=False, tag=None):
+        super().add(data, path, stopped=stopped, tag=tag)
+        if stopped:
+            value = hashlib.sha1(data[7:-1]).hexdigest()
+            self.stale[value] = [None, None]
 
     def start(self, value):
         old = dict(self.items[value])
@@ -494,6 +493,181 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.site.issued, [1, 3])
         self.assertEqual(self.db.current(1)["preferred_group"], "GROUPA")
 
+    def stalled_task(self):
+        self.qb = ReplacementDownloader()
+        self.make_tracker()
+        self.sub(1)
+        self.site.release(1, 1)
+        self.scan()
+        self.site.release(2, 1)
+        self.qb.events.clear()
+        return self.stall(1)
+
+    def stall(self, rid):
+        value = sample_torrent(rid)[1]
+        self.qb.items[value].update(state="stalledDL", progress=0.2, dlspeed=0,
+                                    num_complete=0, num_seeds=0, last_activity=time.time()-3600)
+        return value
+
+    def test_readded_or_unidentified_task_never_stopped_or_renamed(self):
+        h = self.stalled_task()
+        current = dict(self.qb.items[h])
+        for changed in (dict(hash="e"*40), dict(tags=""), dict(added_on=None), dict(auto_tmm=True),
+                        dict(added_on=current["added_on"]+1), dict(save_path="/manual")):
+            with self.subTest(changed=changed):
+                self.qb.items[h] = {**current, **changed}
+                self.scan()
+                self.assertEqual(self.qb.events, [])
+                job, = self.db.dashboard()["history"]
+                self.assertIn("归属", job["selection_note"])
+                self.assertFalse(job["replacement_json"])
+        self.qb.items[h] = current
+        with patch.object(self.qb, "base", "http://different"):
+            self.scan()
+        self.db.write("UPDATE jobs SET name_checked=0")
+        current.update(state="stalledUP", progress=1, tags="manual")
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        self.assertEqual(self.site.issued, [1])
+
+    def test_resumed_replacement_checks_task_before_renaming_or_removing(self):
+        h = self.stalled_task()
+        with patch.object(self.qb, "rename_file", side_effect=Problem("断线", "network_transient")):
+            self.scan()
+        job, = self.db.dashboard()["history"]
+        self.assertEqual(json.loads(job["replacement_json"])["phase"], "backing_up")
+        self.qb.items[h]["tags"] = ""
+        self.make_tracker()
+        self.scan()
+        self.assertEqual(self.qb.events, [("stop", h)])
+        self.assertFalse(self.db.dashboard()["history"][0]["replacement_json"])
+
+    def test_ownership_changed_after_stop_or_rename_never_mutates_new_task(self):
+        h = self.stalled_task()
+        stop, rename = self.qb.stop, self.qb.rename_file
+        original = dict(self.qb.items[h])
+
+        def changed_after(fn):
+            def replace(*args):
+                fn(*args)
+                self.qb.items[h]["tags"] = "manual"
+            return replace
+
+        with patch.object(self.qb, "stop", side_effect=changed_after(stop)):
+            self.scan()
+        self.assertEqual(self.qb.events, [("stop", h)])
+        self.qb.items[h] = original
+        self.qb.events.clear()
+        with patch.object(self.qb, "rename_file", side_effect=changed_after(rename)):
+            self.scan()
+        self.assertEqual(self.qb.events, [("stop", h), ("rename", h)])
+        self.assertFalse(self.db.dashboard()["history"][0]["replacement_json"])
+
+    def test_interrupted_replacement_waits_for_original_downloader(self):
+        h = self.stalled_task()
+        self.qb.lose_remove_ack = True
+        self.scan()
+        self.assertNotIn(h, self.qb.items)
+        self.qb.events.clear()
+        self.make_tracker()
+        with patch.object(self.qb, "base", "http://different"):
+            self.scan()
+        self.assertEqual(self.qb.events, [])
+        job, = self.db.dashboard()["history"]
+        self.assertTrue(job["replacement_json"])
+        self.assertIn("切回原下载器", job["selection_note"])
+        self.scan()
+        self.assertEqual(set(self.qb.items), {sample_torrent(2)[1]})
+
+    def test_manual_alternative_added_between_removal_and_submission_is_not_started(self):
+        self.stalled_task()
+        target = sample_torrent(2)[1]
+        self.qb.lose_remove_ack = True
+        self.scan()
+        self.qb.items[target] = dict(hash=target, save_path="/manual", state="stoppedDL", progress=0)
+        self.qb.events.clear()
+        self.make_tracker()
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        self.assertEqual(self.db.dashboard()["history"][0]["state"], "existing")
+
+    def test_shared_nested_paths_checked_before_stop_and_rechecked_afterwards(self):
+        h = self.stalled_task()
+        other = "f"*40
+        filename = self.qb.files(h)[0]["name"]
+        self.qb.items[other] = dict(hash=other, save_path="/downloads")
+        self.qb.file_lists[other] = [{"name": "电视剧/测试剧/" + filename}]
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        self.assertFalse(self.db.dashboard()["history"][0]["replacement_json"])
+        self.qb.items[other]["save_path"] = "/other"
+        self.qb.items[other]["download_path"] = "/tmp/incomplete"
+        self.qb.items[h]["download_path"] = "/tmp/incomplete/电视剧/测试剧"
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        stop = self.qb.stop
+        self.qb.items[other].pop("download_path")
+
+        def simultaneous_change(value):
+            stop(value)
+            self.qb.items[other]["save_path"] = "/downloads"
+
+        with patch.object(self.qb, "stop", side_effect=simultaneous_change):
+            self.scan()
+        self.assertEqual(self.qb.events, [("stop", h), ("start", h)])
+        self.assertFalse(self.db.dashboard()["history"][0]["replacement_json"])
+
+    def test_no_seed_cooldown_tried_hashes_and_shared_switch_budget_survive_restart(self):
+        self.stalled_task()
+        now = time.time()
+        with patch("app.tracker.time.time", return_value=now):
+            self.scan()
+        self.stall(2)
+        self.site.release(3, 1, seeders=1)
+        self.make_tracker()
+        with patch("app.tracker.time.time", return_value=now + 21599):
+            self.scan()
+        self.assertEqual(self.site.issued, [1, 2])
+        with patch("app.tracker.time.time", return_value=now + 21600):
+            self.scan()
+        self.assertEqual(self.site.issued, [1, 2, 3])
+        self.assertEqual(len(self.qb.retained), 2)
+        h = self.stall(3)
+        self.site.release(4, 1, seeders=20)
+        self.make_tracker()
+        with patch("app.tracker.time.time", return_value=now + 43201):
+            self.scan()
+            self.qb.items[h].update(state="downloading", dlspeed=128, completed=100, dl_limit=-1)
+            self.scan()
+        with patch("app.tracker.time.time", return_value=now + 45002):
+            self.scan()
+        self.assertEqual(self.site.issued, [1, 2, 3])
+        self.assertEqual(len(self.qb.retained), 2)
+        self.assertIn("上限", self.db.dashboard()["history"][0]["selection_note"])
+
+    def test_legacy_unmarked_task_protected_and_legacy_switches_count(self):
+        h = self.stalled_task()
+        self.qb.items[h]["tags"] = ""
+        self.db.write("UPDATE jobs SET speed_json=''")
+        self.scan()
+        self.assertIn("历史任务", self.db.dashboard()["history"][0]["selection_note"])
+        self.assertEqual(self.qb.events, [])
+        from app.cleanup import identity
+        tag = "cola-" + "1"*32
+        self.qb.items[h]["tags"] = tag
+        self.db.write("UPDATE cleanup_files SET owner_tag=?,registered_hash=?,downloader=?",
+                      (tag, h, identity(self.qb)))
+        legacy = dict(tried=["e"*40, h])
+        self.db.write("UPDATE jobs SET speed_json=?", (json.dumps(legacy),))
+        self.scan()
+        self.assertEqual(self.qb.events, [])
+        with patch("app.tracker.time.time", return_value=time.time() + 22000):
+            self.scan()
+        self.assertEqual(self.site.issued, [1, 2])
+        health = json.loads(self.db.rows("SELECT speed_json FROM jobs")[0]["speed_json"])
+        self.assertEqual(health["switches"], 2)
+        self.assertEqual(self.qb.items[sample_torrent(2)[1]]["state"], "downloading")
+
     def test_stalled_task_is_replaced_without_running_duplicate_or_deleting_files(self):
         self.qb = ReplacementDownloader()
         self.make_tracker()
@@ -691,7 +865,8 @@ class TrackerTests(unittest.TestCase):
         self.qb.events.clear()
         self.scan()
         self.assertEqual(set(self.qb.items), {h, "f"*40})
-        self.assertNotIn("remove_keep_files", [event[0] for event in self.qb.events])
+        self.assertEqual(self.qb.events, [])
+        self.assertFalse(self.db.dashboard()["history"][0]["replacement_json"])
         self.assertIn("其他任务共用", self.db.dashboard()["history"][0]["selection_note"])
 
     def test_completed_and_recently_stalled_tasks_are_not_replaced(self):

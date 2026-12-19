@@ -139,42 +139,73 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(store.rows("SELECT speed_json FROM jobs")[0]["speed_json"], "")
 
     def test_video_rename_preserves_extension_and_refuses_shared_paths(self):
+        one = "1"*40
         qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
         current = [{"name": "Signal.S02E03.HHWEB.mkv"}]
         other_files = [{"name": "unrelated.mkv"}]
         def files(value):
-            return current if value == "one" else other_files
+            return current if value == one else other_files
         def rename(value, old, new):
-            self.assertEqual(value, "one")
+            self.assertEqual(value, one)
             self.assertEqual(current[0]["name"], old)
             current[0]["name"] = new
         qb.files = files
-        qb.find = lambda _: {"hash": "one", "save_path": "/shows"}
-        qb.find_many = lambda: {"one": {"hash": "one", "save_path": "/shows"},
-                               "two": {"hash": "two", "save_path": "/shows"}}
+        qb.find = lambda _: {"hash": one, "save_path": "/shows"}
+        qb.all_for_cleanup = lambda: [qb.find(one), {"hash": "2"*40, "save_path": "/shows"}]
         qb.rename_file = rename
-        self.assertEqual(qb.standardize_video("one", "第二个信号", 2, "3"), "")
+        self.assertEqual(qb.standardize_video(one, "第二个信号", 2, "3"), "")
         self.assertEqual(current[0]["name"], "第二个信号 - S02E03.mkv")
         current[0]["name"] = "Signal.S02E03.HHWEB.mkv"
         other_files[0]["name"] = "Signal.S02E03.HHWEB.mkv"
-        self.assertIn("其他下载任务", qb.standardize_video("one", "第二个信号", 2, "3"))
+        self.assertIn("其他下载任务", qb.standardize_video(one, "第二个信号", 2, "3"))
         self.assertEqual(current[0]["name"], "Signal.S02E03.HHWEB.mkv")
         current[0]["name"] = other_files[0]["name"] = "第二个信号 - S02E03.mkv"
-        self.assertIn("其他下载任务", qb.standardize_video("one", "第二个信号", 2, "3"))
+        self.assertIn("其他下载任务", qb.standardize_video(one, "第二个信号", 2, "3"))
+
+    def test_video_rename_checks_both_names_across_nested_and_temporary_roots(self):
+        qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
+        row = dict(hash="1"*40, save_path="/shows/Test", download_path="/incomplete/Test")
+        other = dict(hash="2"*40, save_path="/shows")
+        qb.find = lambda _: row
+        qb.all_for_cleanup = lambda: [row, other]
+        for changed in (dict(save_path="/shows"), dict(save_path="/elsewhere", download_path="/incomplete")):
+            other.update(changed)
+            for name in ("episode.mkv", "Test - S01E01.mkv"):
+                qb.files = lambda value: [{"name": "episode.mkv" if value == row["hash"] else "Test/" + name}]
+                with self.subTest(root=changed, name=name), patch.object(qb, "rename_file") as rename:
+                    self.assertIn("其他下载任务", qb.standardize_video(row["hash"], "Test", 1, "1"))
+                    rename.assert_not_called()
+
+    def test_video_rename_rechecks_ownership_after_slow_file_lookups(self):
+        qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
+        row = dict(hash="1"*40, save_path="/shows/Test", tags="our-tag")
+        qb.files = lambda _: [{"name": "episode.mkv"}]
+        qb.all_for_cleanup = lambda: [row]
+
+        def verify(current):
+            if current["tags"] != row["tags"]:
+                raise Problem("ownership changed")
+
+        with patch.object(qb, "find", side_effect=[row, {**row, "tags": ""}]), \
+             patch.object(qb, "rename_file") as rename:
+            self.assertTrue(qb.standardize_video(row["hash"], "Test", 1, "1", verify=verify))
+            rename.assert_not_called()
 
     def test_video_rename_does_not_break_external_subtitles(self):
+        one = "1"*40
         qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
         qb.files = lambda _: [{"name": "episode.mp4"}, {"name": "episode.zh.srt"}]
-        self.assertIn("外置字幕", qb.standardize_video("one", "剧名", 1, "1"))
+        self.assertIn("外置字幕", qb.standardize_video(one, "剧名", 1, "1"))
 
     def test_multi_episode_video_names_keep_episode_numbers(self):
+        one = "1"*40
         qb = QB({"qb_url": "http://127.0.0.1:8080", "qb_user": "", "qb_pass": ""})
         files = [{"name": "pack/Test.S02E01-Group.mkv"}, {"name": "pack/Test.S02E02-Group.mkv"}]
         qb.files = lambda _: files
-        qb.find = lambda _: {"hash": "one", "save_path": "/shows"}
-        qb.find_many = lambda: {"one": {"hash": "one", "save_path": "/shows"}}
+        qb.find = lambda _: {"hash": one, "save_path": "/shows"}
+        qb.all_for_cleanup = lambda: [qb.find(one)]
         qb.rename_file = lambda _, old, new: next(item for item in files if item["name"] == old).update(name=new)
-        self.assertEqual(qb.standardize_video("one", "第二个信号", 2, "1–2"), "")
+        self.assertEqual(qb.standardize_video(one, "第二个信号", 2, "1–2"), "")
         self.assertEqual([item["name"] for item in files], ["第二个信号 - S02E01.mkv", "第二个信号 - S02E02.mkv"])
 
 

@@ -251,6 +251,12 @@
       </div>
       <wa-input id="move-path" name="save_path" label="qBittorrent 新保存目录" maxlength="1024" required placeholder="/downloads/电视剧/剧名"></wa-input>
       <p class="hint">选择父目录会保留原文件夹名，也可以直接填写最终路径。</p>
+      <wa-select id="move-retention" label="迁移后自动清理" value="restart">
+        <wa-option value="restart">重新计算保留期</wa-option>
+        <wa-option value="disable">关闭本季自动清理</wa-option>
+        <wa-option value="keep">沿用原到期日</wa-option>
+      </wa-select>
+      <p class="hint" id="move-retention-hint"></p>
       <div class="move-hint">
         <p id="move-full-path" class="path" hidden></p>
         <p>qBittorrent 会移动本季由可乐追剧提交的文件并保留原任务，方便继续做种。后续新集也会保存到新目录。</p>

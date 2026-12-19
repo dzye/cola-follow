@@ -2,6 +2,7 @@
 
 import re
 
+from .cleanup import policy
 from .clients import Problem, valid_path
 from .tracker import public_media, search_media
 
@@ -42,9 +43,11 @@ class AgentOperations:
                 "hint": "创建订阅时选择父目录，Cola 会自动追加剧名作为子目录。"}
 
     def subscriptions(self):
-        return {"subscriptions": self.store.dashboard()["subscriptions"]}
+        result = self.store.dashboard()
+        self.app.cleanup.dashboard(result)
+        return {"subscriptions": result["subscriptions"], "cleanup_ready": result["cleanup_ready"]}
 
-    def create(self, media_id, season, mode, start, resolutions, directory_id):
+    def create(self, media_id, season, mode, start, resolutions, directory_id, cleanup_days=0, confirm_cleanup=False):
         if not self.store.config():
             raise Problem("请先在 Cola 连接设置中保存 COLAPT 和 qBittorrent 信息")
         if not isinstance(media_id, str) or not media_id or len(media_id) > 512 or any(ord(c) < 32 for c in media_id):
@@ -65,13 +68,22 @@ class AgentOperations:
         if not directory:
             raise Problem("找不到选择的下载目录，请重新查询")
         path = series_folder_path(valid_path(directory["path"]), media["title"])
+        cleanup = policy({"days": cleanup_days})
+        if cleanup_days and confirm_cleanup is not True:
+            raise Problem("开启自动清理会在到期后删除 qBittorrent 任务和 NAS 文件，请确认后再创建")
         sub_id = self.app.subscribe_media(media, {"season": season, "mode": mode, "start": start,
-                                                  "resolutions": resolutions, "save_path": path})
+                                                  "resolutions": resolutions, "save_path": path, "cleanup": cleanup})
+        notice = (f"保留 {cleanup_days} 天，符合条件的任务和 NAS 文件到期后会自动删除。"
+                  if cleanup_days else "自动清理已关闭。")
         return {"id": sub_id, "media_id": media_id, "title": media["title"], "season": season,
                 "mode": mode, "start": start, "resolutions": resolutions,
-                "directory": directory["name"], "save_path": path,
-                "message": "订阅已创建，Cola 将安排首次检查。"}
+                "directory": directory["name"], "save_path": path, "cleanup": cleanup,
+                "message": "订阅已创建，Cola 将安排首次检查。" + notice}
 
     def change_subscription(self, sub_id, action):
         self.app.action("/api/subscription", {"id": sub_id, "action": action})
-        return {"id": sub_id, "message": "订阅已暂停" if action == "pause" else "订阅已恢复"}
+        cleanup = policy(self.app.cleanup._rule(sub_id))
+        message = "已暂停追更" if action == "pause" else "已恢复追更"
+        if cleanup["days"]:
+            message += f"，自动清理仍会按 {cleanup['days']} 天保留规则执行"
+        return {"id": sub_id, "message": message, "cleanup": cleanup}

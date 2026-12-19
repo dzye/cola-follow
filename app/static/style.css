@@ -148,7 +148,7 @@ h3 { color: var(--ink); font-size: 22px; line-height: 1.27; font-weight: 700; }
 .cleanup-issue, .cleanup-notice, #cleanup-msg.failed, #move-msg.failed, .move-status.failed { color: var(--color-accent-orange-deep); }
 .move-hint, .move-status { padding: 12px; border-radius: var(--radius-md); background: var(--paper); }
 .move-status { white-space: pre-line; }
-.move-hint, #move-path { margin-top: 16px; }
+.move-hint, #move-path, #move-retention { margin-top: 16px; }
 #move-previous { margin-top: 8px; }
 #move-full-path { margin-bottom: 8px; color: var(--ink); }
 #move-picker::part(display-input), #move-path::part(input) { text-overflow: ellipsis; }

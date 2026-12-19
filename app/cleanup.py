@@ -64,6 +64,7 @@ def verify_content(row, snapshot):
 # Only the owner of the original reservation can manage its files.
 JOBS = """SELECT j.id,j.state,j.hash,j.title,j.season,j.label,j.save_path,j.actual_path,
                  j.tried,j.release_name,j.replacement_json,j.prepare_new,c.*,
+                 CASE WHEN json_valid(j.speed_json) THEN json_extract(j.speed_json,'$.owner') END AS submission,
                  (SELECT COUNT(*) FROM episodes e WHERE e.job_id=j.id) AS episode_count,
                  (SELECT MAX(n) FROM episodes e WHERE e.job_id=j.id) AS episode
           FROM cleanup_files c JOIN jobs j ON j.id=c.job_id """
@@ -236,6 +237,36 @@ class Cleanup:
                 "items": [{"id": r["id"], "label": r["label"], "release_name": r["release_name"],
                            "cleanup": plan[r["id"]]} for r in rows]}
 
+    def move_preview(self, sid):
+        """Report the old schedule without claiming files or triggering cleanup."""
+        rule, rows = self._rule(sid), self._rows(sid)
+        plan = self._plan(rows, rule)
+        now = time.time()
+        due = [c["due_at"] for c in plan.values() if c["state"] == "scheduled"]
+        unknown = sum(plan[r["id"]]["state"] in ("waiting", "blocked") and r["state"] == "sent"
+                      for r in rows)
+        return {**policy(rule), "overdue": sum(at <= now for at in due),
+                "soon": sum(now < at <= now + 7 * DAY for at in due), "unknown": unknown,
+                "version": fingerprint([rule, [c["version"] for c in plan.values()]])}
+
+    @staticmethod
+    def apply_move(db, sid, mode):
+        """Apply retention atomically with the path change, before cleanup can resume."""
+        if mode == "disable":
+            db.execute("UPDATE cleanup_rules SET days=0,revision=revision+1 WHERE subscription_id=?", (sid,))
+            db.execute("UPDATE cleanup_files SET included=0 WHERE subscription_id=? AND requested IS NULL", (sid,))
+        elif mode == "restart":
+            days = db.execute("SELECT days FROM cleanup_rules WHERE subscription_id=?", (sid,)).fetchone()[0]
+            if days:
+                # Keep any longer manual extensions and pins. A task still downloading
+                # will get its full window from its actual completion, if later.
+                db.execute("""UPDATE cleanup_files SET extend_until=MAX(COALESCE(extend_until,0),?)
+                              WHERE subscription_id=? AND included=1 AND requested IS NULL AND deleted IS NULL
+                              AND job_id IN (SELECT id FROM jobs WHERE state='sent' OR tried>0)""",
+                           (time.time() + days * DAY, sid))
+        elif mode != "keep":
+            raise Problem("请选择迁移后的保留方式")
+
     def _history_proof(self, row, qb):
         """Read-only until a preview explicitly containing this file is accepted."""
         if not row["legacy"]:
@@ -246,7 +277,14 @@ class Cleanup:
         verify_torrent(torrent, row["hash"])
         name = guard.source_name(torrent)
         length, digest = guard.proof(torrent)
-        snap = guard.legacy_snapshot(qb, {**row, "source_name": name})
+        # After a lost tag acknowledgement, accept only our persisted nonce.
+        # Re-read the original torrent and file even when that tag is present.
+        prior = row["pending_tag"]
+        job = {**row, "source_name": name}
+        if prior and prior in [t.strip() for t in str((qb.find(row["hash"]) or {}).get("tags", "")).split(",")]:
+            snap = guard.inspect_target(qb, job, prior, 0)
+        else:
+            snap = guard.legacy_snapshot(qb, job)
         if abs(snap["added_on"] - row["tried"]) > 120:
             raise Problem("历史下载时间与本次提交不符")
         return {"snapshot": json.dumps(snap), "source_name": name, "registered_hash": row["hash"],
@@ -323,20 +361,22 @@ class Cleanup:
         for row in rows:
             if row["id"] not in added or not row["legacy"]:
                 continue
-            tag = "cola-" + secrets.token_hex(16)
-            self.store.write("""UPDATE cleanup_files SET owner_tag=?,source_name=?,piece_length=?,pieces_digest=?,
-                    registered_hash=?,downloader=?,legacy=0 WHERE job_id=? AND included=0""",
-                    (tag, row["source_name"], row["piece_length"], row["pieces_digest"], row["hash"],
-                     row["downloader"], row["id"]))
+            tag = row["pending_tag"] or "cola-" + secrets.token_hex(16)
+            # A crash or a failed POST must not install an unverified owner.
+            self.store.write("UPDATE cleanup_files SET pending_tag=? WHERE job_id=? AND included=0",
+                             (tag, row["id"]))
             try:
                 qb.mark_for_cleanup(row["hash"], tag)
             except Problem:
                 # The tag can be committed even when its acknowledgement was lost.
                 current = qb.find(row["hash"])
-                if current and tag not in str(current.get("tags", "")):
-                    self.store.write("UPDATE cleanup_files SET legacy=1,owner_tag='' WHERE job_id=?", (row["id"],))
+                if not current or tag not in [t.strip() for t in str(current.get("tags", "")).split(",")]:
                     raise
             self._inspect({**row, "owner_tag": tag}, qb)
+            self.store.write("""UPDATE cleanup_files SET owner_tag=?,source_name=?,piece_length=?,pieces_digest=?,
+                    registered_hash=?,downloader=?,legacy=0,pending_tag='' WHERE job_id=? AND included=0""",
+                    (tag, row["source_name"], row["piece_length"], row["pieces_digest"], row["hash"],
+                     row["downloader"], row["id"]))
         with self.store.db() as db:
             db.execute("""UPDATE cleanup_rules SET days=?,keep=?,seed_hours=?,revision=revision+1
                           WHERE subscription_id=?""", (new["days"], new["keep"], new["seed_hours"], sid))
@@ -375,6 +415,22 @@ class Cleanup:
             if not isinstance(version, str):
                 raise Problem("请重新读取清理记录")
             row, rule, c = self._current(sid, data.get("job_id"), version)
+            if action == "retain":
+                if c["state"] != "unverified" or time.time() - row["requested"] < 60:
+                    raise Problem("清理请求未满一分钟或状态已变化，请稍后重新核对")
+                # Only release a claim after the user confirms the old request
+                # has settled AND the original torrent and file still match.
+                qb = self.qb_factory(self.store.config())
+                self._inspect({**row, "state": "sent"}, qb)
+                with self.store.db() as db:
+                    changed = db.execute("""UPDATE cleanup_files SET requested=NULL,free_before=NULL,
+                                           reason='',pinned=1 WHERE job_id=? AND requested=? AND deleted IS NULL""",
+                                         (row["id"], row["requested"]))
+                    if not changed.rowcount:
+                        raise Problem("清理状态已变化，请重新核对", status=409)
+                    db.execute("UPDATE jobs SET state='sent',updated=? WHERE id=? AND state='cleaning'",
+                               (time.time(), row["id"]))
+                return {"message": "已核对原任务和文件，解除待核实状态并设为永久保留。"}
             if action == "delete":
                 if not c["can_delete"]:
                     raise Problem("该集当前受保护或不满足删除条件")
@@ -441,14 +497,15 @@ class Cleanup:
                     (time.time(), row["id"], row["hash"], row["subscription_id"]))
                 if not claimed.rowcount:
                     raise Problem("下载任务已变化，取消清理")
+                requested = time.time()
                 db.execute("UPDATE cleanup_files SET requested=?,free_before=?,reason='' WHERE job_id=?",
-                           (time.time(), before, row["id"]))
+                           (requested, before, row["id"]))
             try:
                 qb.remove_with_files(row["hash"])
             except Problem:
                 # A timeout does not tell us if the server accepted the request.
                 pass
-        row = {**row, "free_before": before, "requested": time.time()}
+        row = {**row, "free_before": before, "requested": requested}
         return self._reconcile(row, qb, wait=True)
 
     def _reconcile(self, row, qb, wait=False):
@@ -469,16 +526,19 @@ class Cleanup:
                     continue
                 now = time.time()
                 with self.store.db() as db:
+                    changed = db.execute("""UPDATE cleanup_files SET deleted=?,freed_bytes=?,reason=''
+                                          WHERE job_id=? AND requested=? AND deleted IS NULL""",
+                                        (now, gain, row["id"], row["requested"]))
+                    if not changed.rowcount:
+                        return {"message": "清理状态已变化，请刷新后核对"}
                     db.execute("UPDATE jobs SET state='cleaned',updated=? WHERE id=?", (now, row["id"]))
-                    db.execute("""UPDATE cleanup_files SET deleted=?,freed_bytes=?,reason='' WHERE job_id=?""",
-                               (now, gain, row["id"]))
                 if gain is None or gain < snap["size"] * .9:
                     return {"message": "文件已删除，暂未确认对应空间已全部回收"}
                 return {"message": "已删除任务和文件，记录已保留"}
             except Problem:
                 break
-        self.store.write("UPDATE cleanup_files SET reason=? WHERE job_id=? AND deleted IS NULL",
-                         (reason, row["id"]))
+        self.store.write("UPDATE cleanup_files SET reason=? WHERE job_id=? AND requested=? AND deleted IS NULL",
+                         (reason, row["id"], row["requested"]))
         return {"message": reason}
 
     def cycle(self):
@@ -489,7 +549,9 @@ class Cleanup:
             return
         qb = self.qb_factory(config)
         for sub in self.store.rows("""SELECT s.id FROM subscriptions s JOIN cleanup_rules r ON s.id=r.subscription_id
-                                     WHERE s.removed=0 AND r.days>0 AND NOT EXISTS
+                                     WHERE s.removed=0 AND (r.days>0 OR EXISTS (
+                                         SELECT 1 FROM cleanup_files c WHERE c.subscription_id=s.id
+                                         AND c.requested IS NOT NULL AND c.deleted IS NULL)) AND NOT EXISTS
                                      (SELECT 1 FROM subscription_moves m WHERE m.subscription_id=s.id)"""):
             sid = sub["id"]
             for row in self._rows(sid):

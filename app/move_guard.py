@@ -42,8 +42,9 @@ def check_task(row, task, *, allow_busy=False):
     label = task["label"]
     if not row:
         raise Problem(f"第 {label} 集在 qBittorrent 中找不到，请先核对下载任务")
+    tags = {t.strip() for t in str(row.get("tags", "")).split(",")}
     if (info_hash(row.get("hash")) != task["hash"] or row.get("added_on") != task["added"]
-            or (task["tag"] and task["tag"] not in [t.strip() for t in str(row.get("tags", "")).split(",")])):
+            or any(tag and tag not in tags for tag in (task["tag"], task.get("submission_tag")))):
         raise Problem(f"第 {label} 集的任务或归属标记已变化，请核对 qBittorrent")
     if row.get("auto_tmm"):
         raise Problem(f"第 {label} 集启用了自动管理，请先在 qBittorrent 中切换为手动管理")
@@ -57,7 +58,7 @@ def check_task(row, task, *, allow_busy=False):
     progress = row.get("progress")
     if type(progress) not in (int, float) or not task["progress"] <= progress <= 1:
         raise Problem(f"第 {label} 集下载进度降低或无法确认，请先核对 qBittorrent")
-    if task["seeding"] and state in STOPPED:
+    if task["seeding"] and state not in SEEDING - STOPPED:
         raise Problem(f"第 {label} 集做种已停止，请在 qBittorrent 中核对并恢复做种")
     return True
 
@@ -136,3 +137,24 @@ def check_conflicts(qb, rows, tasks, target, known=None):
             for name, _, _ in files(qb, value):
                 if any(key(PurePosixPath(root) / name) in occupied for root in roots):
                     raise Problem(f"「{name}」与其他下载任务共用文件，请先核对 qBittorrent")
+
+
+def check_rename_conflicts(qb, row, names):
+    """Check source and destination names against save roots and incomplete data roots."""
+    value = info_hash(row.get("hash"))
+    if not value or not row.get("save_path"):
+        raise Problem("文件所属任务不明确")
+    rows = qb.all_for_cleanup() if hasattr(qb, "all_for_cleanup") else list(qb.find_many().values())
+    own = [item for item in rows if info_hash(item.get("hash")) == value]
+    if not own or any(own[0].get(k) != row.get(k) for k in ("save_path", "download_path", "added_on", "tags")):
+        raise Problem("下载任务已变化")
+    tags = {t.strip() for t in str(row.get("tags", "")).split(",")
+            if t.strip().casefold().startswith(("cola-", "colafollow-"))}
+    for other in rows:
+        if (info_hash(other.get("hash")) != value
+                and tags.intersection(t.strip() for t in str(other.get("tags", "")).split(","))):
+            raise Problem("任务归属标记被多个下载任务使用")
+    entries = [[name, None, True] for name in names]
+    for root in {row["save_path"], row.get("download_path")} - {"", None}:
+        root = directory(root)
+        check_conflicts(qb, rows, [dict(hash=value, source=root, files=entries)], root)

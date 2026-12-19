@@ -9,7 +9,9 @@ docker run --rm --network none --pull=never --entrypoint python3 \
 import json
 import os
 import secrets
+import time
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from app.clients import Problem
@@ -116,12 +118,8 @@ def run(root, qb, config):
         raise AssertionError("preview accepted a conflicting file")
     conflict.unlink()
 
-    plan = app.action("/api/move", {**request, "action": "preview"})
-    assert plan["total"] == 3 and plan["pending"] == 1 and not plan["already"], plan
-    assert store.current(sid)["save_path"] == str(source)
     managed = {*history, partial_hash}
     assert all(qb.find(h)["save_path"] == str(source) for h in managed)
-    app.action("/api/move", {**request, "action": "start", "token": plan["token"]})
 
     def finished():
         sub = app.dashboard()["subscriptions"][0]
@@ -130,7 +128,20 @@ def run(root, qb, config):
             return False
         return sub["save_path"] == str(target)
 
-    wait_for(finished, "migration never completed", timeout=60)
+    # Simulate a move finishing after both original cleanup deadlines. Only
+    # Cola's retention clock advances, never the qB process or system clock.
+    now = max(before.values()) + 60
+    with patch("app.cleanup.time", wraps=time) as clock:
+        clock.time.return_value = now
+        plan = app.action("/api/move", {**request, "action": "preview"})
+        assert plan["total"] == 3 and plan["pending"] == 1 and not plan["already"], plan
+        assert plan["cleanup"]["overdue"] == 2 and plan["retention"] == "restart", plan
+        assert store.current(sid)["save_path"] == str(source)
+        app.action("/api/move", {**request, "action": "start", "token": plan["token"]})
+        wait_for(finished, "migration never completed", timeout=60)
+        after = schedule()
+        assert set(after) == set(before) and min(after.values()) >= now + 30 * 86400, after
+        print("PASS overdue episodes still present after cleanup with a new 30-day window")
     assert store.covered(store.current(sid)) == {1, 2, 3, 4}
     assert set(qb.find_many()) == managed | {other_hash}
     task = qb.find(partial_hash)
@@ -150,7 +161,7 @@ def run(root, qb, config):
     assert neighbor.read_bytes() == sentinel and qb.find(other_hash)["save_path"] == str(source)
     assert sidecar.read_text() == "leave me here"
     assert {entry.name for entry in target.iterdir()} == {name for name, _, _ in history.values()}
-    assert schedule() == before
+    assert schedule() == after
 
     # Finish the existing partial task in qB's staging area. Its automatic
     # final move should now use the new location, without a second setLocation.

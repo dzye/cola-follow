@@ -1,4 +1,5 @@
 """Subscription migration, with a controllable in-memory qB and a real SQLite store."""
+import json
 import os
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from app.cleanup import fingerprint
 from app.clients import Problem, QB
 from app.server import Application
 from app.state import Store
@@ -126,6 +128,61 @@ class MoveTests(unittest.TestCase):
         self.assertFalse(self.qb.calls)
         self.assertFalse(self.status())
 
+    def test_preview_binds_retention_and_cleanup_snapshot(self):
+        self.job(1)
+        plan = self.action()
+        self.assertEqual(plan["retention"], "restart")
+        self.assertEqual(plan["cleanup"]["days"], 30)
+        for mode in (None, False, {}, "", "unknown"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(Problem, "清理"):
+                self.action(retention=mode)
+        for mode in ("keep", "disable"):
+            with self.assertRaisesRegex(Problem, "重新预览"):
+                self.action("start", retention=mode, token=plan["token"])
+        self.store.write("UPDATE cleanup_rules SET days=7")
+        with self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", token=plan["token"])
+        plan = self.action()
+        self.store.write("UPDATE cleanup_files SET pinned=1")
+        with self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", token=plan["token"])
+        plan = self.action(retention="keep")
+        find_many = self.qb.find_many
+
+        def concurrent_edit():
+            self.store.write("UPDATE cleanup_files SET pinned=0")
+            return find_many()
+
+        with patch.object(self.qb, "find_many", side_effect=concurrent_edit), self.assertRaisesRegex(Problem, "重新预览"):
+            self.action("start", retention="keep", token=plan["token"])
+        self.assertFalse(self.qb.calls)
+
+    def test_retry_inherits_confirmed_retention_and_applies_only_on_success(self):
+        self.qb.fail = self.job(1)
+        plan = self.action(retention="disable")
+        self.action("start", token=plan["token"], retention="disable")
+        self.assertEqual(self.status()["state"], "failed")
+        self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 30}])
+        self.qb.fail = None
+        self.app = Application(Store(self.root), "test", qb_factory=lambda _: self.qb)
+        with self.assertRaisesRegex(Problem, "清理"):
+            self.action("retry", retention="keep")
+        self.action("retry")
+        self.assertFalse(self.status())
+        self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 0}])
+        self.assertEqual(self.store.rows("SELECT included FROM cleanup_files"), [{"included": 0}])
+
+    def test_legacy_retry_uses_safe_default(self):
+        self.qb.fail = self.job(1)
+        self.start()
+        plan = json.loads(self.store.rows("SELECT plan FROM subscription_moves")[0]["plan"])
+        del plan["retention"]
+        self.store.write("UPDATE subscription_moves SET plan=?", (json.dumps(plan),))
+        self.qb.fail = None
+        self.action("retry")
+        self.assertFalse(self.status())
+        self.assertIsNotNone(self.store.rows("SELECT extend_until FROM cleanup_files")[0]["extend_until"])
+
     def test_path_and_task_validation(self):
         h = self.job(1)
         self.job(2)
@@ -140,6 +197,25 @@ class MoveTests(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "找不到"):
             self.action()
         self.assertFalse(self.qb.calls)
+
+    def test_submission_ownership_is_checked_even_without_cleanup_tag(self):
+        h = self.job(1)
+        owner = dict(hash=h, tag="colafollow-" + "a" * 32, added=ADDED,
+                     downloader=fingerprint(["http://offline", ""]))
+        self.store.write("UPDATE jobs SET speed_json=?", (json.dumps({"owner": owner}),))
+        with self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        self.qb.rows[h]["tags"] = owner["tag"]
+        with patch.dict(self.qb.rows[h], added_on=ADDED + 1), self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        config = self.store.config()
+        self.store.save_config({**config, "qb_url": "http://other"})
+        with self.assertRaisesRegex(Problem, "归属"):
+            self.action()
+        self.assertFalse(self.qb.calls)
+        self.store.save_config(config)
+        self.start()
+        self.assertEqual(self.qb.calls, [(h, NEW)])
 
     def test_shared_source_nested_target_and_filesystem_conflicts(self):
         h = self.job(1)
@@ -213,14 +289,36 @@ class MoveTests(unittest.TestCase):
             self.action("retry")
         with self.assertRaises(Problem):
             self.action("abandon", "/stale")
-        with patch.object(self.qb, "find_many", side_effect=AssertionError):
+        with patch.object(self.qb, "find", side_effect=Problem("下载器已离线")):
             self.action("abandon")
         self.assertFalse(self.status())
         self.assertEqual(self.qb.calls, [(h, NEW), (self.qb.fail, NEW)])
         self.assertEqual(self.store.current(self.sid)["active"], 0)
         self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
         self.assertEqual(self.store.rows("SELECT days FROM cleanup_rules"), [{"days": 0}])
-        self.assertEqual([j["actual_path"] for j in self.store.rows("SELECT * FROM jobs ORDER BY id")], [NEW, OLD])
+        rows = self.store.rows("SELECT * FROM jobs ORDER BY id")
+        self.assertEqual([j["actual_path"] for j in rows], [NEW, ""])
+        self.assertIn("未确认", rows[1]["layout_warning"])
+
+    def test_abandon_reconciles_lost_ack_and_allows_another_target(self):
+        h = self.job(1)
+        self.qb.lose_ack = True
+        self.start()
+        self.action("abandon")
+        self.assertEqual(self.store.rows("SELECT save_path,actual_path FROM jobs"),
+                         [dict(save_path=NEW, actual_path=NEW)])
+        self.qb.lose_ack = False
+        self.start("/third")
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(h, NEW), (h, "/third")])
+
+    def test_abandon_cannot_claim_readded_task(self):
+        h = self.job(1)
+        self.qb.lose_ack = True
+        self.start()
+        self.qb.rows[h]["added_on"] += 1
+        self.action("abandon")
+        self.assertEqual(self.store.rows("SELECT actual_path FROM jobs"), [dict(actual_path="")])
 
     def test_new_shared_file_appearing_mid_batch_stops_next_move(self):
         first, second = self.job(1), self.job(2)
@@ -247,6 +345,49 @@ class MoveTests(unittest.TestCase):
         with patch("app.move.time.sleep", side_effect=lambda _: self.qb.rows[h].update(progress=0)):
             self.start(OLD)
         self.assertIn("进度降低", self.status()["message"])
+
+    def test_episode_completed_mid_batch_must_still_seed_on_retry(self):
+        first, second = self.job(1), self.job(2)
+        self.qb.rows[second].update(progress=.4, state="downloading")
+        move = self.qb.set_location
+
+        def interrupted(value, path):
+            move(value, path)
+            if value == first:
+                self.qb.rows[second].update(progress=1, state="stalledUP")
+            else:
+                # This checkpoint must already be durable when qB receives the POST.
+                plan = json.loads(self.store.rows("SELECT plan FROM subscription_moves")[0]["plan"])
+                self.assertTrue(plan["tasks"][1]["seeding"])
+                self.qb.rows[second].update(state="stoppedUP")
+
+        with patch.object(self.qb, "set_location", side_effect=interrupted):
+            self.start()
+        self.assertIn("做种已停止", self.status()["message"])
+        self.app = Application(Store(self.root), "test", qb_factory=lambda _: self.qb)
+        with self.assertRaisesRegex(Problem, "做种已停止"):
+            self.action("retry")
+        self.assertEqual(self.store.current(self.sid)["save_path"], OLD)
+        self.qb.rows[second].update(state="stalledUP")
+        self.action("retry")
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(first, NEW), (second, NEW)])
+
+    def test_arrival_progress_is_also_a_floor_after_late_recheck(self):
+        h = self.job(1)
+        self.qb.rows[h].update(progress=.4, state="downloading")
+        move = self.qb.set_location
+
+        def advance(value, path):
+            move(value, path)
+            self.qb.rows[h].update(progress=.8)
+
+        with patch.object(self.qb, "set_location", side_effect=advance), \
+                patch("app.move.time.sleep", side_effect=lambda _: self.qb.rows[h].update(progress=.5)):
+            self.start()
+        self.assertIn("进度降低", self.status()["message"])
+        with self.assertRaisesRegex(Problem, "进度降低"):
+            self.action("retry")
 
     def test_lost_ack_is_reconciled_without_repeating_post(self):
         h = self.job(1)

@@ -12,6 +12,7 @@ import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool, StrictInt
 
 from .agent import AgentOperations
 from .clients import Problem
@@ -76,7 +77,7 @@ def make_mcp_app(app):
                       "作品、季号、起始方式、清晰度和目录；调用超时后先查询订阅，避免重复提交。"),
     )
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-    write_once = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+    write_once = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
     update = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 
     async def invoke(ctx, operation, target, fn):
@@ -116,28 +117,32 @@ def make_mcp_app(app):
 
     @server.tool(annotations=read_only)
     async def list_subscriptions(ctx: Context) -> dict[str, Any]:
-        """查询现有订阅、起始方式、状态和保存路径。start_mode 为 legacy 表示原起始方式未知，起始集以 start_ep 为准。"""
+        """查询订阅、起始方式、状态、路径和清理规则。cleanup.days=0 表示关闭。legacy 的起始集以 start_ep 为准。"""
         return await invoke(ctx, "list_subscriptions", "", operations.subscriptions)
 
     @server.tool(annotations=write_once)
     async def create_subscription(media_id: str, season: int, mode: Literal["future", "latest", "from"],
                                   start: int | None,
                                   resolutions: list[Literal["2160p", "1080p", "1080i", "720p", "576p", "576i", "480p", "480i"]],
-                                  directory_id: int, ctx: Context) -> dict[str, Any]:
+                                  directory_id: int, ctx: Context, cleanup_days: StrictInt = 0,
+                                  confirm_cleanup: StrictBool = False) -> dict[str, Any]:
         """创建一季订阅。先搜索、查目录并请用户确认全部参数。
 
         mode=future 只追后续更新（网页默认，不含订阅时的最新集），mode=latest 从订阅时的最新一集开始（含当前集）。
         这两种方式的 start 必须为 null。mode=from 从指定集开始（含已发布），start 为 1 至 9999 的起始集号。
         resolutions 为空数组表示不限；否则按画质由高到低选择起始集实际存在的档位并锁定整季。
         directory_id 来自 list_directories；Cola 自动创建剧名子目录。创建后可能触发下载。
+        cleanup_days 默认 0，关闭自动清理。只有用户明确同意到期删除 qBittorrent 任务和 NAS 文件时，
+        才可设置 1 至 3650 天并传 confirm_cleanup=true。暂停追更不会暂停清理。
         """
         target = f"{media_id[:160]} / 第 {season} 季"
-        fn = partial(operations.create, media_id, season, mode, start, resolutions, directory_id)
+        fn = partial(operations.create, media_id, season, mode, start, resolutions, directory_id,
+                     cleanup_days, confirm_cleanup)
         return await invoke(ctx, "create_subscription", target, fn)
 
     @server.tool(annotations=update)
     async def pause_subscription(subscription_id: int, ctx: Context) -> dict[str, Any]:
-        """暂停一个现有订阅；subscription_id 来自 list_subscriptions。"""
+        """暂停追更。已启用的自动清理仍会执行。subscription_id 来自 list_subscriptions。"""
         return await invoke(ctx, "pause_subscription", str(subscription_id),
                             partial(operations.change_subscription, subscription_id, "pause"))
 

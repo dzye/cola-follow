@@ -71,6 +71,8 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(wrong_season.isError)
                     created = await session.call_tool("create_subscription", args)
                     self.assertFalse(created.isError, str(created))
+                    self.assertEqual(created.structuredContent["cleanup"]["days"], 0)
+                    self.assertIn("自动清理已关闭", created.structuredContent["message"])
                     self.assertEqual(created.structuredContent["save_path"], "/downloads/番剧/测试剧_第一季")
                     duplicate = await session.call_tool("create_subscription", args)
                     self.assertTrue(duplicate.isError)
@@ -78,6 +80,7 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(listed.structuredContent["subscriptions"]), 1)
                     sub = listed.structuredContent["subscriptions"][0]
                     self.assertEqual(sub["start_mode"], "from")
+                    self.assertEqual(sub["cleanup"]["days"], 0)
                     self.assertEqual(sub["start_ep"], 1)
                     sub_id = sub["id"]
                     self.assertFalse((await session.call_tool("pause_subscription", {"subscription_id": sub_id})).isError)
@@ -89,6 +92,27 @@ class MCPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(row["operation"] == "create_subscription" for row in history), 3)
         self.assertEqual(sum(row["operation"] == "create_subscription" and row["success"] for row in history), 1)
         self.assertTrue(all(row["name"] == "Hermes" for row in history))
+
+    async def test_cleanup_needs_explicit_confirmation_and_pause_reports_policy(self):
+        self.store.cache_agent_media([MEDIA])
+        args = {"media_id": MEDIA["media_id"], "season": 1, "mode": "from", "start": 1,
+                "resolutions": [], "directory_id": 0, "cleanup_days": 7}
+        async with self.asgi.inner.router.lifespan_context(self.asgi.inner):
+            async with streamable_http_client("http://cola/mcp", http_client=self.http) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    for changes in ({}, {"confirm_cleanup": False}, {"confirm_cleanup": True, "cleanup_days": -1},
+                                    {"confirm_cleanup": True, "cleanup_days": 3651}):
+                        result = await session.call_tool("create_subscription", {**args, **changes})
+                        self.assertTrue(result.isError, changes)
+                    self.assertFalse(self.store.dashboard()["subscriptions"])
+                    created = await session.call_tool("create_subscription", {**args, "confirm_cleanup": True})
+                    self.assertFalse(created.isError, str(created))
+                    self.assertEqual(created.structuredContent["cleanup"]["days"], 7)
+                    paused = await session.call_tool("pause_subscription", {"subscription_id": created.structuredContent["id"]})
+                    self.assertIn("自动清理仍会", paused.structuredContent["message"])
+                    listed = await session.call_tool("list_subscriptions", {})
+                    self.assertEqual(listed.structuredContent["subscriptions"][0]["cleanup"]["days"], 7)
 
     async def test_latest_mode_and_start_validation(self):
         self.store.cache_agent_media([MEDIA])
