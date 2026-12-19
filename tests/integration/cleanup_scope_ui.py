@@ -1,4 +1,4 @@
-"""Exercise cleanup scope in the subscription form, dashboard, and move preview.
+"""Exercise search pagination and cleanup scope in the subscription form, dashboard, and move preview.
 Run with PYTHONPATH=. python tests/integration/cleanup_scope_ui.py [output-folder] [widths...].
 """
 import os
@@ -13,6 +13,67 @@ from playwright.sync_api import expect, sync_playwright
 
 from app.server import ColaServer, Handler
 from cleanup_ui import close_details, fixture, open_details
+
+
+def check_search_pages(app, page, tap, shot):
+    loc = page.locator
+    query = loc("#query input")
+    titles = loc("#results .result strong")
+    submit = "#search-form wa-button"
+
+    def media_page(params, number, size):
+        # A whole remote page may disappear after local TV / anime filtering.
+        category = {1: "tv", 2: "movie", 3: "anime"}[number]
+        items = [{"media": {"category": category, "media_id": f"test-{number}-{i}",
+                            "title": f"{params['q']} {number}-{i}", "series": {"season_number": 1}}}
+                 for i in range(1, (size if number < 3 else 2) + 1)]
+        return {"items": items, "total_pages": 3}
+
+    def verify(term, number):
+        expect(loc("#pager")).to_be_visible()
+        expect(loc("#page-number")).to_have_text(f"{number} / 3")
+        expect(loc("#prev")).to_have_js_property("disabled", number == 1)
+        expect(loc("#next")).to_have_js_property("disabled", number == 3)
+        expect(query).to_have_value(term)
+        count = {1: 25, 2: 0, 3: 2}[number]
+        expect(titles).to_have_count(count)
+        if count:
+            expect(titles.first).to_have_text(f"{term} {number}-1")
+        else:
+            expect(loc("#search-msg")).to_contain_text("本页没有可订阅")
+        assert loc("#pager").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        assert loc("#pager wa-button").evaluate_all("els => els.every(el => el.offsetHeight >= 44)")
+
+    page.reload(wait_until="networkidle")
+    with patch.object(app.site_factory, "page", side_effect=media_page):
+        tap("#add")
+        query.fill("山海")
+        tap(submit)
+        verify("山海", 1)
+        tap("#next")
+        verify("山海", 2)
+        shot("empty-search-page")
+        tap("#next")
+        verify("山海", 3)
+        tap("#results .result:last-child")
+        expect(loc("#chosen-title")).to_have_text("山海 3-2")
+        tap("#back")
+        verify("山海", 3)
+        shot("last-search-page")
+        tap("#prev")
+        verify("山海", 2)
+        query.fill("新剧")
+        expect(loc("#pager")).to_be_hidden()
+        tap(submit)
+        verify("新剧", 1)
+        tap("#next")
+        verify("新剧", 2)
+        tap("#dialog [part~=close-button]")
+        expect(loc("#dialog dialog[open]")).to_have_count(0)
+    tap("#add")
+    expect(query).to_have_value("")
+    expect(loc("#pager")).to_be_hidden()
+    expect(titles).to_have_count(0)
 
 
 def check(browser, width, output):
@@ -75,7 +136,7 @@ def check(browser, width, output):
             expect(loc("#move-dialog")).to_be_hidden()
             assert not app.store.moving(1) and app.store.current(1)["save_path"] == original
 
-            tap("#add")
+            check_search_pages(app, page, tap, shot)
             # Changing the query invalidates both visible and in-flight results.
             delayed = []
             page.route("**/api/search", lambda route: delayed.append(route), times=1)
@@ -89,6 +150,7 @@ def check(browser, width, output):
             expect(loc(".result")).to_have_count(0)
             tap("#search-form wa-button")
             expect(loc(".result")).to_have_count(1)
+            expect(loc("#pager")).to_be_hidden()
             loc("#query input").fill("新关键词")
             expect(loc(".result")).to_have_count(0)
             loc("#query input").fill("山海情")

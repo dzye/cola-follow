@@ -38,9 +38,8 @@ def manual_pack(app):
     return release
 
 
-def populate(store):
-    # Keep the three original completed episodes and their owner beyond the first 50 rows.
-    for n in range(1, 53):
+def populate(store, numbers):
+    for n in numbers:
         series, season = (n + 1) // 2, 1 + (n - 1) % 2
         title = f"云海纪行 {series:02d}"
         if n == 52:
@@ -62,7 +61,8 @@ def check(browser, width, output):
         root = Path(tmp).resolve()
         os.environ["COLA_MEDIA_ROOT"] = str(root)
         app = fixture(root)
-        populate(app.store)
+        # Start with 18 jobs so the last page has eight rows, as on an upgraded NAS.
+        populate(app.store, range(1, 16))
         release = manual_pack(app)
         server = ColaServer(("127.0.0.1", 0), Handler)
         server.application = app
@@ -86,6 +86,26 @@ def check(browser, width, output):
         def tap(selector):
             target = loc(selector)
             target.tap() if mobile else target.click()
+
+        def verify_page(name, number, ids):
+            rows, key = (jobs, "job") if name == "history" else (subs, "sub")
+            expect(rows).to_have_count(len(ids))
+            expect(rows.first).to_have_attribute(f"data-{key}-id", str(ids[0]))
+            actual = rows.evaluate_all("(rows, key) => rows.map(el => Number(el.dataset[key]))", key + "Id")
+            assert actual == list(ids), (name, number, actual, ids)
+            pager = loc(f"#{name} + .list-pager")
+            expect(pager.locator('[aria-current="page"]')).to_have_text(str(number))
+            expect(pager.locator(".page-total")).to_have_text(f"{number} / {2 if name == 'history' else 6}")
+
+        def select_page(name, number, ids):
+            # The narrow layout shows a count between two arrows instead of numeric buttons.
+            numeric = f'#{name} + .list-pager wa-button[aria-label="第 {number} 页"]'
+            arrow = f"#{name}-{'next' if number == 2 else 'prev'}"
+            start = len(queries)
+            tap(arrow if mobile and not loc(numeric).is_visible() else numeric)
+            verify_page(name, number, ids)
+            assert any(q[name] == {"page": number, "page_size": 10, "query": ""}
+                       for q in queries[start:]), queries[start:]
 
         def search(name, value):
             field = loc(f"#{name}-query input")
@@ -122,7 +142,32 @@ def check(browser, width, output):
             loc("#password input").fill("only-for-tests")
             tap("#login-form wa-button")
             expect(subs).to_have_count(10)
-            expect(subs.first).to_have_attribute("data-sub-id", "53")
+            # Reuse the session without touching either search field. A fresh login calls
+            # reset() and masks the null value Web Awesome gives an untouched search box.
+            page.reload(wait_until="networkidle")
+            navigate(page, "downloads", mobile)
+            expect(loc("#history-count")).to_have_text("18")
+            verify_page("history", 1, range(18, 8, -1))
+            select_page("history", 2, range(8, 0, -1))
+            expect(loc("#history-next")).to_have_js_property("disabled", True)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/dashboard")) as poll:
+                pass  # Wait for the next automatic refresh without interacting with the page.
+            assert poll.value.request.post_data_json["history"]["page"] == 2
+            assert [job["id"] for job in poll.value.json()["history"]] == list(range(8, 0, -1))
+            verify_page("history", 2, range(8, 0, -1))
+            layout("downloads-second-page")
+            select_page("history", 1, range(18, 8, -1))
+            expect(loc("#history-prev")).to_have_js_property("disabled", True)
+
+            # Keep the three original completed episodes and their owner beyond the first 50 rows.
+            populate(app.store, range(16, 53))
+            # Page two warmed the three individual qB statuses. Start the manual
+            # pack scenario with a cold cache so it still tests the initial check.
+            with app.tracker.download_lock:
+                app.tracker.download_cache.clear()
+            page.reload(wait_until="networkidle")
+            select_page("subscriptions", 2, range(43, 33, -1))
+            select_page("subscriptions", 1, range(53, 43, -1))
             layout("subscriptions")
             search("subscriptions", "%_")
             expect(subs).to_have_count(1)
@@ -216,6 +261,19 @@ def check(browser, width, output):
             expect(jobs.first).to_have_attribute("data-job-id", "35")
             assert any(q["history"]["page"] == 2 and q["history"].get("page_size", q.get("page_size")) == 20
                        for q in queries)
+            # A page-size change must work as the first action on a restored list too.
+            page.reload(wait_until="networkidle")
+            tap("#subscriptions + .list-pager wa-select [part=combobox]")
+            tap('#subscriptions + .list-pager wa-option[value="50"]')
+            expect(subs).to_have_count(50)
+            tap("#subscriptions-next")
+            expect(subs).to_have_count(3)
+            expect(subs.first).to_have_attribute("data-sub-id", "3")
+            expect(loc("#subscriptions-next")).to_have_js_property("disabled", True)
+            navigate(page, "downloads", mobile)
+            expect(jobs).to_have_count(10)
+            assert any(q["subscriptions"] == {"page": 2, "page_size": 50, "query": ""}
+                       and q["history"]["page_size"] == 10 for q in queries)
             assert not errors, errors
             print(width, "paged lists PASS", flush=True)
         except Exception:

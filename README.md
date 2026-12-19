@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.9.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.9.1`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -296,10 +296,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.9.0
+docker pull mikey9302/cola-follow:1.9.1
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.9.0 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.9.1 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -333,6 +333,7 @@ docker build -t cola-follow:mcp-dev .
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.9.1 | 修复已登录时刷新页面后，未输入搜索词就无法在「下载记录」和「我的订阅」翻页或切换每页条数的问题。 |
 | 1.9.0 | 订阅按本季已下载的集号去重，计入可核实的手动合集。详情列出已下载的集号，未完成和已清理的集数不计入。 |
 | 1.8.0 | 迁移订阅时可勾选手动下载的合集、跳过已缺失的历史任务，或仅修改后续下载目录。手动合集按已选集数去重，不纳入自动清理。 |
 | 1.7.0 | 合集只下载缺集，支持逐集查看进度和清理。订阅与下载记录分开搜索和分页，详情可修改清理规则。参数设置与连接设置增加分类页签。 |

@@ -1231,6 +1231,8 @@ function dashboardList(name, label, placeholder) {
   const total = pager.querySelector(".page-total");
   const count = heading.querySelector(".count");
   const params = {page: 1, page_size: 10, query: ""};
+  // An untouched wa-input can be null when a saved session skips the login reset.
+  const searchText = () => (query.value ?? "").trim();
   let timer, composing = false, pagerKey = "";
   filter.setAttribute("aria-label", label);
   query.id = name + "-query";
@@ -1245,8 +1247,9 @@ function dashboardList(name, label, placeholder) {
 
   async function load(page, jump = false) {
     clearTimeout(timer);
-    params.page = query.value.trim() === params.query ? Math.max(1, page) : 1;
-    params.query = query.value.trim();
+    const text = searchText();
+    params.page = text === params.query ? Math.max(1, page) : 1;
+    params.query = text;
     params.page_size = Number(size.value);
     list.setAttribute("aria-busy", "true");
     try {
@@ -1262,7 +1265,7 @@ function dashboardList(name, label, placeholder) {
   function searchLater() {
     clear.hidden = !query.value;
     clearTimeout(timer);
-    if (!composing && query.value.trim() !== params.query) timer = setTimeout(() => load(1), 300);
+    if (!composing && searchText() !== params.query) timer = setTimeout(() => load(1), 300);
   }
   query.addEventListener("compositionstart", () => { composing = true; clearTimeout(timer); });
   query.addEventListener("compositionend", () => { composing = false; searchLater(); });
