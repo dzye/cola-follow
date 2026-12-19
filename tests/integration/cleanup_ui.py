@@ -189,6 +189,21 @@ def check(browser, width, output):
             expect(loc("#subscriptions .sub")).to_be_visible()
             expect(loc("#history")).to_be_hidden()
             shot("home")
+            # On a restored session, exercise the original buttons before editing any fields.
+            tap("#subscriptions [data-sub-action=pause]")
+            expect(loc("#subscriptions .chip")).to_have_text("已暂停")
+            expect(loc("#check")).to_have_js_property("disabled", True)
+            assert not app.store.current(1)["active"]
+            page.reload(wait_until="networkidle")
+            tap("#subscriptions [data-sub-action=resume]")
+            expect(loc("#subscriptions .chip")).to_have_text("追更中")
+            expect(loc("#check")).to_have_js_property("disabled", False)
+            assert app.store.current(1)["active"]
+            app.tracker.wake.clear()
+            tap("#check")
+            expect(loc("#toast")).to_have_text("已安排检查")
+            assert app.tracker.wake.is_set()
+            expect(loc("#check")).to_have_js_property("disabled", False)
             navigate(page, "downloads", mobile)
             expect(loc("#home")).to_be_hidden()
             expect(loc("#check:visible, #add:visible, [data-sub-action]:visible")).to_have_count(0)
@@ -208,12 +223,19 @@ def check(browser, width, output):
             close_details(page, mobile)
             navigate(page, "home", mobile)
             expect(loc("#downloads")).to_be_hidden()
+            page.reload(wait_until="networkidle")
             detail = open_details(page, mobile, sub=1)
             plan = detail.locator(".cleanup-info")
             expect(plan).to_contain_text("每集保留 30 天")
             shot("subscription-detail")
             edit_rules_from_details()
             shot("manage")
+            # Accept the defaults as-is through the preview, then back out.
+            tap("#cleanup-save")
+            expect(loc("#confirm-accept")).to_have_text("确认保存")
+            tap("#confirm-cancel")
+            expect(loc("#confirm-dialog dialog[open]")).to_have_count(0)
+            expect(loc("#cleanup-save")).to_have_js_property("disabled", False)
             choose("#cleanup-form", "7")
             loc("#cleanup-form .cleanup-keep input").fill("2")
             tap("#cleanup-history")
@@ -245,6 +267,7 @@ def check(browser, width, output):
             assert [j["cleanup"]["state"] for j in items()] == ["protected", "scheduled", "scheduled"]
             close_details(page, mobile)
             expect(loc("#subscriptions .sub")).to_be_visible()
+            page.reload(wait_until="networkidle")
             manage()
             expect(loc("#cleanup-form .cleanup-custom input")).to_have_value("42")
             action = '#cleanup-items [data-job-id="1"] [data-cleanup-action='
@@ -256,6 +279,7 @@ def check(browser, width, output):
             expect(loc(action + "extend]")).to_be_visible()
             original = items()[-1]["cleanup"]["due_at"]
             tap(action + "extend]")
+            expect(loc("#extend-days input")).to_have_value("7")
             loc("#extend-days input").fill("5")
             tap("#confirm-accept")
             expect(loc("#cleanup-msg")).to_contain_text("延期 5 天")
@@ -307,6 +331,37 @@ def check(browser, width, output):
             subs = app.dashboard()["subscriptions"]
             assert [s["cleanup"]["days"] for s in subs] == [7, 0]
             assert subs[0]["cleanup"]["seed_hours"] == 8
+            # Removing the test subscription must not discard the local job history.
+            page.reload(wait_until="networkidle")
+            detail = open_details(page, mobile, sub=1)
+            remove = "#details-dialog [data-sub-action=remove]"
+            tap(remove)
+            expect(loc("#confirm-message")).to_contain_text("已下载的文件和记录会保留")
+            tap("#confirm-cancel")
+            expect(loc("#confirm-dialog dialog[open]")).to_have_count(0)
+            expect(detail.locator("dialog[open]")).to_be_visible()
+            assert app.store.current(1)
+            # A concurrent move can block removal. Keep the error and retry in this dialog.
+            tap(remove)
+            with patch.object(app.store, "moving", return_value=True):
+                with page.expect_response("**/api/subscription") as blocked:
+                    tap("#confirm-accept")
+            assert blocked.value.status == 409
+            expect(detail.locator("#details-msg")).to_have_text("请先完成该订阅的目录迁移")
+            expect(loc(remove)).to_have_js_property("disabled", False)
+            assert app.store.current(1)
+            shot("remove-blocked")
+            errors.remove((409, blocked.value.url))
+            for error in list(errors):
+                if isinstance(error, str) and error.startswith("Failed to load resource: the server responded with a status of 409"):
+                    errors.remove(error)
+            tap(remove)
+            tap("#confirm-accept")
+            expect(loc("#subscriptions .sub")).to_have_count(1)
+            expect(loc("#subscriptions .sub")).to_contain_text("山海情")
+            assert not app.store.current(1)
+            navigate(page, "downloads", mobile)
+            expect(loc("#history .record")).to_have_count(3)
             assert not errors, errors
             print(width, "PASS", flush=True)
         except Exception:

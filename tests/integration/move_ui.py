@@ -191,6 +191,16 @@ def check(browser, width, output, *, abandon=False, manual=False):
                 expect(choices.last).to_have_js_property("checked", False)
                 return items[0], items[1]
 
+            # Find and reset manual candidates before changing the original
+            # path. Switching scopes must discard the previous selection.
+            select_manual()
+            tap("#move-future")
+            expect(choices).to_have_count(0)
+            tap("#move-existing")
+            expect(loc("#move-find")).to_be_visible()
+            expect(loc("#move-skip-missing")).to_have_js_property("checked", False)
+            expect(loc("#move-path input")).to_have_value(original)
+            assert not calls
             future = "/downloads/后续新集"
             loc("#move-path input").fill(future)
             with page.expect_response("**/api/move") as missing:
@@ -301,6 +311,7 @@ def check(browser, width, output, *, abandon=False, manual=False):
             loc("#password input").fill("only-for-tests")
             tap("#login-form wa-button")
             expect(loc("#history .record")).to_have_count(4)
+            page.reload(wait_until="networkidle")
             expect(loc(end)).to_be_hidden()
             open_move()
             if manual:
@@ -308,6 +319,12 @@ def check(browser, width, output, *, abandon=False, manual=False):
                 assert not errors, errors
                 print(width, "manual & future PASS", flush=True)
                 return
+            with page.expect_response("**/api/move") as unchanged:
+                tap("#move-preview")
+            assert unchanged.value.status == 400
+            errors.remove((400, unchanged.value.url))
+            expect(loc("#move-msg")).to_contain_text("新目录与当前目录相同")
+            assert not calls
             tap("#move-picker [part=combobox]")
             tap('#move-picker wa-option[value="dir-1"]')
             expect(loc("#move-path input")).to_have_value("/downloads/精选/" + qb.dest.name)

@@ -95,6 +95,7 @@ def check(browser, width, out):
             loc("#password input").fill("test")
             tap("#login-form wa-button")
             expect(loc("#subscriptions .sub")).to_be_visible()
+            page.reload(wait_until="networkidle")
             navigate(page, "downloads", mobile)
             expect(loc("#history .record")).to_have_count(2)
             for n, percent in ((2, "75.0"), (3, "25.0")):
@@ -103,6 +104,10 @@ def check(browser, width, out):
                 expect(record(n).get_by_role("progressbar")).to_have_attribute("aria-valuenow", percent)
                 expect(record(n).locator(".download-progress-value")).to_have_text(percent + "%")
             shot("progress")
+            detail = open_details(page, mobile, job=fixture.jobs[2])
+            expect(detail).to_contain_text("75.0%")
+            expect(detail.locator("[data-cleanup-action=delete]")).not_to_be_visible()
+            close_details(page, mobile)
 
             fixture.task.update(progress=1, state="stalledUP")
             fixture.manifest[1]["progress"] = fixture.manifest[2]["progress"] = 1
@@ -144,6 +149,10 @@ def check(browser, width, out):
             close_details(page, mobile)
             expect(record(2)).to_contain_text("已清理")
             expect(record(3)).to_contain_text("已完成")
+            page.reload(wait_until="networkidle")
+            if not loc("#downloads").is_visible():
+                navigate(page, "downloads", mobile)
+            expect(record(2)).to_contain_text("已清理")
             detail = open_details(page, mobile, job=fixture.jobs[3])
             expect(detail).to_contain_text("E03.mkv")
             expect(detail).to_contain_text("已停止做种")

@@ -17,12 +17,12 @@ from cleanup_ui import Downloads, Site
 
 def check(browser, width, output):
     mobile = width <= 800
-    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, COLA_BROWSE_ROOT="",
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ADMIN_PASSWORD="", COLA_BROWSE_ROOT="",
                                                           COLA_MEDIA_ROOT="", COLA_QB_ROOT=""):
         root = Path(tmp).resolve()
         store = Store(root / "state")
-        config = {"api_key": "offline", "qb_url": Downloads.base, "save_path": "/downloads", "interval": 15}
-        store.save_config(config)
+        config = {"api_key": "offline", "qb_url": Downloads.base, "save_path": "/downloads",
+                  "interval": 15, "qb_user": "", "qb_pass": ""}
         store.add_directory("常用", "/downloads/电视剧")
         presets = store.directories()
         qb = Downloads(root)
@@ -40,6 +40,8 @@ def check(browser, width, output):
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.on("response", lambda r: errors.append((r.status, r.url)) if r.status >= 400 else None)
         loc = page.locator
+        key = loc("#settings-form [name=api_key] input")
+        qb_password = loc("#settings-form [name=qb_pass] input")
         interval = loc("#settings-form [name=interval] input")
         path = loc("#settings-form [name=save_path] input")
         password = loc("#password-form [name=current_password] input")
@@ -51,10 +53,10 @@ def check(browser, width, output):
             target = loc(selector)
             target.tap() if mobile else target.click()
 
-        def login():
-            loc("#password input").fill("only-for-tests")
+        def login(view="home", value="only-for-tests"):
+            loc("#password input").fill(value)
             tap("#login-form wa-button")
-            expect(loc("#home")).to_be_visible()
+            expect(loc("#" + view)).to_be_visible()
 
         def navigate(button):
             if mobile:
@@ -90,9 +92,37 @@ def check(browser, width, output):
             assert response.value.request.post_data_json == {"action": "revoke", "id": expected_id}
             expect(rows).to_have_count(len(store.agent_tokens()))
 
+        def folder_help(button):
+            tap(button)
+            expect(loc("#folder-setup")).to_be_visible()
+            tap("#folder-cancel")
+            expect(loc("#folder-dialog dialog[open]")).to_have_count(0)
+
         try:
             page.goto(f"http://127.0.0.1:{server.server_port}", wait_until="networkidle")
-            login()
+            login("settings")
+            # Restoring the session skips the form resets done by the login screen.
+            page.reload(wait_until="networkidle")
+            active_tab("connection")
+            tap("#save-settings")
+            expect(key).to_be_focused()
+            assert not store.config()
+            key.fill(config["api_key"])
+            loc("#settings-form [name=qb_url] input").fill(config["qb_url"])
+            path.fill(config["save_path"])
+            tap("#save-settings")
+            expect(loc("#home")).to_be_visible()
+            assert store.config() == config
+            page.reload(wait_until="networkidle")
+            expect(loc("#home")).to_be_visible()
+            navigate("settings")
+            expect(key).to_have_value("")
+            tap("#save-settings")
+            expect(loc("#home")).to_be_visible()
+            assert store.config() == config
+
+            page.reload(wait_until="networkidle")
+            expect(loc("#home")).to_be_visible()
             if mobile:
                 tap("#nav-toggle")
                 expect(loc("#main-nav")).to_be_visible()
@@ -105,6 +135,7 @@ def check(browser, width, output):
             expect(loc("#password-form")).to_be_hidden()
             expect(loc("#agent-panel")).to_be_hidden()
             screenshot("connection")
+            folder_help("#browse-default")
             if not mobile:
                 loc("#tab-connection").focus()
                 for keypress, tab in [("ArrowLeft", "agent"), ("ArrowRight", "connection"),
@@ -120,11 +151,29 @@ def check(browser, width, output):
             expect(interval).to_have_value("37")
             navigate("parameters")
             active_tab("directories")
+            folder_help("#browse-preset")
+            tap("#directory-submit")
+            name = loc("#directory-form [name=name] input")
+            expect(name).to_be_focused()
+            name.fill("新目录")
+            preset.fill("/downloads/新目录")
+            tap("#directory-submit")
+            row = loc("#directory-list .directory-item").filter(has_text="新目录")
+            expect(row).to_be_visible()
+            tap('#directory-list .directory-item:has-text("新目录") wa-button:has-text("编辑")')
+            preset.fill("/downloads/已修改")
+            tap("#directory-submit")
+            expect(row).to_contain_text("/downloads/已修改")
+            tap('#directory-list .directory-item:has-text("新目录") wa-button:has-text("删除")')
+            tap("#confirm-accept")
+            expect(row).to_have_count(0)
+            assert store.directories() == presets
             tap('#directory-list wa-button:has-text("编辑")')
             expect(preset).to_have_value(presets[0]["path"])
             preset.fill("/downloads/草稿")
             tap("#tab-folder-start")
             active_tab("folder-start")
+            folder_help("#folder-start-edit")
             tap("#tab-directories")
             active_tab("directories")
             expect(preset).to_have_value("/downloads/草稿")
@@ -136,12 +185,20 @@ def check(browser, width, output):
             tap("#tab-password")
             active_tab("password")
             screenshot("password")
+            tap("#password-form wa-button")
+            expect(password).to_be_focused()
             password.fill("unsubmitted-value")
 
             # Token labels can repeat. Revoking the older token must leave the new one available.
             tap("#tab-agent")
             active_tab("agent")
             screenshot("agent")
+            tap("#agent-audit-toggle")
+            expect(loc("#agent-audit-list")).to_be_visible()
+            tap("#agent-audit-toggle")
+            expect(loc("#agent-audit-list")).to_be_hidden()
+            tap("#agent-token-submit")
+            expect(loc("#agent-token-form [name=name] input")).to_be_focused()
             loc("#agent-token-form [name=name] input").fill("同名测试")
             tap("#agent-token-submit")
             expect(rows).to_have_count(2)
@@ -161,8 +218,6 @@ def check(browser, width, output):
             active_tab("connection")
             expect(interval).to_have_value("37")
             expect(path).to_have_value("/downloads/未提交")
-            key = loc("#settings-form [name=api_key] input")
-            qb_password = loc("#settings-form [name=qb_pass] input")
             key.fill("unsaved-test-key")
             qb_password.fill("unsaved-test-pass")
             tap("#tab-password")
@@ -206,6 +261,21 @@ def check(browser, width, output):
             expect(loc("#home")).to_be_visible()
             expect(loc("#schedule")).to_contain_text("40 分钟")
             assert store.config()["interval"] == 40
+
+            page.reload(wait_until="networkidle")
+            navigate("settings")
+            tap("#tab-password")
+            password.fill("only-for-tests")
+            replacement = "changed-for-tests"
+            for field in ("new_password", "confirm_password"):
+                loc(f"#password-form [name={field}] input").fill(replacement)
+            tap("#password-form wa-button")
+            expect(loc("#password-msg")).to_contain_text("管理密码已更新")
+            expect(password).to_have_value("")
+            page.reload(wait_until="networkidle")
+            expect(loc("#home")).to_be_visible()
+            navigate("logout")
+            login(value=replacement)
             assert not errors, errors
             print(width, "PASS", flush=True)
         except Exception:

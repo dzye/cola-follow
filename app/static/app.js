@@ -917,7 +917,12 @@ function subButton(id, action, label) {
       "已移至 " + sub.move.save_path + " 的文件会留在原地。qBittorrent 已接收的移动操作不会撤回，历史文件位置以下载器为准。",
       "本季将暂停追更并关闭自动清理。请核对文件位置后再恢复。"
     ].join("\n"), "结束迁移"))) return;
-    if (action === "remove" && !(await confirmAction("移除订阅", "移除《" + sub.title + "》第 " + sub.season + " 季的订阅？后续清理计划将取消，已下载的文件和记录会保留。", "移除订阅"))) return;
+    const detail = action === "remove" ? activeDetails : null;
+    if (action === "remove") {
+      if (!(await confirmAction("移除订阅", "移除《" + sub.title + "》第 " + sub.season + " 季的订阅？后续清理计划将取消，已下载的文件和记录会保留。", "移除订阅"))) return;
+      if (!detail || detail !== activeDetails) return;
+      formMessage("details-msg", "正在移除订阅…");
+    }
     const focused = document.activeElement === button;
     button.disabled = true;
     button.dataset.busy = "true";
@@ -928,13 +933,19 @@ function subButton(id, action, label) {
         return;
       }
       await api("subscription", {id, action});
-      if (action === "remove") detailsDialog.open = false;
+      if (detail && detail === activeDetails) detailsDialog.open = false;
       await refreshDashboard();
       if (action === "pause" && sub.cleanup?.days) notify("已暂停追更。保留规则未改变，可在「管理」中关闭清理。");
     }
-    catch (e) { notify(e.message); }
-    finally {
+    catch (e) {
+      if (detail && detail === activeDetails && detailsDialog.open) {
+        formMessage("details-msg", e.message, true);
+        byId("details-msg").scrollIntoView({block: "nearest"});
+      } else notify(e.message);
+    } finally {
       delete button.dataset.busy;
+      // The remove button belongs to the dialog, outside the list refreshed below.
+      if (detail) button.disabled = false;
       if (dashboard) drawSubscriptions(dashboard.subscriptions, !!lists.subscriptions.params.query);
       await button.updateComplete;
       if (focused && button.isConnected && document.activeElement === document.body) button.focus({preventScroll: true});
