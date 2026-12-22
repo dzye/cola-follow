@@ -72,7 +72,14 @@ def group_packs(jobs, rows):
     return grouped
 
 
+def retry_folder(path):
+    name = PurePosixPath(path).name
+    return name if re.fullmatch(r"cola-retry-[0-9a-f]{32}", name) else ""
+
+
 def destination(task, target):
+    if task.get("retry_folder"):
+        return directory(str(PurePosixPath(target) / task["retry_folder"]))
     if "pack" not in task:
         return target
     return directory(str(PurePosixPath(target) / task["tag"]))
@@ -243,10 +250,11 @@ def check_conflicts(qb, rows, tasks, target, known=None):
     owned, paths, inspected = set(), set(), {}
     reserved, tags = {}, {}
     for task in tasks:
-        if "pack" not in task:
+        if "pack" not in task and not task.get("retry_folder"):
             continue
         dest = destination(task, target)
-        tags[task["tag"]] = task["hash"]
+        if "pack" in task:
+            tags[task["tag"]] = task["hash"]
         for path in {task["source"], dest}:
             normalized = key(path)
             if any(normalized == p or normalized.startswith(p + "/") or p.startswith(normalized + "/")
@@ -255,7 +263,7 @@ def check_conflicts(qb, rows, tasks, target, known=None):
             reserved[normalized] = task["hash"]
         if task["source"] != dest:
             # Never merge with an unrelated directory, even if no video name collides.
-            check_dest(qb, target, [[task["tag"], 0, True]], inspected)
+            check_dest(qb, target, [[task.get("retry_folder") or task["tag"], 0, True]], inspected)
 
     def check_reserved(value, path):
         if not reserved:

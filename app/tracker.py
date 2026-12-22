@@ -12,6 +12,7 @@ from .clients import Cola, Problem, QB, info_hash
 from .cleanup import Cleanup
 from .episodes import coverage, format_episodes, linked_season, number, published_time
 from .metainfo import verify_torrent
+from .move_guard import retry_folder
 
 
 RESOLUTIONS = ("", "2160p", "1080p", "1080i", "720p", "576p", "576i", "480p", "480i")
@@ -632,6 +633,8 @@ class Tracker:
                 pack_meta.check_single(data, job["season"], int(job["label"]))
             else:
                 raise Problem("旧版待提交合集需重新核对选集", "scope_mismatch")
+            if not job["prepare_new"] and job["save_path"] != sub["save_path"] and retry_folder(job["save_path"]):
+                pack_download.check_fresh_path(job["save_path"])
             # Claim only this subscription's live reservation. A removal and a
             # new scan may have released it while the torrent was in flight.
             job["tried"] = time.time()
@@ -884,6 +887,36 @@ class Tracker:
         if hasattr(qb, "find_many") and (candidates or pending_singles):
             inventory = qb.find_many()
             present = set(inventory)
+        # A retained bad task can still be seeding. Ignore only its rejected
+        # episodes when calculating coverage, never modify its file selection.
+        rejected_ids, rejected_hashes, retry_numbers = {}, {}, set()
+        for bad in self.store.rejected(sub["id"]):
+            retry_numbers.add(bad["n"])
+            rejected_ids.setdefault(bad["torrent_id"], set()).add(bad["n"])
+            value = info_hash(bad["hash"])
+            rejected_hashes.setdefault(value, set()).add(bad["n"])
+            task = (inventory or {}).get(value, {})
+            for key in ("hash", "infohash_v1", "infohash_v2"):
+                alias = info_hash(task.get(key))
+                if alias.strip("0"):
+                    rejected_hashes.setdefault(alias, set()).add(bad["n"])
+
+        def excluded(release):
+            value = info_hash(release.get("info_hash"))
+            return rejected_ids.get(release["id"], set()) | rejected_hashes.get(value, set())
+
+        def usable(nums, release):
+            if not retry_numbers.intersection(nums):
+                return True
+            if nums <= excluded(release):
+                return False
+            try:
+                torrent_hash(release)
+            except Problem as exc:
+                errors.append(f"无法核对第 {format_episodes(nums)} 集的资源：{exc}")
+                return False
+            return not nums <= excluded(release)
+
         if present:
             for nums, release in observed_releases:
                 if max(nums) < start:
@@ -902,7 +935,7 @@ class Tracker:
                         selected = pack_meta.selected_episodes(qb.files(value), sub["season"], nums)
                     except Problem:
                         pass  # An unreadable file list could still contain all declared episodes.
-                selected_by_hash.setdefault(value, set()).update(selected)
+                selected_by_hash.setdefault(value, set()).update(selected - excluded(release))
         # Only reuse hashes from this work's listings or normal scan. Older packs
         # may predate the start episode. Do not fetch extra site details for them.
         if direct_packs and hasattr(qb, "find_many"):
@@ -916,7 +949,8 @@ class Tracker:
                 value = info_hash(release.get("info_hash"))
                 if value.strip("0") and value in inventory:
                     canonical = info_hash(inventory[value].get("hash")) or value
-                    if packs.setdefault(canonical, nums) != nums:
+                    visible = nums - excluded(release)
+                    if packs.setdefault(canonical, visible) != visible:
                         ambiguous.add(canonical)
             self.store.observe_packs(sub, {k: v for k, v in packs.items() if k not in ambiguous})
         owners = {}
@@ -943,6 +977,11 @@ class Tracker:
                 continue
             dispatch(job)
         known = self.store.covered(sub)
+        if retry_numbers:
+            candidates = [(nums, release) for nums, release in candidates if usable(nums, release)]
+
+        def needed(nums, release):
+            return {n for n in nums if n >= start} - known - excluded(release)
 
         def check_pack(nums, release):
             rid = release["id"]
@@ -979,7 +1018,7 @@ class Tracker:
                         lock_start += 1
                 start_candidates = []
                 for nums, release in candidates:
-                    wanted = {n for n in nums if n >= start} - known
+                    wanted = needed(nums, release)
                     if lock_start in wanted and (len(nums) == 1 or can_select):
                         start_candidates.append((nums, release))
                 start_candidates.sort(key=lambda pair: (resolution_rank(pair[1]), len(pair[0]) > 1,
@@ -1009,7 +1048,7 @@ class Tracker:
             groups = {}
             for nums, release in candidates:
                 group = release_group(release)
-                wanted = {n for n in nums if n >= start} - known
+                wanted = needed(nums, release)
                 if group and wanted and release["id"] not in unavailable:
                     entry = groups.setdefault(group.casefold(), {"name": group, "episodes": set(), "seeds": 0})
                     entry["episodes"].update(wanted)
@@ -1080,7 +1119,8 @@ class Tracker:
                                and release.get("download_allowed") is True and (seed_count(release) or 0) > 0
                                and (not consistent or resolution_key(release) == sub.get("locked_resolution"))
                                and (consistent or not sub["resolution"] or release.get("resolution") == sub["resolution"])]
-                options = [release for release in options if info_hash(release.get("info_hash")) not in tried]
+                options = [release for release in options if info_hash(release.get("info_hash")) not in tried
+                           and usable({episode}, release)]
                 if slow:
                     current_counts = [seed_count(release) for covered, release in observed_releases
                                       if episode in covered and (release.get("id") == job["torrent_id"]
@@ -1116,11 +1156,11 @@ class Tracker:
         # favor the better seeded option without claiming it guarantees speed.
         peak_seeds = {}
         for nums, release in candidates:
-            for n in {n for n in nums if n >= start} - known:
+            for n in needed(nums, release):
                 peak_seeds[n] = max(peak_seeds.get(n, 0), seed_count(release))
         def candidate_rank(pair):
             nums, release = pair
-            wanted = {n for n in nums if n >= start} - known
+            wanted = needed(nums, release)
             seeds = seed_count(release)
             best = max((peak_seeds.get(n, 0) for n in wanted), default=0)
             same_group = preferred and release_group(release).casefold() == preferred.casefold()
@@ -1135,7 +1175,7 @@ class Tracker:
                 return
             if len(temporary_errors) >= 2:
                 break
-            wanted = {n for n in nums if n >= start} - known
+            wanted = needed(nums, release)
             if not wanted:
                 continue
             if len(nums) > 1:
@@ -1198,7 +1238,7 @@ class Tracker:
             alternatives = {}
             matching = set()
             for nums, release in quality_candidates:
-                wanted = {n for n in nums if n >= start} - known
+                wanted = needed(nums, release)
                 if not wanted:
                     continue
                 quality = resolution_key(release)

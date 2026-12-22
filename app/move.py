@@ -20,7 +20,7 @@ UNKNOWN_PATH = "未确认迁移结果，请在 qBittorrent 核对实际保存目
 JOBS = """SELECT j.id,j.hash,j.label,j.save_path,j.actual_path,j.state,j.tried,
                  j.replacement_json,j.prepare_new,j.speed_json,c.owner_tag,c.registered_hash,c.requested
           FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
-          WHERE c.subscription_id=? ORDER BY j.id"""
+          WHERE c.subscription_id=? AND j.state!='invalid' ORDER BY j.id"""
 
 
 class Moves:
@@ -102,6 +102,10 @@ class Moves:
                 raise Problem("本季正在换源，请待原任务处理完成后再修改目录")
             return sub["save_path"], jobs, moves, config, self.tracker.cleanup.move_preview(sid)
         packs = self.store.rows(CLEANUP_JOBS + " WHERE c.subscription_id=? AND j.pack_json!='' ORDER BY j.id", (sid,))
+        protected = {r["hash"] for r in packs if r["protected_pack"]}
+        if protected:
+            packs = [r for r in packs if r["hash"] not in protected]
+            jobs = [j for j in jobs if j["hash"] not in protected]
         if packs:
             jobs = guard.group_packs(jobs, packs)
             if self.store.rows("""WITH owned AS (
@@ -206,6 +210,8 @@ class Moves:
                 task["submission_tag"] = proof["tag"]
             if "pack" in job:
                 task["pack"] = job["pack"]
+            elif job["save_path"] != source and guard.retry_folder(job["save_path"]):
+                task["retry_folder"] = guard.retry_folder(job["save_path"])
             guard.check_task(row, task)
             task["progress"] = row["progress"]
             task["files"] = guard.files(qb, canonical, task)
@@ -477,7 +483,11 @@ class Moves:
                 self._save_paths(db, task, guard.destination(task, target))
             if not plan["future_only"]:
                 self.tracker.cleanup.apply_move(db, sid, plan["retention"], moved_ids)
-            db.executemany("UPDATE jobs SET save_path=? WHERE id=?", ((target, jid) for jid in plan["pending"]))
+            for jid in plan["pending"]:
+                path = db.execute("SELECT save_path FROM jobs WHERE id=?", (jid,)).fetchone()[0]
+                folder = guard.retry_folder(path)
+                dest = guard.directory(str(PurePosixPath(target) / folder)) if folder else target
+                db.execute("UPDATE jobs SET save_path=? WHERE id=?", (dest, jid))
             # Old inode/path proofs must never authorize deletion at the new
             # location. The next cleanup cycle must attest each file again.
             db.executemany("UPDATE cleanup_files SET snapshot=NULL WHERE job_id=?",

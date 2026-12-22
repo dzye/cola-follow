@@ -111,7 +111,7 @@ function finishConfirmation(confirmed) {
   resolve(confirmed);
 }
 
-function confirmAction(title, message, acceptLabel = "确认", {affected = [], extend = false} = {}) {
+function confirmAction(title, message, acceptLabel = "确认", {affected = [], extend = false, retrackWarning = ""} = {}) {
   if (confirmationResolve) finishConfirmation(false);
   confirmDialog.setAttribute("label", title);
   byId("confirm-message").replaceChildren(message);
@@ -122,8 +122,23 @@ function confirmAction(title, message, acceptLabel = "确认", {affected = [], e
     item.protection || (!item.due_at ? "等待确认" : item.due_at * 1000 <= Date.now() ? "已到期" : cleanupTime(item.due_at) + " 到期")
   ].filter(Boolean).join(" · "), "meta")));
   byId("extend-days").hidden = !extend;
+  byId("retrack-options").hidden = !retrackWarning;
   if (extend) byId("extend-days").value = "7";
-  byId("confirm-accept").textContent = acceptLabel;
+  const accept = byId("confirm-accept");
+  accept.textContent = acceptLabel;
+  accept.onclick = () => {
+    // Keep the dialog open between steps, including during touch interactions.
+    if (!byId("retrack-options").hidden && byId("retrack-disposition").value === "files") {
+      byId("retrack-options").hidden = true;
+      confirmDialog.setAttribute("label", "删除原任务和文件？");
+      byId("confirm-message").textContent = retrackWarning;
+      accept.textContent = "删除并追踪";
+      byId("confirm-cancel").focus();
+      return;
+    }
+    const days = byId("extend-days");
+    if (days.hidden || days.reportValidity()) finishConfirmation(true);
+  };
   return new Promise((resolve) => {
     confirmationResolve = resolve;
     confirmDialog.open = true;
@@ -131,11 +146,8 @@ function confirmAction(title, message, acceptLabel = "确认", {affected = [], e
 }
 
 byId("confirm-cancel").onclick = () => finishConfirmation(false);
-byId("confirm-accept").onclick = () => {
-  const days = byId("extend-days");
-  if (days.hidden || days.reportValidity()) finishConfirmation(true);
-};
-confirmDialog.addEventListener("wa-hide", () => {
+confirmDialog.addEventListener("wa-hide", (event) => {
+  if (event.target !== confirmDialog) return;
   if (confirmationResolve) {
     const resolve = confirmationResolve;
     confirmationResolve = null;
@@ -455,7 +467,7 @@ const editCleanup = cleanupFields(byId("cleanup-settings"), byId("cleanup-histor
 const cleanupStates = {
   unmanaged: "未纳入清理", waiting: "等待下载确认", scheduled: "已计划清理", protected: "暂不清理",
   pinned: "永久保留", blocked: "已跳过", disabled: "自动清理已关闭", deleting: "正在清理",
-  deleted: "已清理", unverified: "清理结果待核实"
+  deleted: "已清理", unverified: "清理结果待核实", invalid: "错误资源"
 };
 let cleanupSession = null;
 
@@ -479,6 +491,34 @@ function cleanupOwner(item) {
   return sub && sub.id === id && !sub.move && !sub.moving && submittingMoveId !== id ? sub : null;
 }
 
+async function confirmRetrack(item, episode, data) {
+  const c = item.cleanup;
+  const choice = byId("retrack-disposition");
+  const check = byId("retrack-check");
+  choice.value = "keep";
+  choice.disabled = !c.retrack.can_remove;
+  choice.querySelector('[value="files"]').disabled = !c.can_delete;
+  check.checked = true;
+  function explain() {
+    const hint = byId("retrack-hint");
+    hint.classList.toggle("cleanup-issue", choice.value !== "keep");
+    hint.textContent = choice.value === "files" ? "停止做种并永久删除原文件。将再次确认文件路径。" :
+      choice.value === "task" ? "原任务会停止做种，NAS 上的文件会保留。" :
+      c.state === "deleted" ? "原资源已清理，下载记录会保留。" :
+      item.pack ? "保留合集和选集，暂停该合集的自动清理，避免中断做种。" :
+      "不改动下载器和文件，原记录退出自动清理。";
+  }
+  choice.onchange = explain;
+  explain();
+  const message = [episode, "排除种子 #" + c.retrack.torrent_id + " 和相同哈希的资源。新下载使用独立目录，暂无匹配时继续等待。暂停的订阅将在恢复后检查。"].join("\n");
+  const warning = [episode, folderPath(item.save_path, c.filename), fileSize(c.size),
+    "停止做种并删除这个文件，无法撤销。确认删除后重新追踪本集。"].join("\n");
+  if (!(await confirmAction("重新追踪本集？", message, "重新追踪", {retrackWarning: warning}))) return false;
+  data.disposition = choice.value;
+  data.check = check.checked;
+  return true;
+}
+
 async function jobAction(item, action, button) {
   const c = item.cleanup;
   const sub = cleanupOwner(item);
@@ -487,7 +527,9 @@ async function jobAction(item, action, button) {
   const detail = activeDetails;
   const episode = "《" + sub.title + "》第 " + sub.season + " 季第 " + item.label + " 集";
   const data = {id: sub.id, action, job_id: item.id, version: c.version};
-  if (action === "retain") {
+  if (action === "retrack") {
+    if (!(await confirmRetrack(item, episode, data))) return;
+  } else if (action === "retain") {
     if (!(await confirmAction("核对并保留这一集？", [
       episode, item.pack ? "请先确认合集任务已移除，这一集的原视频仍在。已发出的删除请求无法撤回。" :
         "请先确认 qBittorrent 已结束处理上次删除请求，原任务和文件仍在。已发出的删除请求无法撤回。",
@@ -509,7 +551,7 @@ async function jobAction(item, action, button) {
   if (session) formMessage("cleanup-msg", action === "delete" ? "正在校验视频内容，请稍候…" : "正在处理…");
   else formMessage("details-msg", action === "delete" ? "正在核对视频内容，较大的文件需要一些时间。" : "正在处理…");
   try {
-    const response = await api("cleanup", data);
+    const response = await api(action === "retrack" ? "retrack" : "cleanup", data);
     await refreshDashboard();
     if (session && session === cleanupSession) {
       await loadCleanup(session, false);
@@ -532,7 +574,7 @@ function cleanupView(row, inDialog) {
   const reason = node("p", null, "hint");
   const actions = node("div", null, "cleanup-actions");
   row.append(info, reason, actions);
-  let current, pin, extend, remove, retain;
+  let current, pin, extend, remove, retain, retrack;
   function actionButton(action, label, appearance) {
     const button = makeButton(label, "sub-action", appearance);
     button.dataset.cleanupAction = action;
@@ -557,15 +599,17 @@ function cleanupView(row, inDialog) {
     setRowText(reason, c.reason === state ? "" : c.reason);
     reason.classList.toggle("cleanup-issue", c.state === "blocked" || c.state === "unverified");
     const recover = c.state === "unverified" && (!item.pack || c.detached);
-    actions.hidden = moving || !cleanupOwner(item) || (!recover && (terminal || (!c.can_manage && !c.can_delete)));
+    actions.hidden = moving || !cleanupOwner(item) || (!c.retrack && !recover && (terminal || (!c.can_manage && !c.can_delete)));
     if (actions.hidden) return;
     if (!pin) {
       pin = actionButton("pin", "永久保留");
       extend = actionButton("extend", "延期");
+      retrack = actionButton("retrack", "重新追踪本集");
       remove = actionButton("delete", "立即删除", "plain");
       retain = actionButton("retain", "核对并保留");
     }
     retain.hidden = !recover;
+    retrack.hidden = !c.retrack;
     pin.dataset.cleanupAction = c.pinned ? "unpin" : "pin";
     setRowText(pin, c.pinned ? "取消保留" : "永久保留");
     pin.hidden = !c.can_manage;
@@ -961,13 +1005,25 @@ function subscriptionStatus(sub) {
   return sub.quality_warning ? ["清晰度待处理", "issue"] : ["追更中", "active"];
 }
 
+function retryLabel(attempt) {
+  const {download, state} = attempt;
+  if (download === "complete") return "已重新下载";
+  if (state === "pending") return "等待提交确认";
+  if (!state) return "等待新资源";
+  if (download === "downloading") return "重新下载中";
+  return "补下任务" + (downloadStates[download] || "待核对");
+}
+
 function downloadedLabel(sub, showEpisodes = false) {
+  const retry = (sub.retries || []).filter(r => showEpisodes || r.download !== "complete")
+    .map(r => "第 " + r.n + " 集" + retryLabel(r));
+  const extra = retry.length ? " · " + retry.join("、") : "";
   const ready = sub.download_status === "ready";
   const checking = sub.download_status === "checking";
-  if (!ready && !sub.downloaded) return checking ? "正在核对下载集数" : "下载集数待核实";
+  if (!ready && !sub.downloaded) return (checking ? "正在核对下载集数" : "下载集数待核实") + extra;
   const count = (ready ? "已下载 " : "已确认下载 ") + sub.downloaded + " 集";
   const range = showEpisodes && sub.downloaded_label ? " · 第 " + sub.downloaded_label + " 集" : "";
-  return count + range + (ready ? "" : checking ? " · 其余核对中" : " · 其余待核实");
+  return count + range + (ready ? "" : checking ? " · 其余核对中" : " · 其余待核实") + extra;
 }
 
 function cleanupLabel(sub) {
@@ -1034,7 +1090,7 @@ function subscriptionView(id) {
   return {row, update};
 }
 
-const submissionStates = {pending: "待提交", sent: "已提交", existing: "下载器已有"};
+const submissionStates = {pending: "待提交", sent: "已提交", existing: "下载器已有", invalid: "错误资源"};
 const downloadStates = {complete: "已完成", downloading: "下载中", no_seeds: "等待做种",
   waiting: "等待连接", queued: "排队中", stopped: "已停止", checking: "校验中", moving: "正在移动文件",
   error: "下载异常", missing: "下载器中未找到", unknown: "状态待确认"};
@@ -1183,7 +1239,8 @@ function downloadDetails(job) {
   detailField("资源名称", job.release_name, "release");
   detailField("视频文件", job.pack?.name || download?.filename || job.cleanup?.filename, "path");
   if (job.pack) {
-    detailField("合集选集", job.cleanup?.detached ? "已停止做种，合集任务已移除。其他集按各自规则管理。" :
+    detailField("合集选集", job.cleanup?.protected_pack ? "包含标为错误资源的集数，保留原合集并暂停自动清理。" :
+      job.cleanup?.detached ? "已停止做种，合集任务已移除。其他集按各自规则管理。" :
       "按集记录进度和到期时间。等已选集全部完成后才能清理，首次清理会停止整个合集做种。", "detail-note");
   }
   detailField(moving && !terminal && job.state === "sent" ? "迁移前目录" : "保存目录", job.actual_path || job.save_path, "path");
@@ -1192,7 +1249,7 @@ function downloadDetails(job) {
   detailField("文件整理", !terminal && job.layout_warning, "cleanup-issue");
   const cleanup = byId("details-cleanup");
   if (job.cleanup) {
-    cleanup.append(node("h4", "单集清理"));
+    cleanup.append(node("h4", "单集管理"));
     cleanupView(cleanup, true)(job, moving);
   }
 }

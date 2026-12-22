@@ -66,6 +66,9 @@ def verify_content(row, snapshot):
 JOBS = """SELECT j.id,j.state,j.hash,j.title,j.season,j.label,j.save_path,j.actual_path,
                  j.tried,j.release_name,j.replacement_json,j.prepare_new,j.pack_json,j.torrent_id,c.*,
                  CASE WHEN json_valid(j.speed_json) THEN json_extract(j.speed_json,'$.owner') END AS submission,
+                 CASE WHEN j.pack_json!='' THEN EXISTS (
+                    SELECT 1 FROM jobs bad WHERE bad.hash=j.hash AND bad.state='invalid'
+                 ) ELSE 0 END AS protected_pack,
                  (SELECT COUNT(*) FROM episodes e WHERE e.job_id=j.id) AS episode_count,
                  (SELECT MAX(n) FROM episodes e WHERE e.job_id=j.id) AS episode
           FROM cleanup_files c JOIN jobs j ON j.id=c.job_id """
@@ -175,7 +178,9 @@ class Cleanup:
         eligible = (not included and row["state"] == "sent" and not row["requested"] and not row["replacement_json"]
                     and row["episode_count"] == 1 and bool(row["legacy"] or row["owner_tag"])
                     and (not row["pack_json"] or (bool(row["downloader"]) and not row["legacy"])))
-        if row["deleted"]:
+        if row["state"] == "invalid":
+            state, reason = "invalid", "错误资源已排除，不再自动清理"
+        elif row["deleted"]:
             state = "deleted"
             if not row["freed_bytes"]:
                 reason = "文件已移除，未确认空间增加，请检查回收站或快照"
@@ -186,6 +191,9 @@ class Cleanup:
             reason = row["reason"]
         elif row["state"] == "existing":
             state, reason = "unmanaged", "下载器原有任务，永久跳过"
+        elif row["protected_pack"]:
+            state, reason = "unmanaged", "合集含已排除的集数，保留原任务和文件"
+            eligible = False
         elif row["episode_count"] != 1:
             state, reason = "unmanaged", "多集共用一个任务，不自动清理"
         elif not included:
@@ -206,10 +214,19 @@ class Cleanup:
             state = "waiting"
         elif protected:
             state, reason = "protected", "保留最新 %d 集" % rule["keep"]
-        return {"subscription_id": row["subscription_id"], "state": state, "reason": reason,
+        retrack = None
+        if (row["state"] in ("sent", "existing", "cleaned") and row["episode_count"] == 1
+                and str(row["episode"]) == row["label"] and not row["replacement_json"] and not row["prepare_new"]
+                and not snap.get("detaching") and (not row["requested"] or row["deleted"])
+                and info_hash(row["hash"]).strip("0")):
+            retrack = {"torrent_id": row["torrent_id"],
+                       "can_remove": bool(row["state"] == "sent" and not row["pack_json"]
+                                          and row["tried"] and (row["owner_tag"] or row["submission"]))}
+        return {"subscription_id": row["subscription_id"], "state": state, "reason": reason, "retrack": retrack,
+                "protected_pack": bool(row["protected_pack"]),
                 "detached": bool(row["pack_json"] and snap.get("detached") is True),
                 "pinned": pinned, "version": version, "eligible_history": eligible,
-                "due_at": due if included else None, "size": snap.get("size"), "filename": snap.get("name"),
+                "due_at": due if included and not row["protected_pack"] else None, "size": snap.get("size"), "filename": snap.get("name"),
                 "deleted_at": row["deleted"], "freed_bytes": row["freed_bytes"],
                 "can_manage": state in ("waiting", "scheduled", "protected", "pinned", "blocked"),
                 "can_delete": state == "scheduled" and ready and not (
@@ -380,7 +397,7 @@ class Cleanup:
         if earlier and guard.ready()[0]:
             qb = self.qb_factory(self.store.config())
             for row in rows:
-                if (row["included"] and row["owner_tag"] and row["state"] == "sent"
+                if (row["included"] and row["owner_tag"] and row["state"] == "sent" and not row["protected_pack"]
                         and not row["snapshot"] and not row["pinned"]):
                     try:
                         row["snapshot"] = json.dumps(self._inspect(row, qb))
@@ -656,7 +673,7 @@ class Cleanup:
                 if row["requested"]:
                     if time.time() - row["requested"] > 60:
                         self._reconcile(row, qb)
-                elif not row["pinned"]:
+                elif not row["pinned"] and not row["protected_pack"]:
                     self._observe(row, qb, partial)
             try:
                 rule = self._rule(sid)

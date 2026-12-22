@@ -130,6 +130,22 @@ class MoveTests(unittest.TestCase):
         self.assert_pack_paths(NEW, tag)
         self.assertEqual(self.store.rows("SELECT save_path FROM jobs WHERE hash=?", (pending,)), [{"save_path": NEW}])
 
+    def test_move_leaves_rejected_pack_seeding_and_keeps_replacement_isolated(self):
+        value, tag = self.pack(mapped=False)
+        items = self.app.action("/api/cleanup", {"action": "list", "id": self.sid})["items"]
+        item = next(item for item in items if item["label"] == "2")
+        self.app.action("/api/retrack", dict(id=self.sid, job_id=item["id"], version=item["cleanup"]["version"]))
+        fresh = self.job(2)
+        path = self.store.rows("SELECT save_path FROM jobs WHERE hash=?", (fresh,))[0]["save_path"]
+        self.assertTrue(path.startswith(OLD + "/cola-retry-"))
+        self.store.write("UPDATE jobs SET actual_path=save_path WHERE hash=?", (fresh,))
+        self.qb.rows[fresh].update(save_path=path, content_path=path + "/Show - S01E02.mkv")
+        self.start()
+        self.assertFalse(self.status())
+        self.assertEqual(self.qb.calls, [(fresh, NEW + "/" + Path(path).name)])
+        self.assertEqual(self.qb.rows[value]["save_path"], OLD + "/" + tag)
+        self.assertEqual(self.qb.rows[value]["state"], "stalledUP")
+
     def test_one_selected_file_in_active_pack_keeps_isolated_directory(self):
         value, tag = self.pack((3,))
         self.qb.rows[value].update(state="downloading", progress=.3)

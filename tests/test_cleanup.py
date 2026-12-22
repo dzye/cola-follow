@@ -112,6 +112,37 @@ class CleanupTests(unittest.TestCase):
         self.clock.return_value += days * DAY
         self.app.cleanup.cycle()
 
+    def retrack(self, episode, disposition):
+        return self.app.action("/api/retrack", dict(id=self.sid, job_id=episode.id,
+                               version=self.status(episode)["version"], disposition=disposition))
+
+    def test_retrack_protects_original_even_if_history_is_included_later(self):
+        original = self.episode(1)
+        self.cycle()
+        self.retrack(original, "keep")
+        self.reload_app()
+        self.assertEqual(self.status(original)["state"], "invalid")
+        self.assertFalse(self.status(original)["eligible_history"])
+        self.configure(1, include_history=True)
+        self.cycle(35)
+        self.assertTrue(original.path.is_file())
+        self.assertIn(original.hash, self.qb.tasks)
+        self.assertEqual(self.store.covered(self.sub), set())
+
+    def test_retrack_delete_verifies_content_and_only_removes_the_selected_episode(self):
+        original, other = self.episode(1), self.episode(2)
+        self.cycle()
+        original.path.write_bytes(b"oops")
+        with self.assertRaises(Problem):
+            self.retrack(original, "files")
+        self.assertEqual(self.store.covered(self.sub), {1, 2})
+        self.assertEqual(self.qb.removed, [])
+        self.retrack(other, "files")
+        self.assertEqual(self.qb.removed, [other.hash])
+        self.assertEqual(original.path.read_bytes(), b"oops")
+        self.assertFalse(other.path.exists())
+        self.assertEqual(self.store.covered(self.sub), {1})
+
     def test_cleanup_uses_episode_path_after_partial_move(self):
         self.episode(1)
         self.cycle(3)

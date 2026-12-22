@@ -19,7 +19,10 @@ def downloader(qb):
 def ownership(store, job, sub, qb, health):
     rows = store.rows("""SELECT owner_tag, registered_hash, downloader FROM cleanup_files
                          WHERE job_id=? AND subscription_id=? AND requested IS NULL""", (job["id"], sub["id"]))
-    if (not rows or job["save_path"] != sub["save_path"]
+    expected = sub["save_path"]
+    if job["save_path"] != expected and move_guard.retry_folder(job["save_path"]):
+        expected = expected.rstrip("/") + "/" + move_guard.retry_folder(job["save_path"])
+    if (not rows or job["save_path"] != expected
             or job["actual_path"] and job["actual_path"] != job["save_path"]):
         raise UnsafeReplacement("原订阅或目录已变化，请核对下载记录")
     registered = rows[0]

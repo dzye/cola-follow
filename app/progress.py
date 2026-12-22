@@ -50,9 +50,13 @@ class DownloadProgress:
     def apply(self, subscriptions, statuses, failed):
         for sub in subscriptions:
             episodes, checking, unavailable = set(), set(), set()
+            attempts = {r["n"]: r for r in sub.get("retries", [])}
             for value, key, numbers in self.sources[sub["id"]]:
                 retained = key in self.retained
                 task = statuses.get(key if retained else value)
+                for n in numbers & attempts.keys():
+                    if task and not failed:
+                        attempts[n]["download"] = (statuses.get(key) or task)["kind"]
                 if failed and not retained:
                     unavailable.update(numbers)
                     continue
@@ -76,6 +80,11 @@ class DownloadProgress:
                 elif status["kind"] == "complete":
                     episodes.update(numbers)
             # A second copy still being checked must not hide an already confirmed episode.
+            for n, attempt in attempts.items():
+                if n in episodes:
+                    attempt["download"] = "complete"
+                elif n in checking or n in unavailable:
+                    attempt["download"] = "unknown"
             state = "unavailable" if unavailable - episodes else "checking" if checking - episodes else "ready"
             sub.update(downloaded=len(episodes), downloaded_episodes=sorted(episodes),
                        downloaded_label=format_episodes(episodes), download_status=state)

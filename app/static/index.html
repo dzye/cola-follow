@@ -355,6 +355,15 @@
   <wa-dialog id="confirm-dialog" label="确认操作" class="confirm-dialog">
     <p id="confirm-message" class="confirm-message"></p>
     <div id="confirm-items" hidden></div>
+    <div id="retrack-options" hidden>
+      <wa-select id="retrack-disposition" label="原下载任务" value="keep">
+        <wa-option value="keep">保留任务和文件</wa-option>
+        <wa-option value="task">仅移除任务，保留文件</wa-option>
+        <wa-option value="files">删除任务和文件</wa-option>
+      </wa-select>
+      <p id="retrack-hint" class="hint"></p>
+      <wa-checkbox id="retrack-check" checked>立即检查新资源</wa-checkbox>
+    </div>
     <wa-input id="extend-days" label="延期天数" type="number" min="1" max="3650" step="1" value="7" required hidden></wa-input>
     <wa-button id="confirm-cancel" slot="footer" appearance="outlined" type="button">取消</wa-button>
     <wa-button id="confirm-accept" class="primary" slot="footer" appearance="filled" variant="brand" type="button">确认</wa-button>

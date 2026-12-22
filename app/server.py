@@ -19,6 +19,7 @@ from .episodes import linked_season, number
 from .folders import folder_settings, list_folders, save_folder_start
 from .move import Moves
 from .progress import DownloadProgress
+from . import retrack
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -303,6 +304,8 @@ class Application:
             return self.dashboard(dashboard_pages(data))
         if route == "/api/cleanup":
             return self.cleanup.action(data)
+        if route == "/api/retrack":
+            return retrack.request(self.tracker, data)
         if route == "/api/agent-token":
             return self.agent_token_action(data)
         if route == "/api/settings":

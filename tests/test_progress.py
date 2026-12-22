@@ -60,6 +60,21 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(sub["downloaded"], len(expected))
         return sub
 
+    def test_rejected_episode_is_not_counted_from_the_same_observed_pack(self):
+        self.job(2, state="existing", value=self.value)
+        self.store.observe_packs(self.sub, {self.value: {1, 2, 3, 4}})
+        self.read([1, 2, 3, 4])
+        old = self.app.dashboard()["history"][0]
+        request = dict(id=self.sub["id"], job_id=old["id"], version=old["cleanup"]["version"])
+        self.app.action("/api/retrack", request)
+        self.read([1, 3, 4])
+        self.job(2, progress=0.4, qb_state="downloading")
+        self.assertEqual(self.read([1, 3, 4])["retries"][0]["download"], "downloading")
+        self.qb.items[f"{2:040x}"].update(progress=1, state="uploading")
+        self.assertEqual(self.read([1, 2, 3, 4])["retries"][0]["download"], "complete")
+        result = self.app.action("/api/dashboard", {"history": {"query": "S01E02"}})
+        self.assertEqual({j["state"] for j in result["history"]}, {"invalid", "sent"})
+
     def test_migrated_pack_without_new_scan_overlapping_and_missing_old_submissions(self):
         self.job(1, qb_state="checkingUP")
         self.job(2, qb_state=None)

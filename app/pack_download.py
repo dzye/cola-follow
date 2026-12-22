@@ -25,8 +25,8 @@ def prepare(site, release, value, season, nums):
     return data, pack_meta.manifest(data, season, nums, require_pieces=True)
 
 
-def _fresh_path(path):
-    """The random pack directory must not be an existing directory or a link."""
+def check_fresh_path(path):
+    """The random download directory must not be an existing directory or a link."""
     if not guard.ready()[0]:
         return False
     try:
@@ -36,14 +36,14 @@ def _fresh_path(path):
             raise
         return False
     if os.path.lexists(target):
-        raise Problem("合集专属目录已存在，已停止添加")
+        raise Problem("下载专属目录已存在，已停止添加")
     return True
 
 
 def reserve(store, sub, release, value, entries, wanted, qb):
     tag = "cola-" + secrets.token_hex(16)
     path = valid_path(sub["save_path"].rstrip("/") + "/" + tag)
-    mapped = _fresh_path(path)
+    mapped = check_fresh_path(path)
     now = time.time()
     downloader = identity(qb)
     try:
@@ -172,7 +172,7 @@ def deliver(store, sub, site, qb, value, data=None):
             raise Problem("已选集的任务暂时不可见，请核对下载器")
         if row["tried"] and time.time() - row["tried"] < 120:
             return False
-        _fresh_path(row["save_path"])
+        check_fresh_path(row["save_path"])
         if data is None:
             try:
                 data = site.torrent(row["torrent_id"])

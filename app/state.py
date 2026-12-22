@@ -1,11 +1,12 @@
 import json
 import re
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .clients import Problem
+from .clients import Problem, valid_path
 
 
 SCHEMA = """
@@ -64,6 +65,13 @@ CREATE TABLE IF NOT EXISTS episodes(
     PRIMARY KEY(media_id, season, n)
 );
 CREATE INDEX IF NOT EXISTS episodes_per_job ON episodes(job_id,n);
+-- Keep the rejected job as immutable history. The live episodes row remains
+-- the sole reservation for its replacement, including after a restart.
+CREATE TABLE IF NOT EXISTS episode_retries(
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id), subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+    n INTEGER NOT NULL, disposition TEXT NOT NULL, created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS retries_per_season ON episode_retries(subscription_id,n);
 -- A verified external pack contributes coverage, never a download/cleanup claim.
 CREATE TABLE IF NOT EXISTS manual_episodes(
     media_id TEXT NOT NULL, season INTEGER NOT NULL, n INTEGER NOT NULL,
@@ -124,8 +132,9 @@ def _dashboard_page(db, name, options, metadata, joins, columns, order, total=No
                 ep = re.fullmatch(r"(?:(?:S([0-9]{1,4}))?EP?|第\s*)?([0-9]{1,4})(?:\s*集)?", query, re.I)
                 if ep:
                     args.update(season=int(ep[1]) if ep[1] else None, episode=int(ep[2]))
-                    where += """ OR ((:season IS NULL OR j.season=:season) AND EXISTS(
-                                  SELECT 1 FROM episodes e WHERE e.job_id=j.id AND e.n=:episode))"""
+                    where += """ OR ((:season IS NULL OR j.season=:season) AND (EXISTS(
+                                  SELECT 1 FROM episodes e WHERE e.job_id=j.id AND e.n=:episode)
+                                  OR EXISTS(SELECT 1 FROM episode_retries r WHERE r.job_id=j.id AND r.n=:episode)))"""
         if query or total is None:
             total = db.execute(f"SELECT COUNT(*) FROM {source}{where}", args).fetchone()[0]
         pages = max(1, (total + size - 1) // size)
@@ -415,6 +424,17 @@ class Store:
                    (SELECT COUNT(*) FROM episodes e JOIN jobs j ON j.id=e.job_id
                     WHERE e.media_id=s.media_id AND e.season=s.season AND j.state!='pending') AS queued""",
                 "s.id DESC", total=result.get("subscription_count"))
+            retries = {s["id"]: [] for s in subs}
+            visible_ids = json.dumps(list(retries))
+            for sid, n, state in db.execute("""
+                    SELECT DISTINCT s.id,r.n,j.state FROM episode_retries r JOIN subscriptions s ON s.id=r.subscription_id
+                    LEFT JOIN episodes e ON e.media_id=s.media_id AND e.season=s.season AND e.n=r.n
+                    LEFT JOIN jobs j ON j.id=e.job_id
+                    WHERE r.subscription_id IN (SELECT value FROM json_each(?))
+                          AND coalesce(j.state,'') NOT IN ('cleaned','cleaning') ORDER BY r.n""", (visible_ids,)):
+                retries[sid].append(dict(n=n, state=state))
+            for sub in subs:
+                sub["retries"] = retries[sub["id"]]
             if with_sources:
                 # Read membership for the visible seasons in the same snapshot, independently
                 # of the history filter. These private identifiers never go to the browser.
@@ -434,9 +454,13 @@ class Store:
                     FROM visible s JOIN manual_episodes m ON m.media_id=s.media_id AND m.season=s.season
                     GROUP BY s.id,m.hash
                     UNION ALL
-                    SELECT s.id,s.season,p.hash,p.numbers,'',NULL,NULL,1
+                    SELECT s.id,s.season,p.hash,
+                           (SELECT json_group_array(value) FROM json_each(p.numbers) num WHERE NOT EXISTS (
+                              SELECT 1 FROM episode_retries r JOIN jobs bad ON bad.id=r.job_id
+                              WHERE r.subscription_id=s.id AND r.n=num.value AND bad.hash=p.hash)),
+                           '',NULL,NULL,1
                     FROM visible s JOIN observed_packs p ON p.media_id=s.media_id AND p.season=s.season
-                    """, (json.dumps([sub["id"] for sub in subs]),))]
+                    """, (visible_ids,))]
             # A new subscription to the same show must not inherit the original owner's files.
             history = _dashboard_page(db, "history", pages, metadata,
                 """LEFT JOIN cleanup_files c ON c.job_id=j.id
@@ -466,6 +490,10 @@ class Store:
                             UNION SELECT n FROM manual_episodes WHERE media_id=?1 AND season=?2""",
                          (sub["media_id"], sub["season"]))
         return {r["n"] for r in rows}
+
+    def rejected(self, sid):
+        return self.rows("""SELECT r.n,j.hash,j.torrent_id FROM episode_retries r
+                            JOIN jobs j ON j.id=r.job_id WHERE r.subscription_id=?""", (sid,))
 
     @staticmethod
     def manual_overlap(db, sub, numbers):
@@ -507,11 +535,15 @@ class Store:
                     (sub["id"], sub["save_path"], sub["id"])).fetchone()
                 if not live or self.manual_overlap(db, sub, numbers):
                     return None
+                path = sub["save_path"]
+                if len(numbers) == 1 and db.execute("""SELECT 1 FROM episode_retries
+                        WHERE subscription_id=? AND n=?""", (sub["id"], next(iter(numbers)))).fetchone():
+                    path = valid_path(path.rstrip("/") + "/cola-retry-" + secrets.token_hex(16))
                 cursor = db.execute("""
                     INSERT INTO jobs(media_id,season,torrent_id,title,release_name,label,hash,save_path,created,updated)
                     VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, (sub["media_id"], sub["season"], release["id"], sub["title"], release["release_name"],
-                      label, hash_value, sub["save_path"], now, now))
+                      label, hash_value, path, now, now))
                 job_id = cursor.lastrowid
                 db.execute("""INSERT INTO cleanup_files(job_id,subscription_id,included)
                               VALUES(?,?,EXISTS(SELECT 1 FROM cleanup_rules WHERE subscription_id=? AND days>0))""",

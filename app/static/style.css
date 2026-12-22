@@ -353,6 +353,11 @@ wa-button.sub-action::part(button), .pager wa-button::part(button) { min-height:
 wa-dialog { --spacing: 0; --backdrop-color: rgba(0, 0, 0, .38); --backdrop-filter: none; color: var(--body-ink); font-family: var(--font-body); }
 wa-dialog:is(#dialog, #cleanup-dialog) { --width: min(680px, calc(100vw - 24px)); }
 wa-dialog#confirm-dialog { --width: min(420px, calc(100vw - 32px)); }
+#retrack-options:not([hidden]) { display: grid; gap: var(--space-xs); margin-top: var(--space-sm); grid-template-columns: minmax(0, 1fr); }
+#retrack-hint { margin: 0; overflow-wrap: anywhere; }
+#retrack-check { display: flex; align-items: center; min-height: 44px; }
+#retrack-disposition::part(combobox) { min-height: 44px; }
+.cleanup-actions wa-button[data-cleanup-action="retrack"]::part(button) { color: var(--primary-active); }
 wa-dialog#confirm-dialog:has(.move-summary) { --width: min(520px, calc(100vw - 24px)); }
 .move-summary { font-size: .9375rem; line-height: 1.5; }
 .move-summary > span, .move-summary strong { display: block; }
