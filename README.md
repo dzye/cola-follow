@@ -341,6 +341,10 @@ docker build -t cola-follow:mcp-dev .
 
 [compose.yaml](compose.yaml) 默认与发布版共用容器名、端口和数据卷。测试时请使用独立环境，避免接入现有订阅。构建需要联网安装依赖。Web Awesome 组件及主题由应用本地提供，管理界面无需访问 CDN，设计约定见 [DESIGN.md](DESIGN.md)。
 
+## 功能 TODO
+
+- [ ] [通知功能（#1）](https://github.com/dzye/cola-follow/issues/1) · 在新集开始下载、下载完成或出现异常时提醒用户。通知渠道待定。
+
 ## 版本记录
 
 | 版本 | 主要变化 |
