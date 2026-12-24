@@ -976,6 +976,22 @@ class TrackerTests(unittest.TestCase):
         self.assertEqual(self.site.issued, [1, 2])
         self.assertEqual(self.db.current(sub)["note"].split(" · ")[0], "已确认 1 个下载任务")
 
+    def test_related_catalog_enriches_summary_before_submission(self):
+        self.make_tracker()
+        anchor = {"media_id": "old-catalog", "title": "雪中悍刀行", "year": 2026,
+                  "category": "anime", "episode_count": None, "douban_id": "subject-123",
+                  "series": {"season_number": 1}}
+        alias = {**anchor, "media_id": "new-catalog"}
+        sub = self.db.add_sub(anchor, 1, 1, "1080p", PATH)
+        self.site.release(1, 1, media=anchor)
+        self.scan()
+        version = self.site.release(2, 2, media=alias, later=True)
+        for key in ("info_hash", "download_allowed", "status", "publication_stage", "published_at"):
+            version.pop(key)
+        self.scan()
+        self.assertEqual(self.site.issued, [1, 2])
+        self.assertEqual(self.db.current(sub)["note"].split(" · ")[0], "已确认 1 个下载任务")
+
     def test_related_catalog_rejects_conflicting_stable_identifier(self):
         anchor = {"title": "雪中悍刀行", "category": "anime", "douban_id": "subject-123",
                   "actors": [{"name": "甲"}, {"name": "乙"}], "directors": [{"id": 1}]}

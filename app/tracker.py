@@ -427,6 +427,22 @@ class Tracker:
                             or number(str(scope.get("season", "")).removeprefix("S").removeprefix("s")) != season):
                         continue
                     seen.add(release["id"])
+                    # A media-list version is only a summary.  The related-catalog
+                    # path must apply the same permission/publication/hash checks as
+                    # direct listings; otherwise a newly published episode can be
+                    # found but discarded because those fields are absent.
+                    required = ("info_hash", "download_allowed", "status", "publication_stage",
+                                "published_at")
+                    if any(key not in release for key in required):
+                        try:
+                            detail = self.detail(site, release)
+                        except Problem as exc:
+                            if exc.code in ("not_found", "gone"):
+                                continue
+                            raise
+                        if detail["media_id"] != work.get("media_id"):
+                            continue
+                        release = {**release, **detail}
                     nums = coverage(release, work, season)
                     if nums:
                         yield nums, release
