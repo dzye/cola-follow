@@ -1028,6 +1028,12 @@ class FormatTests(unittest.TestCase):
         related = {"title": "第二个信号", "category": "tv", "douban_id": "subject-123"}
         self.assertEqual(related_work_match(anchor, related), (True, "稳定标识一致：douban_id"))
 
+    def test_related_catalog_alias_can_use_title_category_and_year(self):
+        anchor = {"title": "雪中悍刀行", "category": "anime", "year": 2026}
+        related = {"title": "雪中悍刀行", "category": "anime", "year": 2026}
+        self.assertEqual(related_work_match(anchor, related), (True, "片名、分类、年份一致"))
+        self.assertFalse(related_work(anchor, {**related, "year": 2025}))
+
     def test_scopes_and_legacy_titles(self):
         self.assertEqual(episode_range("1–3,E6"), {1, 2, 3, 6})
         self.assertEqual(episode_range("1-3,broken"), set())

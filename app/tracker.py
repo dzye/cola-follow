@@ -215,6 +215,16 @@ def related_work_match(anchor, other):
     if conflicting_ids:
         return False, f"稳定标识不一致：{conflicting_ids[0]}"
 
+    # COLAPT may rotate a work to a new media record while keeping the same
+    # title.  Search-result summaries do not always carry the stable IDs or
+    # full cast metadata, so allow a narrow alias match when both catalog
+    # records agree on title, category, and year.  Do not use title alone:
+    # same-name works from another year must remain isolated.
+    anchor_year = str(anchor.get("year") or "").strip()
+    other_year = str(other.get("year") or "").strip()
+    if anchor_year and other_year and anchor_year == other_year:
+        return True, "片名、分类、年份一致"
+
     directors_match = bool(director_ids(anchor.get("directors")) & director_ids(other.get("directors")))
     directors_match |= bool(names(anchor.get("directors")) & names(other.get("directors")))
     actor_matches = len(names(anchor.get("actors")) & names(other.get("actors")))
@@ -423,7 +433,8 @@ class Tracker:
                 for release in item.get("versions", []):
                     scope = release.get("release_scope") or {}
                     if (type(release.get("id")) is not int or release["id"] in seen
-                            or release.get("media_id") not in (None, work.get("media_id"))
+                            or (work.get("media_id")
+                                and release.get("media_id") not in (None, work.get("media_id")))
                             or number(str(scope.get("season", "")).removeprefix("S").removeprefix("s")) != season):
                         continue
                     seen.add(release["id"])
@@ -440,7 +451,7 @@ class Tracker:
                             if exc.code in ("not_found", "gone"):
                                 continue
                             raise
-                        if detail["media_id"] != work.get("media_id"):
+                        if work.get("media_id") and detail["media_id"] != work.get("media_id"):
                             continue
                         release = {**release, **detail}
                     nums = coverage(release, work, season)
