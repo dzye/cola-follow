@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.10.5`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.10.6`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -308,10 +308,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.10.5
+docker pull mikey9302/cola-follow:1.10.6
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.10.5 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.10.6 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -349,6 +349,7 @@ docker build -t cola-follow:mcp-dev .
 | 1.10.2 | 关联目录版本先补充完整详情，再判断下载权限、发布时间和种子哈希，修复新集被识别后静默过滤的问题。 |
 | 1.10.4 | 兼容 COLAPT 媒体换 ID 后的同名同年作品，使用受限的片名、分类、年份兜底，并继续用种子详情校验归属。 |
 | 1.10.5 | 允许关联目录版本摘要缺少 `media_id` 或 `release_scope`，先补充详情再校验归属和季集，修复新目录版本在详情补全前被跳过的问题。 |
+| 1.10.6 | 关联追更同时查询 `tv,anime`，仅在片名和年份都一致时允许 tv/anime 分类重分类，修复 COLAPT 媒体分类变化导致新集未进入扫描的问题。 |
 | 1.10.0 | 支持在下载详情和订阅管理中重新追踪单集。排除错误种子，保留下载历史，使用独立目录补下，保护原合集做种。 |
 | 1.9.2 | 移除订阅失败时，详情弹窗会显示原因并恢复移除按钮，方便直接重试。补充已登录状态下刷新页面后的桌面和移动端回归测试。 |
 | 1.9.1 | 修复已登录时刷新页面后，未输入搜索词就无法在「下载记录」和「我的订阅」翻页或切换每页条数的问题。 |

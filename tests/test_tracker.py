@@ -1049,6 +1049,13 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(related_work_match(anchor, related), (True, "片名、分类、年份一致"))
         self.assertFalse(related_work(anchor, {**related, "year": 2025}))
 
+    def test_related_catalog_allows_tv_anime_reclassification_only_same_year(self):
+        anchor = {"title": "雪中悍刀行", "category": "tv", "year": 2026}
+        related = {"title": "雪中悍刀行", "category": "anime", "year": 2026}
+        self.assertEqual(related_work_match(anchor, related),
+                         (True, "片名、tv/anime分类兼容、年份一致"))
+        self.assertFalse(related_work(anchor, {**related, "year": 2021}))
+
     def test_scopes_and_legacy_titles(self):
         self.assertEqual(episode_range("1–3,E6"), {1, 2, 3, 6})
         self.assertEqual(episode_range("1-3,broken"), set())

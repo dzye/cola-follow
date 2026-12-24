@@ -202,7 +202,9 @@ def related_work_match(anchor, other):
         return {p.get("id") for p in people or [] if isinstance(p, dict) and p.get("id")}
     if not title(anchor.get("title")) or title(anchor.get("title")) != title(other.get("title")):
         return False, "片名不一致"
-    if anchor.get("category") != other.get("category"):
+    same_category = anchor.get("category") == other.get("category")
+    cross_media_category = {anchor.get("category"), other.get("category")} == {"tv", "anime"}
+    if not same_category and not cross_media_category:
         return False, "分类不一致"
 
     anchor_ids = dict(_catalog_identifier(anchor))
@@ -223,7 +225,11 @@ def related_work_match(anchor, other):
     anchor_year = str(anchor.get("year") or "").strip()
     other_year = str(other.get("year") or "").strip()
     if anchor_year and other_year and anchor_year == other_year:
-        return True, "片名、分类、年份一致"
+        reason = "片名、分类、年份一致" if same_category else "片名、tv/anime分类兼容、年份一致"
+        return True, reason
+
+    if not same_category:
+        return False, "分类不一致且年份不一致"
 
     directors_match = bool(director_ids(anchor.get("directors")) & director_ids(other.get("directors")))
     directors_match |= bool(names(anchor.get("directors")) & names(other.get("directors")))
@@ -417,7 +423,12 @@ class Tracker:
         """Find explicitly scoped releases in corroborated duplicate catalog entries."""
         if not anchor:
             return
-        query = {"view": "torrents", "category": media["category"], "sort": "latest", "q": media["title"]}
+        category = media["category"]
+        # COLAPT can reclassify an animated work between tv and anime when its
+        # catalog record is refreshed. Search both compatible categories, then
+        # let related_work_match apply the title/year guard.
+        query = {"view": "torrents", "category": "tv,anime" if category in ("tv", "anime") else category,
+                 "sort": "latest", "q": media["title"]}
         page, seen = 1, set()
         while True:
             result = site.page(query, page)
