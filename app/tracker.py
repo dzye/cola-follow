@@ -431,19 +431,18 @@ class Tracker:
                 if not matched:
                     continue
                 for release in item.get("versions", []):
-                    scope = release.get("release_scope") or {}
                     if (type(release.get("id")) is not int or release["id"] in seen
                             or (work.get("media_id")
-                                and release.get("media_id") not in (None, work.get("media_id")))
-                            or number(str(scope.get("season", "")).removeprefix("S").removeprefix("s")) != season):
+                                and release.get("media_id") not in (None, work.get("media_id")))):
                         continue
-                    seen.add(release["id"])
                     # A media-list version is only a summary.  The related-catalog
                     # path must apply the same permission/publication/hash checks as
                     # direct listings; otherwise a newly published episode can be
-                    # found but discarded because those fields are absent.
+                    # found but discarded because those fields are absent.  The
+                    # release scope is included here too: without it, checking the
+                    # season before enrichment incorrectly drops valid single episodes.
                     required = ("media_id", "info_hash", "download_allowed", "status", "publication_stage",
-                                "published_at")
+                                "published_at", "release_scope")
                     if any(key not in release for key in required):
                         try:
                             detail = self.detail(site, release)
@@ -454,6 +453,10 @@ class Tracker:
                         if work.get("media_id") and detail["media_id"] != work.get("media_id"):
                             continue
                         release = {**release, **detail}
+                    scope = release.get("release_scope") or {}
+                    if number(str(scope.get("season", "")).removeprefix("S").removeprefix("s")) != season:
+                        continue
+                    seen.add(release["id"])
                     nums = coverage(release, work, season)
                     if nums:
                         yield nums, release
