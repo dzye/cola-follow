@@ -167,8 +167,24 @@ def query_downloads(qb, wanted, progress):
     return result
 
 
-def related_work(anchor, other):
-    """Match duplicate catalog entries only with corroborating people and exact title."""
+def _catalog_identifier(media):
+    """Return stable catalog identifiers shared by a media record."""
+    result = []
+    for key in ("douban_id", "imdb_id"):
+        value = str(media.get(key) or "").strip().casefold()
+        if value:
+            result.append((key, value))
+    series = media.get("series") or {}
+    if isinstance(series, dict):
+        for key in ("series_id", "id"):
+            value = str(series.get(key) or "").strip().casefold()
+            if value:
+                result.append((f"series.{key}", value))
+    return result
+
+
+def related_work_match(anchor, other):
+    """Explain whether another catalog entry is the same work as the anchor."""
     def title(value):
         return re.sub(r"[\W_]+", "", str(value or ""), flags=re.UNICODE).casefold()
     def names(people):
@@ -185,12 +201,31 @@ def related_work(anchor, other):
     def director_ids(people):
         return {p.get("id") for p in people or [] if isinstance(p, dict) and p.get("id")}
     if not title(anchor.get("title")) or title(anchor.get("title")) != title(other.get("title")):
-        return False
+        return False, "片名不一致"
     if anchor.get("category") != other.get("category"):
-        return False
+        return False, "分类不一致"
+
+    anchor_ids = dict(_catalog_identifier(anchor))
+    other_ids = dict(_catalog_identifier(other))
+    shared_ids = [key for key, value in anchor_ids.items() if other_ids.get(key) == value]
+    conflicting_ids = [key for key, value in anchor_ids.items()
+                       if key in other_ids and other_ids[key] != value]
+    if shared_ids:
+        return True, f"稳定标识一致：{shared_ids[0]}"
+    if conflicting_ids:
+        return False, f"稳定标识不一致：{conflicting_ids[0]}"
+
     directors_match = bool(director_ids(anchor.get("directors")) & director_ids(other.get("directors")))
     directors_match |= bool(names(anchor.get("directors")) & names(other.get("directors")))
-    return directors_match and len(names(anchor.get("actors")) & names(other.get("actors"))) >= 2
+    actor_matches = len(names(anchor.get("actors")) & names(other.get("actors")))
+    if directors_match and actor_matches >= 2:
+        return True, "导演及至少两位主演一致"
+    return False, "缺少共同稳定标识，且导演或主演信息不足"
+
+
+def related_work(anchor, other):
+    """Match duplicate catalog entries without weakening the title/category guard."""
+    return related_work_match(anchor, other)[0]
 
 
 def search_media(site, query, page):
@@ -368,7 +403,7 @@ class Tracker:
                 break
             page += 1
 
-    def related_listings(self, site, media, anchor, season):
+    def related_listings(self, site, media, anchor, season, diagnostics=None):
         """Find explicitly scoped releases in corroborated duplicate catalog entries."""
         if not anchor:
             return
@@ -378,7 +413,12 @@ class Tracker:
             result = site.page(query, page)
             for item in result["items"]:
                 work = item.get("media") or {}
-                if work.get("media_id") == media["media_id"] or not related_work(anchor, work):
+                if work.get("media_id") == media["media_id"]:
+                    continue
+                matched, reason = related_work_match(anchor, work)
+                if diagnostics is not None and work.get("media_id"):
+                    diagnostics.append((work["media_id"], reason))
+                if not matched:
                     continue
                 for release in item.get("versions", []):
                     scope = release.get("release_scope") or {}
@@ -787,7 +827,11 @@ class Tracker:
                 dispatch_pack(pending["hash"], rid=pending["torrent_id"])
 
         candidates, observed_releases = [], []
-        anchor = None
+        # Keep the saved media record as the identity anchor even when the old
+        # catalog temporarily has no visible releases. Never rewrite its ID:
+        # jobs, episode coverage, and cleanup ownership use that historical key.
+        anchor = media
+        related_diagnostics = []
         baseline = 0
         include_latest = start_mode == "latest"
         consistent = sub.get("resolution_mode", "legacy") == "consistent"
@@ -813,8 +857,6 @@ class Tracker:
             candidates.append((nums, release))
 
         for work, release in self.listings(site, media):
-            if anchor is None:
-                anchor = work
             if release.get("status") != "approved" or release.get("publication_stage") != "published":
                 continue
             nums = coverage(release, work, sub["season"])
@@ -825,7 +867,7 @@ class Tracker:
             consider(nums, release)
 
         direct_packs = [(nums, release) for nums, release in observed_releases if len(nums) > 1]
-        related = list(self.related_listings(site, media, anchor, sub["season"])) if anchor else []
+        related = list(self.related_listings(site, media, anchor, sub["season"], related_diagnostics))
         for nums, release in related:
             observed_releases.append((nums, release))
             # Different catalog entries are used only for unambiguous single episodes.
@@ -1231,6 +1273,16 @@ class Tracker:
         parts.extend(dict.fromkeys(errors))
         if temporary_errors:
             parts.append(f"{len(temporary_errors)} 个任务暂未获取种子，下次检查将自动重试（{temporary_errors[0]}）")
+        if not completed and related_diagnostics:
+            unique = []
+            for media_id, reason in related_diagnostics:
+                item = f"{media_id}：{reason}"
+                if item not in unique:
+                    unique.append(item)
+            if unique:
+                shown = "；".join(unique[:3])
+                more = f"；另有 {len(unique) - 3} 个目录" if len(unique) > 3 else ""
+                parts.append(f"关联目录核对：{shown}{more}")
         quality_warning = ""
         if waiting_for_start:
             parts.append(f"等待第 {lock_start} 集有做种的版本，以锁定本季清晰度")

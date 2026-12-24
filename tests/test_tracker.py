@@ -12,7 +12,7 @@ from app.episodes import coverage, episode_range
 from app.metainfo import verify_torrent
 from app.server import Application
 from app.state import Store
-from app.tracker import Tracker, download_status, related_work
+from app.tracker import Tracker, download_status, related_work, related_work_match
 
 
 WORK = {"media_id": "rc-demo", "title": "测试剧", "year": 2026, "original_title": "Test Series",
@@ -199,7 +199,7 @@ class TrackerTests(unittest.TestCase):
         self.site.release(5, 4, later=True, seeders=5)
         self.site.release(6, 3, later=True)
         self.site.release(7, 5, season=2, later=True)
-        self.site.release(8, 6, media={**WORK, "media_id": "same-name"}, later=True)
+        self.site.release(8, 6, media={**WORK, "media_id": "same-name", "douban_id": "different-subject"}, later=True)
         self.scan()
         self.make_tracker()
         self.scan()
@@ -961,6 +961,27 @@ class TrackerTests(unittest.TestCase):
         self.scan()
         self.assertEqual(set(self.qb.items), {sample_torrent(2)[1]})
 
+    def test_related_catalog_uses_stable_identifier_before_people_metadata(self):
+        self.qb = ReplacementDownloader()
+        self.make_tracker()
+        anchor = {"media_id": "old-catalog", "title": "雪中悍刀行", "year": 2026,
+                  "category": "anime", "episode_count": None, "douban_id": "subject-123",
+                  "series": {"season_number": 1}, "directors": [], "actors": []}
+        alias = {**anchor, "media_id": "new-catalog"}
+        sub = self.db.add_sub(anchor, 1, 1, "1080p", PATH)
+        self.site.release(1, 1, media=anchor)
+        self.scan()
+        self.site.release(2, 2, media=alias, later=True)
+        self.scan()
+        self.assertEqual(self.site.issued, [1, 2])
+        self.assertEqual(self.db.current(sub)["note"].split(" · ")[0], "已确认 1 个下载任务")
+
+    def test_related_catalog_rejects_conflicting_stable_identifier(self):
+        anchor = {"title": "雪中悍刀行", "category": "anime", "douban_id": "subject-123",
+                  "actors": [{"name": "甲"}, {"name": "乙"}], "directors": [{"id": 1}]}
+        other = {**anchor, "douban_id": "subject-456"}
+        self.assertEqual(related_work_match(anchor, other), (False, "稳定标识不一致：douban_id"))
+
 
 class FormatTests(unittest.TestCase):
     def test_file_operations_take_precedence_over_download_progress(self):
@@ -985,6 +1006,11 @@ class FormatTests(unittest.TestCase):
         self.assertTrue(related_work(anchor, related))
         self.assertFalse(related_work(anchor, {**related, "directors": [{"id": 2}]}))
         self.assertFalse(related_work(anchor, {**related, "actors": [{"name": "李帝勋"}]}))
+
+    def test_related_catalog_match_reports_stable_identifier_reason(self):
+        anchor = {"title": "第二个信号", "category": "tv", "douban_id": "subject-123"}
+        related = {"title": "第二个信号", "category": "tv", "douban_id": "subject-123"}
+        self.assertEqual(related_work_match(anchor, related), (True, "稳定标识一致：douban_id"))
 
     def test_scopes_and_legacy_titles(self):
         self.assertEqual(episode_range("1–3,E6"), {1, 2, 3, 6})
