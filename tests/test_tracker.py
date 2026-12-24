@@ -986,7 +986,7 @@ class TrackerTests(unittest.TestCase):
         self.site.release(1, 1, media=anchor)
         self.scan()
         version = self.site.release(2, 2, media=alias, later=True)
-        for key in ("info_hash", "download_allowed", "status", "publication_stage", "published_at"):
+        for key in ("media_id", "info_hash", "download_allowed", "status", "publication_stage", "published_at"):
             version.pop(key)
         self.scan()
         self.assertEqual(self.site.issued, [1, 2])

@@ -423,7 +423,7 @@ class Tracker:
                 for release in item.get("versions", []):
                     scope = release.get("release_scope") or {}
                     if (type(release.get("id")) is not int or release["id"] in seen
-                            or release.get("media_id") != work.get("media_id")
+                            or release.get("media_id") not in (None, work.get("media_id"))
                             or number(str(scope.get("season", "")).removeprefix("S").removeprefix("s")) != season):
                         continue
                     seen.add(release["id"])
@@ -431,7 +431,7 @@ class Tracker:
                     # path must apply the same permission/publication/hash checks as
                     # direct listings; otherwise a newly published episode can be
                     # found but discarded because those fields are absent.
-                    required = ("info_hash", "download_allowed", "status", "publication_stage",
+                    required = ("media_id", "info_hash", "download_allowed", "status", "publication_stage",
                                 "published_at")
                     if any(key not in release for key in required):
                         try:
