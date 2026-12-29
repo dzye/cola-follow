@@ -209,6 +209,8 @@ h3 { color: var(--ink); font-size: 22px; line-height: 1.27; font-weight: 700; }
   color: var(--primary-active);
   box-shadow: inset 0 -2px var(--primary);
 }
+#history-sources wa-button::part(button) { min-height: 44px; }
+#history-sources { flex-wrap: wrap; }
 .directory-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-lg); }
 .saved-directories { container-type: inline-size; align-self: stretch; border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-lg); }
 .saved-directories > .hint { margin-top: 8px; }

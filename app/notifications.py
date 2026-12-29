@@ -10,6 +10,7 @@ from urllib import error, parse, request
 from .clients import NoRedirect, Problem
 from .episodes import format_episodes
 from .progress import DownloadProgress
+from .replacement import downloader
 from .tracker import query_downloads, switch_history
 
 EVENTS = ("sent", "complete", "stalled", "replacement_failed", "site_error", "qb_error")
@@ -82,11 +83,38 @@ def cancel(db, topic):
     db.execute("DELETE FROM notification_outbox WHERE topic=? AND due IS NOT NULL", (topic,))
 
 
-def show(job, cfg, numbers):
+def safe_title(job, cfg, fallback):
     title = str(job["title"])
     if cfg["hide_title"] or re.search(r"[:/@?=&\\\x00-\x1f]|cookie|token|passkey|secret|[a-z0-9_-]{28,}", title, re.I):
-        title = "订阅剧集"
-    return f"{title[:50]} 第{job['season']}季 第{format_episodes(numbers)}集"
+        return fallback
+    return title[:50]
+
+
+def show(job, cfg, numbers):
+    return f"{safe_title(job, cfg, '订阅剧集')} 第{job['season']}季 第{format_episodes(numbers)}集"
+
+
+def movie_subject(job, cfg):
+    title = safe_title(job, cfg, "")
+    if not title:
+        return "电影"
+    year = str(job["year"])
+    if re.fullmatch(r"[0-9]{4}", year):
+        title += f"（{year}）"
+    return "电影 · " + title
+
+
+def movie_content(job, content):
+    # Do not send free-form release names, file names or paths to WeChat.
+    parts = []
+    if re.fullmatch(r"[0-9]{3,4}[pi]", job["resolution"]):
+        parts.append(job["resolution"])
+    if job["release_source"] in {"Blu-ray Disc", "Remux", "BDRip", "Encode", "WEB-DL", "WEBRip",
+                                 "HDTV", "TVRip", "DVD", "DVDRip"}:
+        parts.append(job["release_source"])
+    if job["size_bytes"]:
+        parts.append(f"{job['size_bytes'] / 1024**3:.2f} GiB")
+    return " · ".join([*parts, content])
 
 
 # A job belongs to a current subscription, is still reserved for that episode,
@@ -105,10 +133,21 @@ WATCH = """
 """
 
 
+# A movie has no subscription, cleanup claim, or episode. Its completion time
+# is recorded even when WXPush is disabled or the user declined this alert.
+WATCH_MOVIES = """
+    SELECT m.id,m.hash,m.title,m.year,m.notify,m.updated,m.downloader,m.tag,m.resolution,m.release_source,m.size_bytes,
+           n.movie_id AS job_id,n.hash AS known_hash,n.complete,n.progress,n.since,n.observed,n.stalled
+    FROM manual_downloads m LEFT JOIN notification_movies n ON n.movie_id=m.id
+    WHERE m.state='sent' AND m.completed IS NULL AND m.downloader!='' AND m.tag!=''
+"""
+
+
 class Notifications:
     def __init__(self, store, qb_factory):
         self.store, self.qb_factory = store, qb_factory
         self.wake = threading.Event()
+        self.reconcile_movies = None
 
     def action(self, action, data):
         with self.store.db() as db:
@@ -142,10 +181,13 @@ class Notifications:
                     db.execute("INSERT OR REPLACE INTO settings VALUES('wxpush',?)", (json.dumps(cfg),))
                     if not old["enabled"] or not enabled:
                         db.execute("DELETE FROM notification_jobs")
+                        db.execute("DELETE FROM notification_movies")
                         db.execute("DELETE FROM notification_incidents")
                         if enabled:
                             db.execute("""INSERT INTO notification_jobs(job_id,hash)
                                           SELECT id,hash FROM jobs WHERE state='sent' OR prepare_new=1""")
+                            db.execute("""INSERT INTO notification_movies(movie_id,hash)
+                                          SELECT id,hash FROM manual_downloads WHERE state='sent' AND completed IS NULL""")
                     else:
                         # Newly selected events start from today's state, even after
                         # weeks of running with only connection alerts enabled.
@@ -153,10 +195,14 @@ class Notifications:
                         if added.intersection(("sent", "stalled", "complete")):
                             db.execute("""INSERT OR IGNORE INTO notification_jobs(job_id,hash)
                                           SELECT id,hash FROM jobs WHERE state='sent' OR prepare_new=1""")
+                            db.execute("""INSERT OR IGNORE INTO notification_movies(movie_id,hash)
+                                          SELECT id,hash FROM manual_downloads WHERE state='sent' AND completed IS NULL""")
                         if "complete" in added:
                             db.execute("UPDATE notification_jobs SET complete=NULL WHERE complete=0")
+                            db.execute("UPDATE notification_movies SET complete=NULL WHERE complete=0")
                         if "stalled" in added:
                             db.execute("UPDATE notification_jobs SET stalled=0,progress=NULL,since=NULL")
+                            db.execute("UPDATE notification_movies SET stalled=0,progress=NULL,since=NULL")
                         for event in set(old["events"]) - set(events):
                             db.execute("DELETE FROM notification_incidents WHERE topic=? OR topic LIKE ?",
                                        (event, event + ":%"))
@@ -217,6 +263,11 @@ class Notifications:
     def observe_loop(self):
         while True:
             self.wake.clear()
+            if self.reconcile_movies is not None:
+                try:
+                    self.reconcile_movies()
+                except Exception as exc:
+                    print(f"电影任务核对暂不可用（{type(exc).__name__}）", flush=True)
             try:
                 self.observe()
             except Exception as exc:
@@ -260,22 +311,33 @@ class Notifications:
             cfg = settings(db)
             db.execute("DELETE FROM notification_outbox WHERE time<? AND due IS NULL",
                        (time.time() - 30 * 86400,))
-            if not cfg["enabled"] or not set(cfg["events"]).intersection(("sent", "complete", "stalled")):
-                return
-            jobs = [dict(r) for r in db.execute(WATCH) if r["label"].isdecimal()]
-        if not jobs:
+            events = set(cfg["events"]) if cfg["enabled"] else set()
+            jobs = []
+            if events.intersection(("sent", "complete", "stalled")):
+                jobs = [dict(r) for r in db.execute(WATCH) if r["label"].isdecimal()]
+            movies = [dict(r) for r in db.execute(WATCH_MOVIES)]
+        if not jobs and not movies:
             return
         connection = self.store.config()
         statuses = {}
-        wants_status = "complete" in cfg["events"] or "stalled" in cfg["events"]
-        if wants_status and connection:
+        if not connection:
+            movies = []
+        wants_status = bool(events.intersection(("complete", "stalled")))
+        if (movies or wants_status) and connection:
             # Reuse the exact qB file checks used by the dashboard, without
             # relying on its pagination, cached results or an open browser.
             history = [dict(state="sent", hash=j["hash"], cleanup=None,
-                            pack=json.loads(j["pack_json"] or "null")) for j in jobs]
-            progress = DownloadProgress({"history": history, "_sources": []})
+                            pack=json.loads(j["pack_json"] or "null")) for j in jobs if wants_status]
             try:
-                statuses = query_downloads(self.qb_factory(connection), sorted(progress.hashes), progress)
+                qb = self.qb_factory(connection)
+                if movies:
+                    owner = downloader(qb)
+                    movies = [m for m in movies if m["downloader"] == owner]
+                    history.extend(dict(state="sent", hash=m["hash"], cleanup=None, tag=m["tag"], source="manual")
+                                   for m in movies)
+                progress = DownloadProgress({"history": history, "_sources": []})
+                if progress.hashes:
+                    statuses = query_downloads(qb, sorted(progress.hashes), progress)
             except Problem:
                 # A confirmed submission is still valid when qB is unreachable.
                 # Do not infer either completion or a stalled transfer.
@@ -286,51 +348,68 @@ class Notifications:
             if settings(db) != cfg or self.store.config() != connection:
                 return
             # Discard observations made stale by a move, swap, retry or cleanup.
-            live = {(j["id"], j["hash"], j["updated"]) for j in db.execute(WATCH)}
             groups = defaultdict(list)
-            for job in jobs:
-                if (job["id"], job["hash"], job["updated"]) not in live:
-                    continue
-                self.sample(db, job, statuses, now, groups)
+            if jobs:
+                live = {(j["id"], j["hash"], j["updated"]) for j in db.execute(WATCH)}
+                for job in jobs:
+                    if (job["id"], job["hash"], job["updated"]) in live:
+                        self.sample(db, job, statuses, now, groups)
+            if movies:
+                def identity(movie):
+                    return movie["id"], movie["hash"], movie["updated"], movie["downloader"], movie["tag"]
+
+                observed = {identity(m) for m in movies}
+                for movie in db.execute(WATCH_MOVIES).fetchall():
+                    if identity(movie) in observed:
+                        self.sample(db, dict(movie), statuses, now, groups, movie=True)
             labels = {
                 "sent": ("已提交下载", "qBittorrent 已确认接收下载任务。"),
                 "complete": ("下载完成", "qBittorrent 已确认下载完成。"),
                 "stalled": ("下载停滞", "下载任务已连续 30 分钟没有进展，请检查下载记录。"),
             }
             for (event, group), members in groups.items():
-                if event not in cfg["events"]:
+                if event not in events:
                     continue
-                subject = show(members[0], cfg, [int(job["label"]) for job in members])
                 result, content = labels[event]
+                if "season" in members[0]:
+                    subject = show(members[0], cfg, [int(job["label"]) for job in members])
+                else:
+                    subject = movie_subject(members[0], cfg)
+                    content = movie_content(members[0], content)
                 enqueue(db, f"{event}:{group}", subject + " · " + result, content)
 
     @staticmethod
-    def sample(db, job, statuses, now, groups):
+    def sample(db, job, statuses, now, groups, *, movie=False):
         jid, value = job["id"], job["hash"]
-        transfer = f"{job['subscription_id']}:{value}"
+        group = f"movie:{jid}" if movie else job["subscription_id"]
+        transfer = f"{group}:{value}"
         topic = f"stalled:{transfer}"
         new = job["job_id"] is None
         swapped = not new and value != job["known_hash"]
-        if new and not switch_history(job)[0]:
-            groups["sent", job["subscription_id"]].append(job)
+        if new and (movie or not switch_history(job)[0]):
+            groups["sent", group].append(job)
         if swapped:
-            cancel(db, f"stalled:{job['subscription_id']}:{job['known_hash']}")
+            cancel(db, f"stalled:{group}:{job['known_hash']}")
         previous = 0 if new or swapped else job["complete"]
         complete = previous
         stalled = False if swapped else bool(job["stalled"])
-        task = statuses.get(value, {})
+        task = statuses.get((value, job["tag"]) if movie else value, {})
         status = task
-        if job["pack_json"]:
+        if not movie and job["pack_json"]:
             pack = json.loads(job["pack_json"])
             status = statuses.get((value, pack["index"], pack["name"], pack["size"]), {})
         kind = status.get("kind")
         progress = since = None
         if kind == "complete":
             complete = 1
-            if previous == 0:
-                groups["complete", job["subscription_id"]].append(job)
+            if previous == 0 and (not movie or job["notify"]):
+                groups["complete", group].append(job)
             stalled = False
             cancel(db, topic)
+            if movie:
+                db.execute("UPDATE manual_downloads SET completed=? WHERE id=?", (now, jid))
+                db.execute("DELETE FROM notification_movies WHERE movie_id=?", (jid,))
+                return
             cancel(db, f"replacement_failed:{jid}")
             db.execute("DELETE FROM notification_incidents WHERE topic=?", (f"replacement_failed:{jid}",))
         elif kind in ("downloading", "waiting", "no_seeds", "queued", "stopped"):
@@ -352,6 +431,10 @@ class Notifications:
                     groups["stalled", transfer].append(job)
         if not new and not swapped and not status:
             return
-        db.execute("""INSERT OR REPLACE INTO notification_jobs
-                      (job_id,hash,complete,progress,since,observed,stalled) VALUES(?,?,?,?,?,?,?)""",
-                   (jid, value, complete, progress, since, now, stalled))
+        sample = (jid, value, complete, progress, since, now, stalled)
+        if movie:
+            db.execute("""INSERT OR REPLACE INTO notification_movies
+                          (movie_id,hash,complete,progress,since,observed,stalled) VALUES(?,?,?,?,?,?,?)""", sample)
+        else:
+            db.execute("""INSERT OR REPLACE INTO notification_jobs
+                          (job_id,hash,complete,progress,since,observed,stalled) VALUES(?,?,?,?,?,?,?)""", sample)

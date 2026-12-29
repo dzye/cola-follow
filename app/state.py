@@ -11,6 +11,24 @@ from .clients import Problem, valid_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- One-shot movie downloads never reserve episodes or acquire cleanup rights.
+CREATE TABLE IF NOT EXISTS manual_downloads(
+    id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, year TEXT NOT NULL DEFAULT '',
+    torrent_id INTEGER NOT NULL, release_name TEXT NOT NULL, resolution TEXT NOT NULL DEFAULT '',
+    release_source TEXT NOT NULL DEFAULT '',
+    size_bytes INTEGER, hash TEXT NOT NULL, save_path TEXT NOT NULL, actual_path TEXT NOT NULL DEFAULT '',
+    downloader TEXT NOT NULL, tag TEXT NOT NULL, notify INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK(state IN ('pending','sent','failed')), message TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL, updated REAL NOT NULL, completed REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS manual_hash ON manual_downloads(downloader,hash) WHERE state!='failed';
+CREATE INDEX IF NOT EXISTS manual_media ON manual_downloads(media_id,downloader);
+CREATE INDEX IF NOT EXISTS manual_history ON manual_downloads(updated DESC,id DESC);
+CREATE TABLE IF NOT EXISTS notification_movies(
+    movie_id INTEGER PRIMARY KEY REFERENCES manual_downloads(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL, complete INTEGER, progress REAL, since REAL, observed REAL,
+    stalled INTEGER NOT NULL DEFAULT 0
+);
 -- State for the read-only qB observer. A null completion flag marks pre-existing
 -- downloads whose first trustworthy observation is still outstanding.
 CREATE TABLE IF NOT EXISTS notification_jobs(
@@ -126,10 +144,29 @@ CREATE INDEX IF NOT EXISTS cleanup_by_sub ON cleanup_files(subscription_id, job_
 """
 
 
+# Namespaced IDs keep the history renderer, detail dialogs, and cleanup joins
+# unambiguous even when the two tables have the same numeric primary key.
+_SUBSCRIPTION_HISTORY = """
+    SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,created,updated,
+           replacement_json,selection_note,prepare_new,pack_json,'subscription' AS source,
+           NULL AS year,NULL AS resolution,NULL AS release_source,NULL AS size_bytes,NULL AS completed,NULL AS notify,
+           NULL AS downloader,NULL AS tag,'' AS message FROM jobs"""
+_MOVIE_HISTORY = """
+    SELECT 'movie-'||id AS id,hash,title,NULL AS season,'' AS label,release_name,save_path,actual_path,
+           '' AS layout_warning,state,created,updated,'' AS replacement_json,'' AS selection_note,
+           0 AS prepare_new,'' AS pack_json,'manual' AS source,year,resolution,release_source,size_bytes,completed,notify,
+           downloader,tag,message FROM manual_downloads"""
+
+
 def _dashboard_page(db, name, options, metadata, joins, columns, order, total=None):
     """Page by the base table. Counting all jobs should not require joining their owners."""
     args = {}
-    source = "subscriptions s" if name == "subscriptions" else "jobs j"
+    source = "subscriptions s"
+    if name == "history":
+        kind = (options or {}).get("history_source", "all")
+        selects = {"subscription": _SUBSCRIPTION_HISTORY, "manual": _MOVIE_HISTORY}
+        union = " UNION ALL ".join(selects.values()) if kind == "all" else selects[kind]
+        source = f"({union}) j"
     where = " WHERE s.removed=0" if name == "subscriptions" else ""
     if options is None:
         # Preserve the original read contract for GET /api/dashboard and the MCP client.
@@ -143,7 +180,8 @@ def _dashboard_page(db, name, options, metadata, joins, columns, order, total=No
                 where += """ AND (instr(lower(s.title),lower(:q)) OR instr(lower(s.save_path),lower(:q)))"""
             else:
                 where = """ WHERE j.label=:q OR instr(lower(j.title),lower(:q)) OR instr(lower(j.release_name),lower(:q))
-                           OR instr(lower(j.save_path),lower(:q)) OR instr(lower(j.actual_path),lower(:q))"""
+                           OR instr(lower(j.save_path),lower(:q)) OR instr(lower(j.actual_path),lower(:q))
+                           OR j.year=:q OR instr(lower(j.resolution),lower(:q))"""
                 # Episode membership also covers packs whose labels only list the endpoints.
                 ep = re.fullmatch(r"(?:(?:S([0-9]{1,4}))?EP?|第\s*)?([0-9]{1,4})(?:\s*集)?", query, re.I)
                 if ep:
@@ -482,8 +520,7 @@ class Store:
                 """LEFT JOIN cleanup_files c ON c.job_id=j.id
                    LEFT JOIN subscriptions s ON s.id=c.subscription_id AND s.removed=0
                    LEFT JOIN subscription_moves m ON m.subscription_id=s.id""",
-                """j.id,j.hash,j.title,j.season,j.label,j.release_name,j.save_path,j.actual_path,j.layout_warning,
-                   j.state,j.created,j.updated,j.replacement_json,j.selection_note,j.prepare_new,j.pack_json,
+                """j.*,
                    s.id AS owner,s.title AS owner_title,s.season AS owner_season,m.state AS move_state""",
                 "j.updated DESC,j.id DESC")
         for sub in subs:

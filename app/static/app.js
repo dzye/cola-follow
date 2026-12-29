@@ -1,5 +1,7 @@
 "use strict";
 
+import {initMovies} from "./movies.js";
+
 const byId = (id) => document.getElementById(id);
 const svgNamespace = "http://www.w3.org/2000/svg";
 const iconParts = {
@@ -35,7 +37,7 @@ const startModes = {
   from: {label: "指定起始集", hint: "从填写的这一集开始补齐已发布的集数，之后继续追更。"}
 };
 const directoryForm = byId("directory-form");
-const mainViews = ["home", "downloads", "parameters", "settings"];
+const mainViews = ["home", "movies", "downloads", "parameters", "settings"];
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null, autoDirectoryName = "";
 let loginSession = new AbortController(), pendingTokenId = null, settingsDirty = false;
@@ -170,6 +172,8 @@ function showLogin() {
   if (dialog.open) dialog.open = false;
   if (cleanupDialog.open) cleanupDialog.open = false;
   if (detailsDialog.open) detailsDialog.open = false;
+  movies.reset();
+  selectSource("all");
   for (const list of Object.values(lists)) list.reset();
   if (moveDialog.open) moveDialog.open = false;
   if (confirmationResolve) finishConfirmation(false);
@@ -1209,7 +1213,7 @@ function subscriptionView(id) {
   return {row, update};
 }
 
-const submissionStates = {pending: "待提交", sent: "已提交", existing: "下载器已有", invalid: "错误资源"};
+const submissionStates = {pending: "待提交", sent: "已提交", existing: "下载器已有", invalid: "错误资源", failed: "提交未确认"};
 const downloadStates = {complete: "已完成", downloading: "下载中", no_seeds: "等待做种",
   waiting: "等待连接", queued: "排队中", stopped: "已停止", checking: "校验中", moving: "正在移动文件",
   error: "下载异常", missing: "下载器中未找到", unknown: "状态待确认"};
@@ -1218,9 +1222,11 @@ function downloadStatus(job) {
   const cleanupState = job.cleanup?.state;
   const terminal = ["deleted", "deleting", "unverified"].includes(cleanupState);
   const download = terminal ? null : job.download;
-  const issue = cleanupState === "unverified" || (!job.reselecting && ["error", "missing"].includes(download?.kind));
+  const issue = job.state === "failed" || job.other_downloader || cleanupState === "unverified" || (!job.reselecting && ["error", "missing"].includes(download?.kind));
   const pending = job.state === "pending" || download?.kind === "no_seeds";
-  const state = terminal ? cleanupStates[cleanupState] : job.reselecting ? "正在更换版本" :
+  const state = job.other_downloader ? "下载器已切换" :
+    job.source === "manual" && job.state === "pending" ? "提交核对中" :
+    terminal ? cleanupStates[cleanupState] : job.reselecting ? "正在更换版本" :
     download ? downloadStates[download.kind] : submissionStates[job.state];
   const percent = Number.isFinite(download?.progress) ? (download.progress * 100).toFixed(1) : "";
   const speed = ["downloading", "waiting", "no_seeds"].includes(download?.kind) ? speedLabel(download.speed) : "";
@@ -1228,6 +1234,7 @@ function downloadStatus(job) {
 }
 
 function jobEpisode(job) {
+  if (job.source === "manual") return ["电影", job.year, job.resolution, fileSize(job.size_bytes)].filter(Boolean).join(" · ");
   return "第 " + job.season + " 季 · 第 " + job.label + " 集";
 }
 
@@ -1269,7 +1276,8 @@ function downloadView(id) {
       if (issue) badge.prepend(icon("warning", "icon warning-icon"));
     }
     setRowText(title, job.title);
-    setRowText(episode, jobEpisode(job) + (job.pack ? " · 合集选集" : ""));
+    const source = job.source === "manual" ? "手动下载" : "订阅下载";
+    setRowText(episode, source + " · " + jobEpisode(job) + (job.pack ? " · 合集选集" : ""));
     setRowText(stamp, timeLabel(job.updated));
     line.hidden = !percent;
     if (percent) {
@@ -1357,6 +1365,17 @@ function downloadDetails(job) {
   detailField("进度查询", download && job.download_checked && cleanupTime(job.download_checked));
   detailField("资源名称", job.release_name, "release");
   detailField("视频文件", job.pack?.name || download?.filename || job.cleanup?.filename, "path");
+  if (job.source === "manual") {
+    detailField("下载来源", "手动下载 · 电影");
+    detailField("资源版本", [job.resolution, job.release_source, fileSize(job.size_bytes)].filter(Boolean).join(" · "));
+    detailField("确认完成", job.completed && cleanupTime(job.completed));
+    detailField("保存目录", job.actual_path || job.save_path, "path");
+    detailField("指定目录", job.actual_path && job.actual_path !== job.save_path && job.save_path, "path");
+    detailField("提交说明", job.state !== "sent" && job.message, "detail-note");
+    detailField("完成提醒", job.notify ? "已选择，按微信通知设置发送" : "未选择");
+    detailField("文件管理", "由 qBittorrent 管理下载和做种。可乐追剧不会自动换源或清理此任务。", "detail-note");
+    return;
+  }
   if (job.pack) {
     detailField("合集选集", job.cleanup?.protected_pack ? "包含标为错误资源的集数，保留原合集并暂停自动清理。" :
       job.cleanup?.detached ? "已停止做种，合集任务已移除。其他集按各自规则管理。" :
@@ -1505,16 +1524,40 @@ function dashboardList(name, label, placeholder) {
     }
     clear.hidden = true;
   }
-  return {params, update, reset};
+  return {params, update, reset, load};
 }
 
 const lists = {
   subscriptions: dashboardList("subscriptions", "我的订阅", "搜索剧名或保存目录"),
-  history: dashboardList("history", "下载记录", "搜剧名、集号、资源或目录")
+  history: dashboardList("history", "下载记录", "搜片名、集号、资源或目录")
 };
 
+const sourceButtons = [...byId("history-sources").querySelectorAll("wa-button")];
+function selectSource(source) {
+  lists.history.params.source = source;
+  for (const button of sourceButtons) {
+    const selected = button.dataset.source === source;
+    button.toggleAttribute("data-selected", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+}
+for (const button of sourceButtons) button.onclick = () => {
+  selectSource(button.dataset.source);
+  lists.history.load(1);
+};
+const movies = initMovies({
+  byId, node, makeButton, api, notify, formMessage, fileSize, confirmAction,
+  openFolder: input => openFolders(input), getDashboard: () => dashboard,
+  showDownloads: () => {
+    lists.history.reset(true);
+    selectSource("manual");
+    switchView("downloads");
+    return lists.history.load(1);
+  }
+});
+
 const drawSubscriptions = keyedList("subscriptions", "还没有订阅。添加一部剧开始追更。", subscriptionView);
-const drawHistory = keyedList("history", "有新集提交给下载器后，记录会出现在这里。", downloadView);
+const drawHistory = keyedList("history", "暂无下载记录。提交下载任务后，记录会出现在这里。", downloadView);
 const staleWarning = warningMessage("下载器暂未响应。进度和速度来自上次查询，暂无记录的任务无法确认下载状态。");
 
 function drawDashboard(poll = false) {
@@ -1639,6 +1682,7 @@ function drawFolderStart() {
 
 async function openFolders(input, start = dashboard.folder_start) {
   const settingStart = input === null;
+  const movie = input === byId("movie-path") && input?.dataset.folder;
   const picker = input === movePath ? byId("move-picker") :
     input === subForm.elements.save_path ? byId("directory-picker") : null;
   const enabled = dashboard.folder_browsing;
@@ -1650,9 +1694,10 @@ async function openFolders(input, start = dashboard.folder_start) {
     ? "起点只影响目录浏览。要看到更上层的文件夹，请在 Docker 中调整只读挂载。" : "点箭头展开，点名称选中。";
   byId("folder-path-label").textContent = settingStart ? "NAS 浏览起点" : "qBittorrent 保存路径";
   byId("folder-preview").hidden = folderAccept.hidden = !enabled;
-  folderAppend.hidden = !enabled || !picker;
-  folderAppend.textContent = input === movePath ? "在所选目录下追加原文件夹名" : "在所选目录下追加剧名文件夹";
-  if (!folderDialog.open) folderAppend.checked = !!picker;
+  folderAppend.hidden = !enabled || !(picker || movie);
+  folderAppend.textContent = movie ? "在所选目录下追加电影和版本文件夹" :
+    input === movePath ? "在所选目录下追加原文件夹名" : "在所选目录下追加剧名文件夹";
+  if (!folderDialog.open) folderAppend.checked = !!(picker || movie);
   folderAccept.textContent = settingStart ? "设为起点" : "使用此目录";
   folderAccept.disabled = true;
   byId("folder-cancel").textContent = enabled ? "取消" : "关闭";
@@ -1672,7 +1717,8 @@ async function openFolders(input, start = dashboard.folder_start) {
   folderUp.onclick = () => openFolders(input, start.split("/").slice(0, -1).join("/"));
   let selected = null, root, savingStart = false;
   const parentPath = () => folderPath(root, selected.dataset.path);
-  const savePath = () => picker && folderAppend.checked ? seriesFolderPath(parentPath(), picker.dataset.folder) : parentPath();
+  const savePath = () => (picker || movie) && folderAppend.checked ?
+    seriesFolderPath(parentPath(), movie || picker.dataset.folder) : parentPath();
   function preview() {
     if (!tree.isConnected) return;
     if (!selected) {
@@ -1734,6 +1780,7 @@ async function openFolders(input, start = dashboard.folder_start) {
       return;
     }
     input.value = savePath();
+    if (movie) input.dispatchEvent(new Event("input", {bubbles: true}));
     if (input === settingsForm.elements.save_path) settingsDirty = true;
     if (input === movePath) movePathChanged();
     if (input === subForm.elements.save_path) newCleanup.update();

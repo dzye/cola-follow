@@ -2,11 +2,11 @@
 
 [**Docker Hub · mikey9302/cola-follow**](https://hub.docker.com/r/mikey9302/cola-follow) · [镜像版本](https://hub.docker.com/r/mikey9302/cola-follow/tags) · [下载 Compose 配置](https://raw.githubusercontent.com/dzye/cola-follow/main/compose.hub.yaml) · [反馈问题](https://github.com/dzye/cola-follow/issues)
 
-在 NAS 上按季订阅 COLAPT 的电视剧和番剧。选好起始集、清晰度和保存目录后，可乐追剧会定期检查更新，把符合条件的新集交给你已有的 qBittorrent 下载。
+在 NAS 上按季订阅 COLAPT 的电视剧和番剧，也可以搜索电影，挑选版本后一次性下载。选好起始集、清晰度和保存目录后，可乐追剧会定期检查更新，把符合条件的新集交给你已有的 qBittorrent 下载。
 
 例如，一部剧已更新到第 12 集，你可以只等第 13 集，也可以从第 8 集开始补。手机和电脑都能查看下载进度、速度和异常提示。换盘时，可以先预览本季的任务，再让 qBittorrent 把文件移到新目录。
 
-[安装](#安装) · [首次设置](#首次设置) · [微信通知](#微信通知) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
+[安装](#安装) · [首次设置](#首次设置) · [电影下载](#电影下载) · [微信通知](#微信通知) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
 
 ## 安装
 
@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.11.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.12.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -79,6 +79,18 @@ docker logs cola-follow
 | 从指定集开始 | 填入 `8` 时，尝试补齐第 8 至 12 集，之后继续追更。 |
 
 前两种方式以订阅时能识别的本季最高集号为准。尚未开播时从第 1 集开始等。首次完整检查后起点固定，后续检查不会跳过正在等待的起始集。旧订阅沿用原起点和下载记录。
+
+## 电影下载
+
+从 1.12.0 起，可在「搜索下载」中一次性下载电影。手机可从右上角菜单进入「搜索下载」。
+
+1. 输入中文片名、原名，或切换到豆瓣、IMDb 搜索并填写编号或电影详情页地址。可按年份、清晰度、中文字幕、有做种筛选。结果取决于当前 COLAPT 账号可见范围，有条目也可能暂无资源。
+2. 选择「查看版本」，比较大小、做种、字幕和来源。支持按做种、发布时间、大小或清晰度排序。超过 5 页时，清晰度排序按最新发布分页，在当前页排序。结果过期后重新搜索。
+3. 选择下载版本。优先使用名为「电影」的目录预设，其次使用默认目录。程序自动追加片名、年份和版本子目录，例如 `/downloads/电影/海岸微光 (2025)/1080p-11`。也可浏览 NAS 或填写 qBittorrent 中的最终路径。请使用独立空目录。保留种子内视频、字幕与原盘的相对结构。
+4. 在「确认电影下载」中核对资源和最终目录。已配置[微信通知](docs/微信通知.md)并开启下载完成事件时，可为本次任务单独取消完成提醒。下载停滞提醒仍按全局设置执行。
+5. 在「下载记录 → 手动下载」查看状态、速度、路径与完成时间。电影不会创建订阅、自动换源或按集清理。文件保留及做种由 qBittorrent 管理。
+
+相同种子已在下载器中或已有待确认、已提交的电影记录时，系统会阻止重复提交。下载同一电影的其他版本需二次确认，并使用不同目录。若提交结果不确定，系统会在后台核对原任务，期间不会重复提交。超过两分钟仍无法在可连接的下载器中找到该任务时，记录标为提交未确认。请先检查 qBittorrent，再决定是否手动重试。
 
 ## 升级与备份
 
@@ -303,15 +315,20 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 
 ## 开发
 
+### 电影下载验证
+
+- 在装有 Playwright 和 Chrome 的环境执行 `PYTHONPATH=. python3 tests/integration/movies_ui.py`，可在脚本路径后指定截图目录和宽度。
+- [真实 qBittorrent 回归](tests/integration/movie_qb.py)的文件开头提供了断网容器命令。它使用自制测试种子、临时文件和模拟站点，无需挂载任何生产目录。
+
 ### 使用发布镜像运行单元测试
 
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.11.0
+docker pull mikey9302/cola-follow:1.12.0
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.11.0 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.12.0 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -349,6 +366,7 @@ docker build -t cola-follow:mcp-dev .
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.12.0 | 新增「搜索下载」，支持搜索电影、筛选版本、选择保存目录、防止重复下载和查看手动下载记录。兼容手机操作和微信通知，不影响订阅追更。 |
 | 1.11.0 | 通过独立部署的 WXPush 发送微信通知。支持选择提醒事件、隐藏剧名、测试连接、查看发送记录和失败重试。[需求 #1](https://github.com/dzye/cola-follow/issues/1) |
 | 1.10.1 | 通过稳定媒体标识识别跨目录的新集，记录关联目录未命中原因；保留订阅和下载历史。 |
 | 1.10.2 | 关联目录版本先补充完整详情，再判断下载权限、发布时间和种子哈希，修复新集被识别后静默过滤的问题。 |

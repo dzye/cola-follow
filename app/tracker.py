@@ -134,13 +134,21 @@ def download_status(item):
     return {"kind": kind, "progress": progress, "seeds": seeds, "filename": filename, "speed": speed}
 
 
-def query_downloads(qb, wanted, progress):
+def query_downloads(qb, wanted, progress, *, tagged=None):
     """Fetch one file list per visible pack. Cache only requested members."""
     rows = {}
     # Long seasons would overflow a single WebUI request URL.
     for offset in range(0, len(wanted), 80):
         rows.update(qb.find_many(wanted[offset:offset + 80]))
     result = {value: download_status(rows.get(value)) for value in wanted}
+    # A manually re-added movie can have the same hash as a removed task.
+    # Keep its ownership check separate from any episode sharing that hash.
+    if tagged is None:
+        tagged = getattr(progress, "tagged", ())
+    for value, tag in tagged:
+        tags = str(rows.get(value, {}).get("tags", "")).split(",")
+        owned = tag and tag in (item.strip() for item in tags)
+        result[value, tag] = result[value] if owned else download_status(None)
     result.update({key: {"kind": "unknown"} for key in progress.file_keys})
     for value in {key[0] for key in progress.file_keys} & rows.keys():
         try:
@@ -303,6 +311,7 @@ class Tracker:
                 self.download_failed = False
             cached = self.download_cache.keys()
             missing = not (progress.hashes <= cached and progress.file_keys <= cached
+                           and getattr(progress, "tagged", set()) <= cached
                            and progress.retained.keys() <= cached)
             if not self.download_refreshing and (time.time() - self.download_attempted > 12
                                                    or (missing and not self.download_failed)):

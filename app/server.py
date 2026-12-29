@@ -11,15 +11,19 @@ import base64
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .clients import Cola, Problem, QB, valid_path, valid_qb_url
 from .cleanup import policy
 from .episodes import linked_season, number
 from .folders import folder_settings, list_folders, save_folder_start
 from .move import Moves
+from .manual_downloads import MovieDownloads
+from .movies import MovieCatalog
 from .notifications import Notifications
+from .posters import load_poster
 from .progress import DownloadProgress
+from .replacement import downloader
 from . import retrack
 from .state import Store
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
@@ -28,6 +32,8 @@ from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/movies.js": ("movies.js", "text/javascript; charset=utf-8"),
+          "/movies.css": ("movies.css", "text/css; charset=utf-8"),
           "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
           "/icons/register.js": ("icons/register.js", "text/javascript; charset=utf-8"),
           **{f"/icons/{name}.svg": (f"icons/{name}.svg", "image/svg+xml")
@@ -63,6 +69,10 @@ def dashboard_pages(data):
         if type(size) is not int or size not in sizes:
             raise Problem("每页条数无效")
         pages[name] = (page, size, field(options, "query", 160).strip())
+    source = data.get("history", {}).get("source", "all")
+    if source not in ("all", "subscription", "manual"):
+        raise Problem("下载来源无效")
+    pages["history_source"] = source
     return pages
 
 
@@ -124,6 +134,9 @@ class Application:
         self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
         self.tracker = Tracker(store, site_factory, qb_factory)
         self.notifications = self.tracker.alerts = Notifications(store, qb_factory)
+        self.movies = MovieCatalog()
+        self.manual = MovieDownloads(store, qb_factory, self.movies)
+        self.notifications.reconcile_movies = self.manual.reconcile
         self.cleanup = self.tracker.cleanup
         self.moves = Moves(self.tracker)
         self.site_factory, self.qb_factory = site_factory, qb_factory
@@ -188,12 +201,22 @@ class Application:
                         "has_pass": bool(config.get("qb_pass"))})
         result = self.store.dashboard(pages, with_sources=True)
         self.cleanup.dashboard(result)
+        current = None
+        for job in result["history"]:
+            original = job.pop("downloader")
+            if job["source"] == "manual":
+                if config and current is None:
+                    current = downloader(self.qb_factory(config))
+                job["other_downloader"] = original != current
         progress = DownloadProgress(result)
         statuses, checked, failed = self.tracker.download_statuses(config, progress)
         progress.apply(result["subscriptions"], statuses, failed or not config)
         for job in result["history"]:
             value = job.pop("hash")
-            job["download"] = statuses.get(value) if job["state"] in ("sent", "existing") else None
+            tag = job.pop("tag")
+            key = (value, tag) if job["source"] == "manual" else value
+            job["download"] = (statuses.get(key) if job["state"] in ("sent", "existing")
+                               and not job.get("other_downloader") else None)
             if job.get("pack") and job["state"] == "sent":
                 if (job["cleanup"] or {}).get("detached"):
                     job["download"] = {"kind": "complete", "progress": 1, "filename": job["pack"]["name"]}
@@ -295,6 +318,8 @@ class Application:
                 if self.tracker.scanning:
                     raise Problem("正在检查订阅，请等本次检查结束后再切换下载器地址或账号", status=409)
             self.store.save_config(config)
+            if current.get("api_key") != key:
+                self.movies.clear()
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"
         if getattr(downloader, "version", (0, 0)) < (5, 0):
@@ -327,6 +352,12 @@ class Application:
             raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")
         if route == "/api/move":
             return self.moves.action(data)
+        if route == "/api/movies/search":
+            return self.movies.search(self.site_factory(cfg["api_key"]), data)
+        if route == "/api/movies/versions":
+            return self.manual.versions(self.site_factory(cfg["api_key"]), cfg, data)
+        if route == "/api/movies/download":
+            return self.manual.submit(self.site_factory(cfg["api_key"]), cfg, data)
         if route == "/api/search":
             query = field(data, "query", 160).strip()
             page = number(data.get("page", 1))
@@ -427,6 +458,16 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, {"ok": True})
         elif route == "/api/session":
             self.respond(200, {"authenticated": self.app.authenticated(self.token())})
+        elif route == "/api/movies/poster":
+            if not self.app.authenticated(self.token()):
+                self.respond(401, {"error": "请登录管理页"})
+                return
+            mid = parse_qs(urlsplit(self.path).query).get("media_id", [""])[0]
+            poster = load_poster(self.app.movies.poster_url(mid))
+            if poster:
+                self.respond(200, *poster)
+            else:
+                self.respond(404, {"error": "暂无海报"})
         elif route == "/api/dashboard" and self.app.authenticated(self.token()):
             self.respond(200, self.app.dashboard())
         elif route == "/api/dashboard":

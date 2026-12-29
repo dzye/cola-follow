@@ -11,12 +11,17 @@ class DownloadProgress:
 
     def __init__(self, result):
         self.hashes, self.file_keys = set(), set()
+        self.tagged = set()
         self.external = defaultdict(set)
         self.retained = {}
         self.sources = defaultdict(list)
         for job in result["history"]:
+            if job.get("other_downloader"):
+                continue
             if job["state"] in ("sent", "existing") and not (job["cleanup"] or {}).get("detached"):
                 self.hashes.add(job["hash"])
+                if job.get("source") == "manual":
+                    self.tagged.add((job["hash"], job["tag"]))
                 if pack := job.get("pack"):
                     self.file_keys.add((job["hash"], pack["index"], pack["name"], pack["size"]))
         for row in result.pop("_sources"):

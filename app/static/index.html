@@ -8,6 +8,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/vendor/webawesome/styles/themes/default.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/movies.css">
   <script type="importmap">
     {"imports":{"lit":"/vendor/webawesome/runtime/lit/index.js","lit/":"/vendor/webawesome/runtime/lit/","lit-html":"/vendor/webawesome/runtime/lit-html/lit-html.js","lit-html/":"/vendor/webawesome/runtime/lit-html/","lit-element":"/vendor/webawesome/runtime/lit-element/index.js","lit-element/":"/vendor/webawesome/runtime/lit-element/","@lit/reactive-element":"/vendor/webawesome/runtime/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/vendor/webawesome/runtime/@lit/reactive-element/","@lit-labs/ssr-dom-shim":"/vendor/webawesome/runtime/@lit-labs/ssr-dom-shim/index.js","@floating-ui/dom":"/vendor/webawesome/runtime/@floating-ui/dom/dist/floating-ui.dom.esm.js","@floating-ui/core":"/vendor/webawesome/runtime/@floating-ui/core/dist/floating-ui.core.esm.js","@floating-ui/utils":"/vendor/webawesome/runtime/@floating-ui/utils/dist/floating-ui.utils.esm.js","@floating-ui/utils/dom":"/vendor/webawesome/runtime/@floating-ui/utils/dom/floating-ui.utils.dom.esm.js","composed-offset-position":"/vendor/webawesome/runtime/composed-offset-position/dist/composed-offset-position.esm.js","@shoelace-style/localize":"/vendor/webawesome/runtime/@shoelace-style/localize/dist/index.js"}}
   </script>
@@ -36,6 +37,7 @@
       <nav id="main-nav" aria-label="主导航">
         <div class="mobile-nav-head"><span>菜单</span><wa-button id="nav-close" appearance="plain" type="button" aria-label="关闭菜单"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="sr">关闭菜单</span></wa-button></div>
         <wa-button id="nav-home" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="m3 9 2-5 4 1-2 5M10 5l4 1-2 4M16 6l4 1-2 4M7 13h10"/></svg><span class="nav-label">追剧台</span></wa-button>
+        <wa-button id="nav-movies" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><span class="nav-label">搜索下载</span></wa-button>
         <wa-button id="nav-downloads" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">下载记录</span></wa-button>
         <wa-button id="nav-parameters" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg><span class="nav-label">参数设置</span></wa-button>
         <wa-button id="nav-settings" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.72"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.72-1.72"/></svg><span class="nav-label">连接设置</span></wa-button>
@@ -54,10 +56,56 @@
           <div id="subscriptions"></div>
         </section>
       </section>
+      <section id="movies" hidden>
+        <header class="page-head">
+          <div><h1>电影下载</h1><p class="subtitle">从 COLAPT 选片，交给 qBittorrent 下载。</p></div>
+          <wa-button id="movie-history" appearance="outlined" type="button">手动下载记录</wa-button>
+        </header>
+        <div class="panel">
+          <form id="movie-search-form" role="search" aria-label="电影搜索">
+            <wa-select id="movie-mode" value="title" aria-label="搜索方式">
+              <wa-option value="title" selected>片名</wa-option>
+              <wa-option value="douban">豆瓣 ID</wa-option>
+              <wa-option value="imdb">IMDb ID</wa-option>
+            </wa-select>
+            <wa-input id="movie-query" aria-label="电影关键词" placeholder="中文名或原名" autocomplete="off" enterkeyhint="search" maxlength="160" required></wa-input>
+            <wa-button id="movie-search" class="primary" appearance="filled" variant="brand" type="submit">
+              <svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>搜索
+            </wa-button>
+            <div class="movie-filters">
+              <wa-input id="movie-year" aria-label="上映年份" placeholder="上映年份" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></wa-input>
+              <wa-select id="movie-resolution" value="all" aria-label="清晰度">
+                <wa-option value="all" selected>全部清晰度</wa-option>
+                <wa-option value="2160p">2160p（4K）</wa-option>
+                <wa-option value="1080p">1080p</wa-option>
+                <wa-option value="1080i">1080i</wa-option>
+                <wa-option value="720p">720p</wa-option>
+                <wa-option value="576p">576p</wa-option>
+                <wa-option value="576i">576i</wa-option>
+                <wa-option value="480p">480p</wa-option>
+                <wa-option value="480i">480i</wa-option>
+              </wa-select>
+              <wa-checkbox id="movie-zh">中文字幕</wa-checkbox>
+              <wa-checkbox id="movie-seeded">仅看有做种</wa-checkbox>
+            </div>
+            <wa-button id="movie-clear" appearance="plain" type="button">重置筛选</wa-button>
+          </form>
+          <p id="movie-search-msg" class="hint" role="status"></p>
+          <div id="movie-results"></div>
+          <nav id="movie-pages" class="pager" aria-label="电影搜索结果翻页" hidden>
+            <wa-button appearance="outlined" type="button">上一页</wa-button><span></span><wa-button appearance="outlined" type="button">下一页</wa-button>
+          </nav>
+        </div>
+      </section>
       <section id="downloads" hidden>
         <header class="page-head">
           <div><h1>下载记录</h1><p class="subtitle">最近更新的任务排在前面。</p></div>
         </header>
+        <div id="history-sources" class="settings-tabs" role="group" aria-label="下载来源">
+          <wa-button id="history-all" appearance="plain" type="button" data-source="all" aria-pressed="true" data-selected>全部</wa-button>
+          <wa-button id="history-subscription" appearance="plain" type="button" data-source="subscription" aria-pressed="false">订阅下载</wa-button>
+          <wa-button id="history-manual" appearance="plain" type="button" data-source="manual" aria-pressed="false">手动下载</wa-button>
+        </div>
         <p id="downloads-error" class="error" role="status"></p>
         <section class="panel list-panel">
           <div class="section-head"><h2>下载任务</h2><span id="history-count" class="count"></span></div>
@@ -234,6 +282,50 @@
       </div>
     </nav>
   </template>
+  <template id="movie-poster">
+    <div class="movie-poster" aria-hidden="true">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M4 13h24v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 13l-1-4a2 2 0 0 1 1.6-2.4l19.6-4a2 2 0 0 1 2.4 1.6l1 4zM9 6l4 5M17 4l4 5"/>
+        <path d="M14 17v6l5-3z" fill="currentColor"/>
+      </svg>
+    </div>
+  </template>
+  <wa-dialog id="movie-dialog" label="选择电影版本">
+    <section id="movie-detail">
+      <div id="movie-info"></div>
+      <div class="movie-version-head">
+        <h3>资源版本</h3>
+        <wa-select id="movie-sort" value="seeders" aria-label="版本排序">
+          <wa-option value="seeders" selected>做种最多</wa-option>
+          <wa-option value="latest">最新发布</wa-option>
+          <wa-option value="size">体积最大</wa-option>
+          <wa-option value="resolution">清晰度最高</wa-option>
+        </wa-select>
+      </div>
+      <p id="movie-version-msg" class="hint" role="status"></p>
+      <div id="movie-versions"></div>
+      <nav id="movie-version-pages" class="pager" aria-label="电影资源版本翻页" hidden>
+        <wa-button appearance="outlined" type="button">上一页</wa-button><span></span><wa-button appearance="outlined" type="button">下一页</wa-button>
+      </nav>
+    </section>
+    <form id="movie-download-form" hidden>
+      <h3 id="movie-chosen" tabindex="-1"></h3>
+      <div id="movie-release"></div>
+      <p id="movie-warning" class="quality-warning" hidden></p>
+      <wa-select id="movie-preset" label="目录预设"></wa-select>
+      <div class="folder-field">
+        <wa-input id="movie-path" label="最终保存目录" placeholder="/downloads/电影" maxlength="1024" required></wa-input>
+        <wa-button id="movie-browse" appearance="outlined" type="button" aria-haspopup="dialog">浏览 NAS</wa-button>
+      </div>
+      <p id="movie-path-preview" class="path"></p>
+      <p class="hint">选择预设会追加片名和版本。请使用 qBittorrent 可写的独立空目录。</p>
+      <wa-checkbox id="movie-notify">下载完成时发送微信通知</wa-checkbox>
+      <p class="hint" id="movie-notify-hint">在「连接设置 → 微信通知」中启用通知并勾选「下载完成」后可选。</p>
+      <p id="movie-submit-msg" class="hint" role="status"></p>
+    </form>
+    <wa-button id="movie-back" slot="footer" appearance="outlined" type="button" hidden>返回版本</wa-button>
+    <wa-button id="movie-submit" slot="footer" class="primary" appearance="filled" variant="brand" type="button" hidden>确认下载</wa-button>
+  </wa-dialog>
   <wa-dialog id="details-dialog" label="详情">
     <h3 id="details-title"></h3>
     <dl id="details-fields"></dl>
