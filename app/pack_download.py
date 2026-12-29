@@ -55,6 +55,9 @@ def reserve(store, sub, release, value, entries, wanted, qb):
                 (sub["id"], sub["save_path"])).fetchone()
             if not rule:
                 raise Problem("订阅已变化，取消添加合集")
+            if db.execute("SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')",
+                          (value,)).fetchone():
+                raise Problem("自动补种任务待核实，请稍后重试")
             if store.manual_overlap(db, sub, wanted):
                 raise Problem("已由手动合集覆盖，请重新检查缺集")
             db.execute("""INSERT INTO pack_pending(hash,subscription_id,tag,manifest,downloader)

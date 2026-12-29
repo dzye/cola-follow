@@ -380,9 +380,11 @@ class PackCleanup:
                     raise Problem("合集发生变化，已停止清理")
                 job["snapshot"] = new
 
-    def detach(self, row, qb, seed_hours, verified):
+    def detach(self, row, qb, seed_hours, verified, *, protect=None):
         live, snapshots, task = self._group(row, qb, seed_hours, preparing=True, verified=verified)
         if task is not None:
+            if protect:
+                protect(qb, row["hash"])
             # Claim once *before* the non-idempotent request. A crash in this narrow
             # window leaves all files protected and cannot detach a re-added torrent.
             for snap in snapshots.values():

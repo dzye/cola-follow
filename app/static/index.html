@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="/vendor/webawesome/styles/themes/default.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/movies.css">
+  <link rel="stylesheet" href="/sources.css">
+  <link rel="stylesheet" href="/seeding.css">
   <script type="importmap">
     {"imports":{"lit":"/vendor/webawesome/runtime/lit/index.js","lit/":"/vendor/webawesome/runtime/lit/","lit-html":"/vendor/webawesome/runtime/lit-html/lit-html.js","lit-html/":"/vendor/webawesome/runtime/lit-html/","lit-element":"/vendor/webawesome/runtime/lit-element/index.js","lit-element/":"/vendor/webawesome/runtime/lit-element/","@lit/reactive-element":"/vendor/webawesome/runtime/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/vendor/webawesome/runtime/@lit/reactive-element/","@lit-labs/ssr-dom-shim":"/vendor/webawesome/runtime/@lit-labs/ssr-dom-shim/index.js","@floating-ui/dom":"/vendor/webawesome/runtime/@floating-ui/dom/dist/floating-ui.dom.esm.js","@floating-ui/core":"/vendor/webawesome/runtime/@floating-ui/core/dist/floating-ui.core.esm.js","@floating-ui/utils":"/vendor/webawesome/runtime/@floating-ui/utils/dist/floating-ui.utils.esm.js","@floating-ui/utils/dom":"/vendor/webawesome/runtime/@floating-ui/utils/dom/floating-ui.utils.dom.esm.js","composed-offset-position":"/vendor/webawesome/runtime/composed-offset-position/dist/composed-offset-position.esm.js","@shoelace-style/localize":"/vendor/webawesome/runtime/@shoelace-style/localize/dist/index.js"}}
   </script>
@@ -38,7 +40,9 @@
         <div class="mobile-nav-head"><span>菜单</span><wa-button id="nav-close" appearance="plain" type="button" aria-label="关闭菜单"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="sr">关闭菜单</span></wa-button></div>
         <wa-button id="nav-home" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><path d="m3 9 2-5 4 1-2 5M10 5l4 1-2 4M16 6l4 1-2 4M7 13h10"/></svg><span class="nav-label">追剧台</span></wa-button>
         <wa-button id="nav-movies" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><span class="nav-label">搜索下载</span></wa-button>
+        <wa-button id="nav-sources" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg><span class="nav-label">多站选源</span></wa-button>
         <wa-button id="nav-downloads" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">下载记录</span></wa-button>
+        <wa-button id="nav-seeding" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">做种监控</span></wa-button>
         <wa-button id="nav-parameters" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg><span class="nav-label">参数设置</span></wa-button>
         <wa-button id="nav-settings" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.72"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.72-1.72"/></svg><span class="nav-label">连接设置</span></wa-button>
         <wa-button id="logout" class="logout" appearance="outlined" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M14 8l4 4-4 4M8 12h10"/></svg><span>退出登录</span></wa-button>
@@ -50,11 +54,134 @@
           <div><h1>追剧台</h1><p id="schedule" class="subtitle"></p></div>
           <div class="actions"><wa-button id="check" appearance="outlined" type="button">立即检查</wa-button><wa-button id="add" class="primary" appearance="filled" variant="brand" type="button"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>添加订阅</span></wa-button></div>
         </header>
+        <wa-button id="seed-notice" appearance="plain" hidden></wa-button>
         <section class="panel list-panel">
           <div class="section-head"><h2>我的订阅</h2><span id="sub-count" class="count"></span></div>
           <p id="move-queue" class="hint" role="status" hidden>一次只能迁移一季。当前迁移结束后，可迁移其他订阅。</p>
           <div id="subscriptions"></div>
         </section>
+      </section>
+      <section id="seeding" hidden>
+        <header class="page-head">
+          <div><h1>做种监控</h1><p class="subtitle" id="seed-interval">当前 qBittorrent 的全部任务</p></div>
+          <wa-button id="seed-refresh" appearance="outlined">立即检查</wa-button>
+        </header>
+        <section class="panel">
+          <div class="section-head"><h2>各站做种</h2><span id="seed-summary" class="count" hidden></span><span class="meta" id="seed-time"></span></div>
+          <p id="seed-status" role="status"></p>
+          <div id="seed-rows"></div>
+          <p class="hint">同站相同种子只算一次。已完成且正在做种、至少一个对应 Tracker 正常的任务计入下限。等待上传也算，排队和停止不算。</p>
+          <p class="hint">仅保护 Cola 自动清理。手动移除、下载器自身规则和其他工具仍可能停止做种。「立即检查」只刷新统计。</p>
+        </section>
+        <form id="seed-form" class="panel">
+          <div class="section-head"><h2>做种保护与自动补种</h2><span id="seed-enabled" class="count"></span></div>
+          <div class="seed-fields">
+            <wa-input id="seed-minimum" label="每站最低做种数" type="number" min="0" max="9999" step="1" required disabled></wa-input>
+            <wa-input id="seed-minutes" label="检查间隔（分钟）" type="number" min="1" max="1440" step="1" required></wa-input>
+            <wa-input id="seed-consecutive" label="连续不足次数" type="number" min="1" max="100" step="1" required></wa-input>
+          </div>
+          <p class="hint">下限保护所有站点，设为 0 会同时暂停自动补种。仅为勾选站点下载，缺口会扣除下载中的任务。关闭站点后保留已有任务。</p>
+          <div id="seed-stations"></div>
+          <details id="seed-options">
+            <summary>选种、磁盘和保留设置</summary>
+            <div class="seed-fields">
+              <wa-select id="seed-free" label="免费条件">
+                <wa-option value="prefer">优先免费</wa-option><wa-option value="only">仅明确免费</wa-option><wa-option value="any">不限</wa-option>
+              </wa-select>
+              <wa-select id="seed-order" label="排序">
+                <wa-option value="small">小体积优先</wa-option><wa-option value="popular">做种人数优先</wa-option>
+              </wa-select>
+              <wa-select id="seed-hr" label="H&amp;R 要求">
+                <wa-option value="exclude">仅明确无标记</wa-option><wa-option value="known">允许有要求</wa-option><wa-option value="all">也允许未知</wa-option>
+              </wa-select>
+              <wa-input id="seed-max_mb" label="单种上限（MB）" type="number" min="1" max="1000000" step="1" required></wa-input>
+              <wa-input id="seed-min_seeds" label="最低做种人数" type="number" min="1" max="1000000" step="1" required></wa-input>
+              <wa-input id="seed-parallel" label="每站并发补种数" type="number" min="1" max="10" step="1" required></wa-input>
+              <wa-input id="seed-reserve_gb" label="预留空间（GB）" type="number" min="0" max="1000000" step="1" required></wa-input>
+              <wa-input id="seed-days" label="保留天数（0 为永久）" type="number" min="0" max="3650" step="1" required></wa-input>
+              <wa-input id="seed-directory" label="qB 保种目录" placeholder="/downloads/保种"></wa-input>
+            </div>
+            <p class="hint">勾选站点共用这些参数，凭据沿用「多站选源」。优先免费仍可能消耗下载流量。H&amp;R 标记无法代表账号已满足站规。</p>
+            <p class="hint">保留天数从下载完成起算。到期且仍高于下限时，自动删除任务和文件。永久保留的旧任务、有要求或规则不明的补种不会自动删除。</p>
+          </details>
+          <div class="actions">
+            <wa-button id="seed-save" type="submit" appearance="filled" variant="brand" class="primary" disabled>保存设置</wa-button>
+            <p id="seed-feedback" role="status"></p>
+          </div>
+        </form>
+        <section class="panel" id="seed-history" hidden><h2>最近补种</h2><div id="seed-recent"></div></section>
+      </section>
+      <section id="sources" hidden>
+        <header class="page-head">
+          <div><h1>多站选源</h1><p class="subtitle">监听与补缺只生成候选。可选核验种子元数据，不提交下载。</p></div>
+          <div class="actions"><wa-button id="src-monitor" appearance="outlined">监听中心</wa-button><wa-button id="src-toggle" appearance="outlined">站点管理</wa-button><wa-button id="src-save" appearance="outlined" disabled>保存方案</wa-button></div>
+        </header>
+        <p id="src-message" role="status"></p>
+        <div id="src-work" hidden>
+          <section class="panel" id="src-watches" hidden>
+            <div class="section-head"><h2>监听中心</h2><wa-button id="src-refresh" appearance="outlined">刷新状态</wa-button></div>
+            <p class="hint">首次 RSS 仅建立基线。匹配新条目后按站点顺序复查，定时搜索独立补缺。暂停或移除不会改动订阅。</p>
+            <div id="src-watch-list"></div>
+            <h3>RSS 刷新记录</h3>
+            <div id="src-feeds"></div>
+          </section>
+          <div class="panel" id="src-admin" hidden>
+            <div class="section-head"><h2>站点管理</h2><span id="src-count" class="count"></span></div>
+            <div class="actions">
+              <wa-button id="src-add" class="primary" appearance="filled" variant="brand">新增站点</wa-button>
+              <wa-button id="src-import" appearance="outlined">导入</wa-button>
+              <wa-button id="src-export" appearance="outlined">导出</wa-button>
+            </div>
+            <p class="hint">保存凭据后自动验证搜索与 RSS。种子单独核验，签到仅显示 Chrome 扩展支持范围。启停和排序需保存方案。</p>
+            <div id="src-definition"></div>
+            <div id="src-sites"></div>
+          </div>
+          <div id="src-layout">
+            <div class="panel">
+              <div class="section-head"><h2>查找资源</h2><span class="count">先预演</span></div>
+              <form id="src-form">
+                <wa-select id="src-sub" label="目标" value="new"><wa-option value="new" selected>自定义搜索</wa-option></wa-select>
+                <wa-select id="src-kind" label="资源类型" value="tv">
+                  <wa-option value="tv" selected>电视剧</wa-option><wa-option value="anime">动画</wa-option>
+                  <wa-option value="movie">电影</wa-option><wa-option value="music">音乐</wa-option><wa-option value="private">独立分组</wa-option>
+                </wa-select>
+                <wa-input id="src-query" label="作品名或关键词" placeholder="输入中文名或原名" maxlength="160" required></wa-input>
+                <wa-input id="src-year" label="年份" maxlength="4" placeholder="不限" inputmode="numeric"></wa-input>
+                <wa-input id="src-season" type="number" label="季号" value="1" min="1" max="999"></wa-input>
+                <wa-input id="src-episodes" label="目标集号" placeholder="例如 2,4-6，留空搜版本"></wa-input>
+                <wa-select id="src-quality" label="画质" value="any">
+                  <wa-option value="any" selected>不限</wa-option><wa-option value="2160p">4K · 2160p</wa-option>
+                  <wa-option value="1080p">1080p</wa-option><wa-option value="1080i">1080i</wa-option><wa-option value="720p">720p</wa-option>
+                  <wa-option value="576p">576p</wa-option><wa-option value="576i">576i</wa-option>
+                  <wa-option value="480p">480p</wa-option><wa-option value="480i">480i</wa-option>
+                </wa-select>
+                <div class="actions"><wa-checkbox id="src-free">仅明确免费</wa-checkbox><wa-checkbox id="src-compare">比较全部已选站</wa-checkbox></div>
+                <wa-checkbox id="src-verify">获取 .torrent 核验 Hash、文件与保种规则</wa-checkbox>
+                <wa-button id="src-run" class="primary" type="submit" appearance="filled" variant="brand">开始预演</wa-button>
+              </form>
+              <p class="hint" id="src-help"></p>
+              <details id="src-new-watch">
+                <summary>用当前条件创建监听</summary>
+                <wa-input id="src-minutes" type="number" label="定时补缺间隔（分钟）" min="15" max="1440" value="60"></wa-input>
+                <wa-checkbox id="src-follow" hidden>自动检查历史缺集和下一集，忽略手填集号</wa-checkbox>
+                <wa-checkbox id="src-inherit">跟随已保存的站点排序</wa-checkbox>
+                <p class="hint">默认固定当前顺序。启用种子核验后，站点可能记录元数据请求。不会下载媒体。</p>
+                <wa-button id="src-create" appearance="outlined">创建并启用监听</wa-button>
+                <p id="src-watch-error" class="src-error" role="alert"></p>
+              </details>
+            </div>
+            <div class="panel">
+              <div class="section-head"><h2>搜索顺序</h2><wa-button id="src-revert" appearance="plain">恢复继承</wa-button></div>
+              <wa-select id="src-scope" aria-label="编辑范围" value="current"><wa-option selected value="current">当前方案</wa-option><wa-option value="global">全局顺序</wa-option></wa-select>
+              <p class="hint" id="src-priority"></p>
+              <div id="src-order"></div>
+              <div class="actions" id="src-more"></div>
+            </div>
+          </div>
+          <section class="panel" id="src-report" aria-live="polite">
+            <h2>选源结果</h2><div id="src-output"></div>
+          </section>
+        </div>
       </section>
       <section id="movies" hidden>
         <header class="page-head">

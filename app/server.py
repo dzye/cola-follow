@@ -26,12 +26,21 @@ from .progress import DownloadProgress
 from .replacement import downloader
 from . import retrack
 from .state import Store
+from .source_preview import Preview
+from .source_watch import Watches
+from .refill import Refill
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
 
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/seeding.js": ("seeding.js", "text/javascript; charset=utf-8"),
+          "/seeding.css": ("seeding.css", "text/css; charset=utf-8"),
+          "/source-admin.js": ("source-admin.js", "text/javascript; charset=utf-8"),
+          "/source-monitor.js": ("source-monitor.js", "text/javascript; charset=utf-8"),
+          "/sources.js": ("sources.js", "text/javascript; charset=utf-8"),
+          "/sources.css": ("sources.css", "text/css; charset=utf-8"),
           "/movies.js": ("movies.js", "text/javascript; charset=utf-8"),
           "/movies.css": ("movies.css", "text/css; charset=utf-8"),
           "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
@@ -134,10 +143,14 @@ class Application:
         self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
         self.tracker = Tracker(store, site_factory, qb_factory)
         self.notifications = self.tracker.alerts = Notifications(store, qb_factory)
+        self.sources = Preview(store, site_factory)
+        self.watches = Watches(self.sources)
         self.movies = MovieCatalog()
         self.manual = MovieDownloads(store, qb_factory, self.movies)
         self.notifications.reconcile_movies = self.manual.reconcile
         self.cleanup = self.tracker.cleanup
+        self.seeding = self.cleanup.seeding
+        self.refill = Refill(self.seeding, self.sources)
         self.moves = Moves(self.tracker)
         self.site_factory, self.qb_factory = site_factory, qb_factory
         self.results = {}
@@ -229,6 +242,7 @@ class Application:
             replacement, preparing = job.pop("replacement_json"), job.pop("prepare_new")
             job["reselecting"] = bool(replacement or preparing)
         return {**result, **self.tracker.status(), "configured": bool(config),
+                "seeding_notice": self.seeding.notice(),
                 **folder_settings(self.store),
                 "settings": visible, "directories": self.store.directories(),
                 "agent_tokens": self.store.agent_tokens(), "agent_audit": self.store.agent_audit(),
@@ -312,21 +326,40 @@ class Application:
         downloader.login()
         with self.cleanup.lock:
             current = self.store.config()
-            if any(current.get(k) != config[k] for k in ("qb_url", "qb_user")):
+            switched = any(current.get(k) != config[k] for k in ("qb_url", "qb_user"))
+            if switched:
                 if self.store.rows("SELECT 1 FROM subscription_moves"):
                     raise Problem("请先完成目录迁移，再切换下载器地址或账号", status=409)
                 if self.tracker.scanning:
                     raise Problem("正在检查订阅，请等本次检查结束后再切换下载器地址或账号", status=409)
+                policy = self.refill.policy()
+                if policy["enabled"]:
+                    self.refill.save(dict(minimum=self.seeding.minimum(), policy=dict(policy, enabled=[])))
             self.store.save_config(config)
+            self.seeding.latest = None
+            self.refill.streak.clear()
+            self.refill.wake.set()
             if current.get("api_key") != key:
                 self.movies.clear()
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"
+        if switched and policy["enabled"]:
+            message += "。下载器地址或账号已变更，请在做种监控重新选择自动补种站点"
         if getattr(downloader, "version", (0, 0)) < (5, 0):
             message += "。当前 qBittorrent 版本不支持按任务控制子目录；如需所有集直接放入所选目录，请在 qB 下载设置中关闭“创建子文件夹”（会影响其他任务）"
         return {"message": message}
 
     def action(self, route, data):
+        if route == "/api/seeding":
+            return {**self.seeding.refresh(), **self.refill.status()}
+        if route == "/api/seeding/abandon":
+            return self.refill.abandon(data.get("id"))
+        if route == "/api/seeding/save":
+            return self.refill.save(data)
+        if route == "/api/sources/watch":
+            return self.watches.action(data)
+        if route.startswith("/api/sources/"):
+            return self.sources.action(route.removeprefix("/api/sources/"), data)
         if route == "/api/dashboard":
             return self.dashboard(dashboard_pages(data))
         if route == "/api/cleanup":
@@ -481,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-Cola-Request") != "1" or self.headers.get_content_type() != "application/json":
                 raise Problem("无效的页面请求", status=403)
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 < length <= 16384:
+            if not 0 < length <= (524288 if route == "/api/sources/define" else 16384):
                 raise Problem("请求大小有误")
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
@@ -523,7 +556,9 @@ class ColaServer(ThreadingHTTPServer):
 def serve(app, host, port):
     server = ColaServer((host, port), Handler)
     server.application = app
+    threading.Thread(target=app.watches.run_forever, daemon=True, name="source-watches").start()
     app.notifications.start()
+    threading.Thread(target=app.refill.run_forever, daemon=True, name="cola-seeding").start()
     threading.Thread(target=app.tracker.run_forever, daemon=True, name="cola-poller").start()
     threading.Thread(target=app.cleanup.run_forever, daemon=True, name="cola-cleanup").start()
     print(f"可乐追剧已启动，端口 {port}", flush=True)

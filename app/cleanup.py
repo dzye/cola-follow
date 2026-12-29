@@ -11,6 +11,7 @@ from . import cleanup_guard as guard
 from . import pack_cleanup
 from .clients import Problem, QB, info_hash
 from .metainfo import verify_torrent
+from .seeding import Seeding
 
 DAY = 86400
 LIMITS = {"days": 3650, "keep": 999, "seed_hours": 8760}
@@ -78,6 +79,7 @@ class Cleanup:
     def __init__(self, store, qb_factory=QB):
         self.store, self.qb_factory = store, qb_factory
         self.lock = threading.RLock()
+        self.seeding = Seeding(store, qb_factory, self.lock)
         self.secret = secrets.token_bytes(32)
         self.packs = pack_cleanup.PackCleanup(store, JOBS, self._check_owner)
 
@@ -566,10 +568,14 @@ class Cleanup:
                 return
         raise Problem("较新剧集的文件不足或无法确认，已保留这一集")
 
-    def _delete(self, row, rule, version, qb):
+    def _delete(self, row, rule, version, qb, *, automatic=False):
         # No policy lock during the potentially long read. A pin, pause of cleanup, or
         # subscription removal made while hashing must win over a pending deletion.
         try:
+            # Avoid rehashing protected videos on every hourly pass. This early
+            # check can only veto. Recount under the lock just before removal.
+            if automatic and not (row["pack_json"] and json.loads(row["snapshot"]).get("detached")):
+                self.seeding.protect(qb, row["hash"])
             if row["pack_json"]:
                 verified = self.packs.prepare(row, qb, rule["seed_hours"])
             else:
@@ -587,9 +593,12 @@ class Cleanup:
             try:
                 self._verify_keep(latest, rule["keep"], qb)
                 if row["pack_json"]:
-                    row = self.packs.detach(latest, qb, rule["seed_hours"], verified)
+                    row = self.packs.detach(latest, qb, rule["seed_hours"], verified,
+                                            protect=self.seeding.protect if automatic else None)
                 else:
                     self._inspect(latest, qb, rule["seed_hours"])
+                    if automatic:
+                        self.seeding.protect(qb, latest["hash"])
                 before = guard.free_bytes(row["save_path"])
             except Problem as exc:
                 self._reason(row, str(exc))
@@ -690,7 +699,7 @@ class Cleanup:
                             row, rule, c = self._current(sid, row["id"])
                             if not c["can_delete"] or c["due_at"] > time.time():
                                 continue
-                        self._delete(row, rule, c["version"], qb)
+                        self._delete(row, rule, c["version"], qb, automatic=True)
                     except Problem:
                         # Re-read all eligibility data on the next cycle.
                         continue

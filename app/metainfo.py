@@ -3,7 +3,7 @@ import hashlib
 from .clients import Problem
 
 
-def verify_torrent(data, expected):
+def torrent_digest(data, digest=hashlib.sha1):
     """Hash the original bencoded info dictionary without decoding and re-encoding it."""
     def string_at(pos):
         colon = data.index(b":", pos, pos + 12)
@@ -44,10 +44,15 @@ def verify_torrent(data, expected):
             if data[start_key:end_key] == b"info":
                 if actual is not None or data[end_key:end_key + 1] != b"d":
                     raise ValueError
-                digest = hashlib.sha1 if len(expected) == 40 else hashlib.sha256
                 actual = digest(memoryview(data)[end_key:end_value]).hexdigest()
             pos = end_value
-        if pos != len(data) - 1 or actual != expected:
+        if pos != len(data) - 1 or actual is None:
             raise ValueError
+        return actual
     except (ValueError, IndexError):
         raise Problem("种子内容与站点哈希不符或文件损坏，本次没有提交给下载器") from None
+
+
+def verify_torrent(data, expected):
+    if torrent_digest(data, hashlib.sha1 if len(expected) == 40 else hashlib.sha256) != expected:
+        raise Problem("种子内容与站点哈希不符或文件损坏，本次没有提交给下载器")

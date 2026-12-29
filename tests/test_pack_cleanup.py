@@ -28,6 +28,11 @@ class OfflineQB:
     def all_for_cleanup(self):
         return list(self.tasks.values())
 
+    def seeding_rows(self):
+        other = [dict(hash=f"{n:040x}", state="uploading", progress=1) for n in range(1, 4)]
+        return [dict(r, trackers=[dict(url="https://tracker.colapt.com/announce", status=2)])
+                for r in [*other, *self.tasks.values()]]
+
     def files(self, value):
         return self.manifest[value]
 
@@ -127,6 +132,21 @@ class PackCleanupTests(unittest.TestCase):
         self.assertFalse(self.qb.removed)
         self.assertTrue(all(p.exists() for p in self.files.values()))
         self.assertEqual(self.extra.read_bytes(), b"not a video")
+
+    def test_floor_stops_first_detach_but_does_not_block_detached_files(self):
+        self.mapped()
+        self.app.seeding.save(4)
+        self.cycle(31)
+        self.assert_untouched()
+        for n in self.jobs:
+            self.assertIn("最低 4", self.status(n)["reason"])
+            self.assertFalse(self.status(n)["detached"])
+        self.app.seeding.save(3)
+        with patch.object(self.qb, "seeding_rows", wraps=self.qb.seeding_rows) as inventory:
+            self.cycle()
+            self.assertEqual(inventory.call_count, 2)  # Before hashing and before detach, never for the sibling.
+        self.assertEqual(self.qb.removed, [self.value])
+        self.assertTrue(all(not p.exists() for p in self.files.values()))
 
     def test_read_only_and_bad_mount_still_record_snapshots_but_never_detach(self):
         wrong = self.root / "wrong"

@@ -34,6 +34,12 @@ class LocalQB:
     def all_for_cleanup(self):
         return list(self.tasks.values())
 
+    def seeding_rows(self):
+        # Three unrelated healthy torrents allow the ordinary retention cases.
+        other = [dict(hash=f"{n:040x}", state="stalledUP", progress=1) for n in range(1, 4)]
+        return [dict(r, trackers=[dict(url="https://tracker.colapt.com/announce", status=2)])
+                for r in [*other, *self.tasks.values()]]
+
     def files(self, h):
         return [dict(name=self.paths[h].name, progress=self.tasks[h]["progress"], size=4)]
 
@@ -111,6 +117,45 @@ class CleanupTests(unittest.TestCase):
     def cycle(self, days=0):
         self.clock.return_value += days * DAY
         self.app.cleanup.cycle()
+
+    def test_same_cycle_seeding_floor_and_recovery(self):
+        self.app.seeding.save(4)
+        self.reload_app()
+        episodes = [self.episode(n) for n in (1, 2, 3)]
+        self.cycle(31)
+        self.assertEqual(len(self.qb.removed), 2)
+        kept, = [e for e in episodes if e.path.exists()]
+        self.assertIn("最低 4", self.status(kept)["reason"])
+        self.app.seeding.save(3)
+        self.cycle()
+        self.assertFalse(kept.path.exists())
+
+    def test_ambiguous_deletion_is_not_counted_as_a_seed(self):
+        self.app.seeding.save(4)
+        self.episode(1)
+        self.episode(2)
+        with patch.object(self.qb, "remove_with_files", side_effect=Problem("timeout")) as remove:
+            self.cycle(31)
+            self.cycle(1)
+        remove.assert_called_once()
+        self.assertEqual(len(self.qb.tasks), 2)
+
+    def test_no_inventory_no_deletion(self):
+        e = self.episode(1)
+        with patch.object(self.qb, "seeding_rows", side_effect=Problem("无法连接下载器")):
+            self.cycle(31)
+        self.assertIn("做种保护", self.status(e)["reason"])
+        self.assertTrue(e.path.exists())
+        self.assertFalse(self.qb.removed)
+
+    def test_seed_disappearing_during_hash_cancels_automatic_cleanup(self):
+        e = self.episode(1)
+        healthy = self.qb.seeding_rows()
+        with patch.object(self.qb, "seeding_rows", side_effect=[healthy, healthy[1:]]):
+            self.cycle(31)
+        self.assertIn("最低 3", self.status(e)["reason"])
+        self.assertTrue(e.path.exists())
+        self.assertFalse(self.qb.removed)
 
     def retrack(self, episode, disposition):
         return self.app.action("/api/retrack", dict(id=self.sid, job_id=episode.id,

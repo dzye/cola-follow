@@ -328,6 +328,18 @@ class QB:
             raise Problem("无法核对全部下载任务，已跳过清理")
         return rows
 
+    def seeding_rows(self):
+        """Request trackers in bulk where supported. Older qB ignores includeTrackers."""
+        self.login()
+        rows = decode(self.call("torrents/info?includeTrackers=true"), "qBittorrent")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and info_hash(r.get("hash")) for r in rows):
+            raise Problem("无法核对全部做种任务")
+        for row in rows:
+            if "trackers" not in row:
+                path = "torrents/trackers?" + parse.urlencode({"hash": row["hash"]})
+                row["trackers"] = decode(self.call(path), "qBittorrent")
+        return rows
+
     def files(self, hash_value):
         self.login()
         items = decode(self.call("torrents/files?" + parse.urlencode({"hash": hash_value})), "qBittorrent")
@@ -540,12 +552,21 @@ class QB:
             pass
         return "视频文件重命名未确认，请检查 qBittorrent"
 
-    def add(self, torrent, save_path, stopped=False, tag=None):
+    def free_space_at(self, path):
+        self.login()
+        raw = self.call("app/getFreeSpaceAtPath?" + parse.urlencode({"path": valid_path(path)})).strip()
+        if not re.fullmatch(rb"[0-9]{1,20}", raw):
+            raise Problem("无法确认补种目录剩余空间")
+        return int(raw)
+
+    def add(self, torrent, save_path, stopped=False, tag=None, *, keep_seeding=False):
         self.login()
         boundary = secrets.token_hex(24)
         body = bytearray()
         fields = [("savepath", save_path), ("autoTMM", "false"),
                   ("paused", "true" if stopped else "false"), ("stopped", "true" if stopped else "false")]
+        if keep_seeding:
+            fields.extend([("ratioLimit", "-1"), ("seedingTimeLimit", "-1"), ("inactiveSeedingTimeLimit", "-1")])
         if self.version >= (5, 0):
             fields.append(("contentLayout", "NoSubfolder"))
         if tag:

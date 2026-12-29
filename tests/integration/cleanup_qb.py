@@ -213,6 +213,9 @@ def run(root, qb, config, mode):
         app = Application(Store(root / "state" / mode), "isolated-test")
         with patch("app.cleanup.time.time", return_value=plan["due_at"] + 60):
             app.cleanup.cycle()
+            assert "做种保护" in status()["reason"] and path.exists() and qb.find(info_hash)
+            app.seeding.save(0)  # The isolated fixture torrent has no PT tracker.
+            app.cleanup.cycle()
     else:
         app.action("/api/cleanup", {"action": "delete", "id": sid, "job_id": job["id"],
                                     "version": plan["version"]})

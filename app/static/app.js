@@ -1,5 +1,7 @@
 "use strict";
 
+import {initSources} from "./sources.js";
+import {initSeeding} from "./seeding.js";
 import {initMovies} from "./movies.js";
 
 const byId = (id) => document.getElementById(id);
@@ -37,7 +39,7 @@ const startModes = {
   from: {label: "指定起始集", hint: "从填写的这一集开始补齐已发布的集数，之后继续追更。"}
 };
 const directoryForm = byId("directory-form");
-const mainViews = ["home", "movies", "downloads", "parameters", "settings"];
+const mainViews = ["home", "movies", "sources", "downloads", "seeding", "parameters", "settings"];
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null, autoDirectoryName = "";
 let loginSession = new AbortController(), pendingTokenId = null, settingsDirty = false;
@@ -173,6 +175,8 @@ function showLogin() {
   if (cleanupDialog.open) cleanupDialog.open = false;
   if (detailsDialog.open) detailsDialog.open = false;
   movies.reset();
+  sources.reset();
+  seeding.reset();
   selectSource("all");
   for (const list of Object.values(lists)) list.reset();
   if (moveDialog.open) moveDialog.open = false;
@@ -226,6 +230,8 @@ function switchView(name) {
     if (section === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  if (name === "sources") sources.load();
+  if (name === "seeding") seeding.load();
   if (name === "settings") {
     if (!settingsDirty) fillSettings();
     if (!byId("notifications-panel").hidden) loadNotifications();
@@ -1545,6 +1551,9 @@ for (const button of sourceButtons) button.onclick = () => {
   selectSource(button.dataset.source);
   lists.history.load(1);
 };
+const sources = initSources({byId, node, makeButton, api, notify, confirmAction});
+const seeding = initSeeding({byId, node, api, confirmAction});
+byId("seed-notice").onclick = () => switchView("seeding");
 const movies = initMovies({
   byId, node, makeButton, api, notify, formMessage, fileSize, confirmAction,
   openFolder: input => openFolders(input), getDashboard: () => dashboard,
@@ -1565,6 +1574,8 @@ function drawDashboard(poll = false) {
   const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
     "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
   setRowText(byId("schedule"), schedule);
+  byId("seed-notice").hidden = !d.seeding_notice;
+  if (d.seeding_notice) setRowText(byId("seed-notice"), d.seeding_notice + " · 查看做种监控");
   byId("check").disabled = !d.configured || !d.can_check || d.running;
   byId("move-queue").hidden = d.subscription_count < 2 || movingId() == null;
   lists.subscriptions.update(d.pagination.subscriptions);

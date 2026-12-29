@@ -11,6 +11,13 @@ from .clients import Problem, valid_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- Independent of episode and movie history. Claim a hash BEFORE the qB POST.
+CREATE TABLE IF NOT EXISTS seed_jobs(
+    id INTEGER PRIMARY KEY, site TEXT NOT NULL, rid TEXT NOT NULL, hash TEXT UNIQUE NOT NULL,
+    downloader TEXT NOT NULL, mapping TEXT NOT NULL, tag TEXT NOT NULL UNIQUE, path TEXT NOT NULL, size INTEGER NOT NULL,
+    created REAL NOT NULL, added INTEGER, days INTEGER NOT NULL, state TEXT NOT NULL,
+    UNIQUE(site,rid)
+);
 -- One-shot movie downloads never reserve episodes or acquire cleanup rights.
 CREATE TABLE IF NOT EXISTS manual_downloads(
     id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, year TEXT NOT NULL DEFAULT '',
@@ -67,6 +74,16 @@ CREATE TABLE IF NOT EXISTS agent_audit(
 );
 CREATE TABLE IF NOT EXISTS agent_media_cache(
     media_id TEXT PRIMARY KEY, media_json TEXT NOT NULL, updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_watches(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, spec TEXT NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1,
+    minutes INTEGER NOT NULL, verify INTEGER NOT NULL, next_check REAL NOT NULL DEFAULT 0,
+    pending TEXT NOT NULL DEFAULT '', checked REAL, summary TEXT NOT NULL DEFAULT '{}',
+    revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS source_feeds(
+    site TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, seen TEXT NOT NULL, checked REAL NOT NULL,
+    next_poll REAL NOT NULL, ttl INTEGER, count INTEGER, fresh INTEGER, error TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS subscriptions(
     id INTEGER PRIMARY KEY, media_id TEXT NOT NULL, title TEXT NOT NULL, media_json TEXT NOT NULL,
@@ -586,6 +603,9 @@ class Store:
                 live = db.execute("""SELECT 1 FROM subscriptions WHERE id=? AND active=1 AND removed=0
                     AND save_path=? AND NOT EXISTS (SELECT 1 FROM subscription_moves WHERE subscription_id=?)""",
                     (sub["id"], sub["save_path"], sub["id"])).fetchone()
+                if db.execute("SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')",
+                              (hash_value,)).fetchone():
+                    return None
                 if not live or self.manual_overlap(db, sub, numbers):
                     return None
                 path = sub["save_path"]

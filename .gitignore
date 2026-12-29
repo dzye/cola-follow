@@ -28,3 +28,6 @@ images/
 # WXPush runtime credentials
 /deploy/wxpush/config/
 wxpush.env
+
+# Private source credentials
+*.private.json

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 WXPUSH = "ghcr.io/frankiejun/wxpush@sha256:287f7328f6da9b64d54988dc6356feece8d07d9c7cac52cc2f2d3ad5641a22ba"
-COLA = "mikey9302/cola-follow:1.12.0"
+COLA = "mikey9302/cola-follow:1.13.0"
 
 
 def check():

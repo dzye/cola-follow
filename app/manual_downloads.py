@@ -67,8 +67,9 @@ class MovieDownloads:
     @staticmethod
     def _check_existing(db, key, media_id, value, path, allow_another, notify):
         if db.execute("""SELECT 1 FROM manual_downloads WHERE downloader=? AND hash=? AND state!='failed'
-                         UNION ALL SELECT 1 FROM jobs WHERE hash=? AND state='pending'""",
-                      (key, value, value)).fetchone():
+                         UNION ALL SELECT 1 FROM jobs WHERE hash=? AND state='pending'
+                         UNION ALL SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')""",
+                      (key, value, value, value)).fetchone():
             raise Problem(DUPLICATE, status=409)
         if db.execute("""SELECT 1 FROM manual_downloads WHERE downloader=? AND state!='failed'
                         AND (save_path=? OR actual_path=?) UNION ALL
