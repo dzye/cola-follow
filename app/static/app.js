@@ -1,6 +1,7 @@
 "use strict";
 
 import {initSources} from "./sources.js";
+import {initScraper} from "./scraper.js";
 import {initSeeding} from "./seeding.js";
 import {initMovies} from "./movies.js";
 
@@ -39,7 +40,7 @@ const startModes = {
   from: {label: "指定起始集", hint: "从填写的这一集开始补齐已发布的集数，之后继续追更。"}
 };
 const directoryForm = byId("directory-form");
-const mainViews = ["home", "movies", "sources", "downloads", "seeding", "parameters", "settings"];
+const mainViews = ["home", "movies", "sources", "downloads", "scraper", "seeding", "parameters", "settings"];
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null, autoDirectoryName = "";
 let loginSession = new AbortController(), pendingTokenId = null, settingsDirty = false;
@@ -165,6 +166,7 @@ confirmDialog.addEventListener("wa-hide", (event) => {
 });
 
 function showLogin() {
+  scraper.reset();
   loginSession.abort();
   loginSession = new AbortController();
   ++dashboardRequest;
@@ -231,6 +233,7 @@ function switchView(name, sourceTarget) {
     else button.removeAttribute("aria-current");
   }
   if (name === "sources") sources.load(sourceTarget);
+  scraper.show(name === "scraper");
   if (name === "seeding") seeding.load();
   if (name === "settings") {
     if (!settingsDirty) fillSettings();
@@ -1598,6 +1601,7 @@ byId("movie-sources").onclick = () => {
 byId("subscribe-sources").onclick = () => {
   openSourcesAfterClose(dialog,{kind:"tv",query:byId("query").value,tracking:true});
 };
+const scraper = initScraper({byId, api, makeButton, confirmAction, notify});
 const seeding = initSeeding({byId, node, api, confirmAction});
 byId("seed-notice").onclick = () => switchView("seeding");
 const movies = initMovies({

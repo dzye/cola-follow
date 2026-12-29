@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/movies.css">
   <link rel="stylesheet" href="/sources.css">
   <link rel="stylesheet" href="/seeding.css">
+  <link rel="stylesheet" href="/scraper.css">
   <script type="importmap">
     {"imports":{"lit":"/vendor/webawesome/runtime/lit/index.js","lit/":"/vendor/webawesome/runtime/lit/","lit-html":"/vendor/webawesome/runtime/lit-html/lit-html.js","lit-html/":"/vendor/webawesome/runtime/lit-html/","lit-element":"/vendor/webawesome/runtime/lit-element/index.js","lit-element/":"/vendor/webawesome/runtime/lit-element/","@lit/reactive-element":"/vendor/webawesome/runtime/@lit/reactive-element/reactive-element.js","@lit/reactive-element/":"/vendor/webawesome/runtime/@lit/reactive-element/","@lit-labs/ssr-dom-shim":"/vendor/webawesome/runtime/@lit-labs/ssr-dom-shim/index.js","@floating-ui/dom":"/vendor/webawesome/runtime/@floating-ui/dom/dist/floating-ui.dom.esm.js","@floating-ui/core":"/vendor/webawesome/runtime/@floating-ui/core/dist/floating-ui.core.esm.js","@floating-ui/utils":"/vendor/webawesome/runtime/@floating-ui/utils/dist/floating-ui.utils.esm.js","@floating-ui/utils/dom":"/vendor/webawesome/runtime/@floating-ui/utils/dom/floating-ui.utils.dom.esm.js","composed-offset-position":"/vendor/webawesome/runtime/composed-offset-position/dist/composed-offset-position.esm.js","@shoelace-style/localize":"/vendor/webawesome/runtime/@shoelace-style/localize/dist/index.js"}}
   </script>
@@ -42,6 +43,7 @@
         <wa-button id="nav-movies" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg><span class="nav-label">搜索下载</span></wa-button>
         <wa-button id="nav-sources" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg><span class="nav-label">多站选源</span></wa-button>
         <wa-button id="nav-downloads" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">下载记录</span></wa-button>
+        <wa-button id="nav-scraper" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 18 4-4 3 3 6-6 5 5"/></svg><span class="nav-label">媒体刮削</span></wa-button>
         <wa-button id="nav-seeding" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg><span class="nav-label">做种监控</span></wa-button>
         <wa-button id="nav-parameters" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg><span class="nav-label">参数设置</span></wa-button>
         <wa-button id="nav-settings" class="nav-item" appearance="plain" type="button"><svg slot="start" class="icon nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.72"/><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.72-1.72"/></svg><span class="nav-label">连接设置</span></wa-button>
@@ -60,6 +62,76 @@
           <p id="move-queue" class="hint" role="status" hidden>一次只能迁移一季。当前迁移结束后，可迁移其他订阅。</p>
           <div id="subscriptions"></div>
         </section>
+      </section>
+      <section id="scraper" hidden>
+        <header class="page-head">
+          <div><h1>媒体刮削</h1><p class="subtitle" id="xy-summary">撷引 · 读取媒体目录中</p></div>
+          <wa-button id="xy-refresh" appearance="outlined">刷新状态</wa-button>
+        </header>
+        <p id="xy-error" role="alert" class="error" hidden></p>
+        <div class="xy-grid">
+          <div>
+            <section class="panel xy-panel">
+              <h2>手动任务</h2>
+              <wa-select id="xy-kind" label="任务类型" value="jav">
+                <wa-option value="jav">番号刮削 · 多源匹配</wa-option>
+                <wa-option value="tmdb">电影刮削 · TMDB</wa-option>
+                <wa-option value="check">媒体体检 · 只读</wa-option>
+                <wa-option value="match">核对飞牛路径 · 只读</wa-option>
+                <wa-option value="trial">单片试刮 · 仅临时目录</wa-option>
+                <wa-option value="translate">补译 NFO · Bing</wa-option>
+                <wa-option value="sync">重试飞牛影视同步</wa-option>
+              </wa-select>
+              <wa-input id="xy-tmdb" label="TMDB ID（可选）" inputmode="numeric" hidden></wa-input>
+              <div>
+                <h3>当前目录</h3>
+                <p class="xy-path" id="xy-path"></p>
+                <div class="xy-row" id="xy-folders"></div>
+              </div>
+              <wa-checkbox id="xy-recursive" checked>包含子目录</wa-checkbox>
+              <p class="hint" id="xy-note"></p>
+              <div class="xy-row">
+                <wa-button id="xy-preview" appearance="outlined">预览任务</wa-button>
+                <wa-button id="xy-run" class="primary" variant="brand" appearance="filled">开始刮削</wa-button>
+                <wa-button id="xy-stop" appearance="outlined" hidden>停止任务</wa-button>
+              </div>
+            </section>
+            <section class="panel xy-panel">
+              <h2>运行记录</h2>
+              <strong id="xy-status" role="status"></strong>
+              <pre id="xy-lines" tabindex="0" hidden></pre>
+            </section>
+          </div>
+          <div>
+            <section class="panel xy-panel">
+              <h2>飞牛影视</h2>
+              <p id="xy-auth" class="hint"></p>
+              <div id="xy-login">
+                <wa-input id="xy-user" label="影视账号" autocomplete="off" placeholder="有目标库权限的影视账号"></wa-input>
+                <wa-input type="password" id="xy-password" label="影视密码" autocomplete="off"></wa-input>
+                <p class="hint" id="xy-privacy">登录后加密保存账号、密码和会话，授权失效时自动重登。密钥在同一数据卷，请保护备份。HTTP 连接仅限可信内网，请勿使用 NAS 管理密码。</p>
+                <wa-button id="xy-authorize" variant="brand" class="primary" appearance="filled">登录并启用自动重登</wa-button>
+              </div>
+              <wa-button id="xy-forget" appearance="plain" hidden>清除影视授权</wa-button>
+            </section>
+            <section class="panel xy-panel">
+              <h2>定时扫描</h2>
+              <wa-checkbox id="xy-enabled">启用番号自动刮削</wa-checkbox>
+              <wa-input id="xy-scan" label="扫描子目录" readonly></wa-input>
+              <wa-button id="xy-use" appearance="outlined">使用当前目录</wa-button>
+              <div class="xy-pair">
+                <wa-input type="number" min="1" max="10080" id="xy-interval" label="间隔（分钟）"></wa-input>
+                <wa-input type="number" min="1" max="1440" id="xy-settle" label="稳定期（分钟）"></wa-input>
+              </div>
+              <p class="hint">扫描选定目录及其子目录。多片目录已有 NFO 时，仅补刮 qB 确认完成且缺少同名 NFO 的单文件任务。不会修改下载任务或删除视频。</p>
+              <h3>手动和定时任务共用</h3>
+              <wa-checkbox id="xy-images">补齐海报，保留已有图片</wa-checkbox>
+              <wa-checkbox id="xy-translate">使用 Bing 翻译番号标题与简介</wa-checkbox>
+              <wa-checkbox id="xy-sync">完成后同步到飞牛影视</wa-checkbox>
+              <wa-button id="xy-save" appearance="outlined">保存设置</wa-button>
+            </section>
+          </div>
+        </div>
       </section>
       <section id="seeding" hidden>
         <header class="page-head">

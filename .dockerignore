@@ -1,10 +1,13 @@
 **
 !requirements.txt
+!LICENSE
 !skills/
 !skills/cola-follow/
 !skills/cola-follow/SKILL.md
 !app/
 !app/*.py
+!app/scraper/
+!app/scraper/**
 !app/static/
 !app/static/*.html
 !app/static/*.css

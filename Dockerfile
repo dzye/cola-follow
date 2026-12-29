@@ -3,10 +3,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     DATA_DIR=/data \
     PORT=8787
+LABEL org.opencontainers.image.licenses="GPL-3.0-or-later"
 WORKDIR /opt/cola
 COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
+RUN apk add --no-cache curl ffmpeg
 RUN mkdir -p /data && chown 1000:1000 /data && chmod 700 /data
+COPY LICENSE ./LICENSE
 COPY app ./app
 COPY skills/cola-follow ./skills/cola-follow
 USER 1000:1000

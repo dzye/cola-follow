@@ -1,0 +1,1 @@
+本目录保留 [撷引 v2.1.5](https://github.com/puermilk/xieyin/tree/4a4c4d342ac2068b94127b320112bbdca0298fb0) 的刮削脚本和词表，版权归 xieyin contributors，许可证 GPL-3.0-or-later。Cola 在 2026-12-29 选取对应模块，通过子进程调用。media.py 取自同版 mbd_rebuild.py，保留已有客户端的列表、扫描、编辑和上传接口，移除宿主机凭据、数据库读写和建删库操作，限制重定向。未打包原 Web 服务器和系统服务。

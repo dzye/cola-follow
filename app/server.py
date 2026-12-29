@@ -26,6 +26,7 @@ from .progress import DownloadProgress
 from .replacement import downloader
 from . import retrack
 from .state import Store
+from .scraper.service import Scraper
 from .source_preview import Preview
 from .source_watch import Watches
 from .source_flow import SourceFlow
@@ -36,6 +37,8 @@ from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/scraper.js": ("scraper.js", "text/javascript; charset=utf-8"),
+          "/scraper.css": ("scraper.css", "text/css; charset=utf-8"),
           "/seeding.js": ("seeding.js", "text/javascript; charset=utf-8"),
           "/seeding.css": ("seeding.css", "text/css; charset=utf-8"),
           "/source-admin.js": ("source-admin.js", "text/javascript; charset=utf-8"),
@@ -156,6 +159,7 @@ class Application:
         self.seeding = self.cleanup.seeding
         self.refill = Refill(self.seeding, self.sources)
         self.moves = Moves(self.tracker)
+        self.scraper = Scraper(store, self.cleanup.lock)
         self.site_factory, self.qb_factory = site_factory, qb_factory
         self.results = {}
         self.lock = threading.Lock()
@@ -359,6 +363,8 @@ class Application:
         return {"message": message}
 
     def action(self, route, data):
+        if route.startswith("/api/scraper/"):
+            return self.scraper.action(route.removeprefix("/api/scraper/"), data)
         if route == "/api/seeding":
             return {**self.seeding.refresh(), **self.refill.status()}
         if route == "/api/seeding/abandon":
@@ -576,6 +582,7 @@ class ColaServer(ThreadingHTTPServer):
 def serve(app, host, port):
     server = ColaServer((host, port), Handler)
     server.application = app
+    threading.Thread(target=app.scraper.run_forever, daemon=True, name="cola-scraper").start()
     threading.Thread(target=app.watches.run_forever, daemon=True, name="source-watches").start()
     app.notifications.start()
     threading.Thread(target=app.refill.run_forever, daemon=True, name="cola-seeding").start()

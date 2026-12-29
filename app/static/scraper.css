@@ -1,0 +1,35 @@
+.xy-grid { display:grid; grid-template-columns:minmax(0, 1.4fr) minmax(330px, 1fr); gap:20px; align-items:start }
+.xy-grid > div, .xy-pair > * { min-width:0 }
+.xy-panel { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; overflow-wrap:anywhere }
+.xy-panel :is(h2,h3,p,pre) { margin:0 }
+.xy-panel h2 { font-size:20px; letter-spacing:-.3px }
+.xy-panel h3 { font-size:15px; font-weight:600 }
+.xy-pair { display:grid; grid-template-columns:1fr 1fr; gap:12px }
+.xy-row { display:flex; flex-wrap:wrap; gap:8px }
+.xy-panel .xy-path { margin:8px 0 12px; color:var(--color-ink-muted); font-size:14px }
+#xy-lines { font:13px/1.65 var(--font-code); padding:16px; border-radius:8px; background:var(--paper); max-height:380px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+#xy-folders { max-height:245px; overflow:auto }
+#xy-folders wa-button { max-width:100% }
+#xy-folders wa-button::part(button) { white-space:normal; overflow-wrap:anywhere; text-align:left }
+#xy-error { margin:0 0 16px }
+@media (max-width:1040px) { .xy-grid { grid-template-columns:minmax(0,1fr); gap:0 } }
+@media (max-width:600px) {
+  #scraper wa-button::part(button), .xy-panel wa-checkbox, .xy-panel wa-input::part(base), .xy-panel wa-select::part(combobox) { min-height:44px }
+  .xy-panel wa-checkbox { display:flex; align-items:center }
+  .xy-panel { gap:12px }
+  .xy-row wa-button { flex:1 1 auto }
+  .xy-pair { grid-template-columns:minmax(0,1fr) }
+}
+@media (min-width:1221px) and (max-width:1380px) {
+  .rail { padding-inline:16px; gap:16px }
+  .rail wa-button.nav-item::part(button) { padding-inline:9px }
+}
+@media (min-width:801px) and (max-width:970px) {
+  .rail .brand, .rail .logout .icon { display:none }
+  .rail nav wa-button.nav-item::part(button) { padding-inline:4px }
+}
+
+#xy-login { display:grid; gap:14px; min-width:0 }
+#xy-login wa-input { margin:0 }
+#xy-privacy { color:var(--color-ink-muted); line-height:1.6 }
+#xy-forget { justify-self:start }

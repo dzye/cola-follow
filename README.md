@@ -6,7 +6,7 @@
 
 例如，一部剧已更新到第 12 集，你可以只等第 13 集，也可以从第 8 集开始补。手机和电脑都能查看下载进度、速度和异常提示。换盘时，可以先预览本季的任务，再让 qBittorrent 把文件移到新目录。
 
-[安装](#安装) · [首次设置](#首次设置) · [电影下载](#电影下载) · [做种监控](#做种监控) · [多站选源](#多站选源与监听) · [微信通知](#微信通知) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
+[安装](#安装) · [首次设置](#首次设置) · [电影下载](#电影下载) · [做种监控](#做种监控) · [多站选源](#多站选源与监听) · [媒体刮削](docs/媒体刮削.md) · [微信通知](#微信通知) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
 
 ## 安装
 
@@ -18,7 +18,7 @@
 - 至少一个站点的访问凭据。使用 COLAPT 单站功能需要具有 `read` 和 `download` 权限的 API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.14.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.15.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -391,10 +391,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.14.0
+docker pull mikey9302/cola-follow:1.15.0
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.14.0 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.15.0 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -432,6 +432,7 @@ docker build -t cola-follow:mcp-dev .
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.15.0 | 集成撷引媒体刮削，支持目录体检、试刮、元数据补缺和飞牛影视同步。新安装默认关闭自动刮削。 |
 | 1.14.0 | 多站选源接入订阅、补缺与单次下载，支持停滞换源和保种保护。新增[配套 Chrome 扩展](checkin/README.md)，支持八站独立定时签到与防重。 |
 | 1.13.2 | 新合集补集时统一剧名和季集编号，降低媒体库拆分同一季的概率。历史做种文件保持原路径。 |
 | 1.13.1 | 新增自动补种总开关，默认关闭。可先设置各站和补种参数，确认后统一开启。 |
@@ -457,3 +458,9 @@ docker build -t cola-follow:mcp-dev .
 | 1.2.1 | 改进短暂网络故障时的重试与状态提示。 |
 | 1.2.0 | 支持通过 MCP 搜索和管理订阅，1.1.0 及更早的镜像不含 MCP。 |
 | 1.0.2 | 连接 COLAPT 和 qBittorrent WebUI 时忽略容器继承的 HTTP 代理设置。 |
+
+## 许可与源码
+
+Cola Follow 1.15.0 主程序按 [GNU GPL 第 3 版或后续版本](LICENSE)（GPL-3.0-or-later）发布，不提供担保。许可覆盖本版本的主程序、配套构建脚本和测试。独立的 `checkin/` 签到组件不在本次授权范围内，第三方组件保留各自的版权与许可。
+
+[1.15.0 完整源码与构建文件](https://github.com/dzye/cola-follow/tree/1.15.0)包含[撷引的来源和修改说明](app/scraper/engine/README.md)、[版权声明](app/scraper/engine/COPYRIGHT.md)和[第三方说明](app/scraper/engine/THIRD_PARTY_NOTICES.md)。Web Awesome 及其依赖的许可随静态文件保留。

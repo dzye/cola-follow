@@ -1,0 +1,6 @@
+# Add after compose.cleanup.yaml and compose.pack-cleanup.yaml.
+services:
+  cola-follow:
+    environment:
+      XIEYIN_FNOS_API: ${XIEYIN_FNOS_API:?请填写可信的飞牛影视服务根地址}
+      COLA_SCRAPER_HOST_ROOT: ${COLA_SCRAPER_HOST_ROOT:-}
