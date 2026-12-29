@@ -11,6 +11,22 @@ from .clients import Problem, valid_path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- State for the read-only qB observer. A null completion flag marks pre-existing
+-- downloads whose first trustworthy observation is still outstanding.
+CREATE TABLE IF NOT EXISTS notification_jobs(
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL, complete INTEGER, progress REAL, since REAL, observed REAL,
+    stalled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS notification_incidents(
+    topic TEXT PRIMARY KEY, failures INTEGER NOT NULL, alerted INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_outbox(
+    id INTEGER PRIMARY KEY, time REAL NOT NULL, topic TEXT NOT NULL, title TEXT NOT NULL,
+    content TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0, due REAL
+);
+CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due) WHERE due IS NOT NULL;
 CREATE TABLE IF NOT EXISTS download_directories(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, path TEXT NOT NULL
 );

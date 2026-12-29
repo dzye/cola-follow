@@ -6,7 +6,7 @@
 
 例如，一部剧已更新到第 12 集，你可以只等第 13 集，也可以从第 8 集开始补。手机和电脑都能查看下载进度、速度和异常提示。换盘时，可以先预览本季的任务，再让 qBittorrent 把文件移到新目录。
 
-[安装](#安装) · [首次设置](#首次设置) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
+[安装](#安装) · [首次设置](#首次设置) · [微信通知](#微信通知) · [升级与备份](#升级与备份) · [查询记录](#查询订阅与下载记录) · [合集选集](#合集选集) · [按集清理](#按集自动清理) · [浏览 NAS](#可选--在目录树中选择-nas-文件夹) · [整季迁移](#迁移已订阅的一季) · [MCP 接入](docs/MCP接入与开发说明.md) · [常见问题](#常见问题)
 
 ## 安装
 
@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.10.6`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.11.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -308,10 +308,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.10.6
+docker pull mikey9302/cola-follow:1.11.0
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.10.6 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.11.0 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -341,14 +341,15 @@ docker build -t cola-follow:mcp-dev .
 
 [compose.yaml](compose.yaml) 默认与发布版共用容器名、端口和数据卷。测试时请使用独立环境，避免接入现有订阅。构建需要联网安装依赖。Web Awesome 组件及主题由应用本地提供，管理界面无需访问 CDN，设计约定见 [DESIGN.md](DESIGN.md)。
 
-## 功能 TODO
+## 微信通知
 
-- [ ] [通知功能（#1）](https://github.com/dzye/cola-follow/issues/1) · 在新集开始下载、下载完成或出现异常时提醒用户。通知渠道待定。
+[独立部署 WXPush 与验证微信通知](docs/微信通知.md) · 在「连接设置 → 微信通知」选择下载提交、完成、停滞、自动换源失败和连接异常提醒。默认关闭，可以隐藏剧名。
 
 ## 版本记录
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.11.0 | 通过独立部署的 WXPush 发送微信通知。支持选择提醒事件、隐藏剧名、测试连接、查看发送记录和失败重试。[需求 #1](https://github.com/dzye/cola-follow/issues/1) |
 | 1.10.1 | 通过稳定媒体标识识别跨目录的新集，记录关联目录未命中原因；保留订阅和下载历史。 |
 | 1.10.2 | 关联目录版本先补充完整详情，再判断下载权限、发布时间和种子哈希，修复新集被识别后静默过滤的问题。 |
 | 1.10.4 | 兼容 COLAPT 媒体换 ID 后的同名同年作品，使用受限的片名、分类、年份兜底，并继续用种子详情校验归属。 |

@@ -27,6 +27,23 @@ class Problem(Exception):
         self.status = status
 
 
+class ConnectionStatus:
+    """Summarise a scanner client's requests without keeping any request data."""
+
+    def __init__(self):
+        self.failed = None  # This service may not be needed in the current scan.
+        self.immediate = False
+
+    def success(self):
+        # A successful search must not erase a failed download in the same cycle.
+        if self.failed is None:
+            self.failed = False
+
+    def failure(self, *, auth=False):
+        self.failed = True
+        self.immediate |= auth
+
+
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -117,6 +134,7 @@ budget = Budget()
 class Cola:
     def __init__(self, key):
         self.key = key
+        self.connection = ConnectionStatus()
         self.opener = request.build_opener(NoRedirect(), request.ProxyHandler({}))
 
     def call(self, path, params=None, method="GET"):
@@ -131,8 +149,14 @@ class Cola:
             "User-Agent": USER_AGENT,
         })
         try:
-            return decode(open_http(self.opener, req, "COLAPT", retry_get=True,
-                                    before_attempt=lambda: budget.take(bucket, keyword)), "COLAPT")
+            response = decode(open_http(self.opener, req, "COLAPT", retry_get=True,
+                                        before_attempt=lambda: budget.take(bucket, keyword)), "COLAPT")
+            self.connection.success()
+            return response
+        except Problem as exc:
+            if exc.code != "rate_limited":
+                self.connection.failure()
+            raise
         except error.HTTPError as exc:
             status = exc.code
             with exc:
@@ -144,6 +168,11 @@ class Cola:
                     retry = exc.headers.get("Retry-After", "60")
                     budget.cool_down(int(retry) if retry.isdigit() else 60)
                     raise Problem("COLAPT 请求限流，将在冷却后重试", "rate_limited") from None
+            if status == 401 or code in ("authentication_required", "invalid_credentials",
+                                         "api_key_scope_denied", "password_change_required"):
+                self.connection.failure(auth=True)
+            elif status == 408 or status >= 500:
+                self.connection.failure()
             hints = {"authentication_required": "请填写 API Key", "invalid_credentials": "API Key 无效",
                      "api_key_scope_denied": "请检查 API Key 的 read 和 download 权限",
                      "permission_denied": "账号没有此资源的权限", "not_found": "资源已下架或不可见",
@@ -154,6 +183,7 @@ class Cola:
         response = self.call("/media", {**params, "page": number, "page_size": size, "version_limit": 1})
         if (not isinstance(response, dict) or not isinstance(response.get("items"), list)
                 or type(response.get("total_pages")) is not int or response.get("page") != number):
+            self.connection.failure()
             raise Problem("COLAPT 媒体列表格式异常，已停止本轮检查")
         return response
 
@@ -169,8 +199,13 @@ class Cola:
         try:
             data = open_http(self.opener, request.Request(signed, headers={"User-Agent": USER_AGENT}),
                              "COLAPT 种子服务", retry_get=True)
+        except Problem:
+            self.connection.failure()
+            raise
         except error.HTTPError as exc:
             with exc:
+                if exc.code == 408 or exc.code >= 500:
+                    self.connection.failure()
                 raise Problem(f"种子下载失败（HTTP {exc.code}），下次将重新签发链接") from None
         if not data.startswith(b"d"):
             raise Problem("站点没有返回种子文件，请检查账号下载权限")
@@ -215,6 +250,7 @@ def standard_video_name(title, season, episode, extension):
 class QB:
     def __init__(self, config):
         self.base = valid_qb_url(config["qb_url"])
+        self.connection = ConnectionStatus()
         self.user = config["qb_user"]
         self.password = config["qb_pass"]
         self.opener = request.build_opener(NoRedirect(), request.ProxyHandler({}),
@@ -227,11 +263,20 @@ class QB:
         if content_type:
             req.add_header("Content-Type", content_type)
         try:
-            return open_http(self.opener, req, "qBittorrent")
+            response = open_http(self.opener, req, "qBittorrent")
+            self.connection.success()
+            return response
+        except Problem:
+            self.connection.failure()
+            raise
         except error.HTTPError as exc:
             with exc:
                 if exc.code == 404 and path.startswith("app/getDirectoryContent?"):
                     return b"[]"  # A new save directory is created by setLocation.
+                if exc.code in (401, 403):
+                    self.connection.failure(auth=True)
+                elif exc.code == 408 or exc.code >= 500 or path in ("auth/login", "app/version"):
+                    self.connection.failure()
                 raise Problem(f"qBittorrent 返回 HTTP {exc.code}，请检查 WebUI 地址、权限或任务状态", "qb_error") from None
 
     def login(self):
@@ -241,9 +286,11 @@ class QB:
             data = parse.urlencode({"username": self.user, "password": self.password}).encode()
             result = self.call("auth/login", data, "application/x-www-form-urlencoded").strip()
             if result not in (b"", b"Ok."):
+                self.connection.failure(auth=result == b"Fails.")
                 raise Problem("qBittorrent 登录失败，请核对用户名和密码")
         version = self.call("app/version").decode("ascii", "replace").strip()
         if not re.fullmatch(r"v?\d+\.\d+[\w.\-+]*", version):
+            self.connection.failure()
             raise Problem("未识别出 qBittorrent WebUI，请检查地址和登录设置")
         self.version = tuple(int(part) for part in re.match(r"v?(\d+)\.(\d+)", version).groups())
         self.logged_in = True
@@ -254,8 +301,13 @@ class QB:
     def find_many(self, hashes=None):
         self.login()
         suffix = "?" + parse.urlencode({"hashes": "|".join(hashes)}) if hashes else ""
-        items = decode(self.call("torrents/info" + suffix), "qBittorrent")
+        try:
+            items = decode(self.call("torrents/info" + suffix), "qBittorrent")
+        except Problem:
+            self.connection.failure()
+            raise
         if not isinstance(items, list):
+            self.connection.failure()
             raise Problem("qBittorrent 任务列表格式异常")
         result = {}
         wanted = {value.lower() for value in hashes} if hashes else None

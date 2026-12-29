@@ -22,6 +22,10 @@ const movePath = byId("move-path");
 const movePreview = byId("move-preview");
 const cleanupForm = byId("cleanup-form");
 const settingsForm = byId("settings-form");
+const notificationsForm = byId("notifications-form");
+const notificationUrl = byId("notifications-url");
+const notificationToken = byId("notifications-token");
+const notificationEvents = [...notificationsForm.querySelectorAll(".notification-events wa-checkbox")];
 const passwordForm = byId("password-form");
 const agentTokenForm = byId("agent-token-form");
 const subForm = byId("subscribe-form");
@@ -35,6 +39,7 @@ const mainViews = ["home", "downloads", "parameters", "settings"];
 let dashboard, chosen, view = "home", pageNumber = 1, searchTerm = "";
 let editingDirectoryId = null, autoDirectoryName = "";
 let loginSession = new AbortController(), pendingTokenId = null, settingsDirty = false;
+let savedNotificationUrl = "", notificationDirty = false;
 let searchPosition = null;
 let toastTimer, refreshing = false, searchGeneration = 0, confirmationResolve = null;
 
@@ -174,6 +179,13 @@ function showLogin() {
   byId("toast").hidden = true;
   settingsForm.reset();
   settingsDirty = false;
+  notificationsForm.reset();
+  notificationsForm.hidden = byId("notifications-recent").hidden = true;
+  notificationDirty = false;
+  savedNotificationUrl = "";
+  notificationToken.value = notificationUrl.value = "";
+  byId("notifications-history").replaceChildren();
+  formMessage("notifications-msg", "");
   passwordForm.reset();
   agentTokenForm.reset();
   resetDirectoryForm();
@@ -212,6 +224,7 @@ function switchView(name) {
   }
   if (name === "settings") {
     if (!settingsDirty) fillSettings();
+    if (!byId("notifications-panel").hidden) loadNotifications();
     drawAgents();
   }
   if (name === "parameters") drawDirectories();
@@ -241,6 +254,7 @@ async function setupSettingsTabs(list) {
       tab.button.setAttribute("aria-selected", String(tab === active));
       panels[index].hidden = tab !== active;
     }
+    if (active.id === "tab-notifications") loadNotifications();
   }
   for (const [index, tab] of tabs.entries()) {
     // Give the single focusable control the tab role, not a tab wrapping a second button.
@@ -275,6 +289,111 @@ function fillSettings() {
   formMessage("settings-msg", "");
   settingsDirty = false;
 }
+
+function notificationAddressChanged() {
+  const base = (url) => (url || "").trim().replace(/\/(?:wxsend\/?)?$/, "");
+  return savedNotificationUrl && base(savedNotificationUrl) !== base(notificationUrl.value);
+}
+
+function notificationTokenHint() {
+  notificationToken.placeholder = notificationAddressChanged() ? "更换服务地址后请重新填写" :
+    savedNotificationUrl ? "已保存，留空沿用" : "填写 WXPush 访问令牌";
+}
+
+function drawNotificationHistory(history) {
+  const list = byId("notifications-history");
+  list.replaceChildren();
+  if (!history.length) list.append(node("p", "还没有通知记录。", "hint"));
+  for (const item of history) {
+    const row = node("article", null, "directory-item");
+    const details = node("div", null, "directory-details");
+    details.append(node("strong", item.title),
+      node("span", [timeLabel(item.time), item.message].filter(Boolean).join(" · "), "meta"));
+    row.append(details, node("span", item.status, item.status === "失败" ? "state issue" : "state"));
+    list.append(row);
+  }
+}
+
+function setNotificationBusy(busy) {
+  notificationsForm.inert = byId("notifications-refresh").disabled =
+    byId("notifications-test").disabled = byId("notifications-save").disabled = busy;
+}
+
+async function loadNotifications(feedback = "", failed = false) {
+  if (notificationsForm.inert) return;
+  const {signal} = loginSession;
+  setNotificationBusy(true);
+  byId("notifications-retry").hidden = true;
+  formMessage("notifications-msg", feedback || "正在读取微信通知…", failed);
+  try {
+    const cfg = await api("notifications", {});
+    if (!notificationDirty) {
+      savedNotificationUrl = cfg.has_token ? cfg.url : "";
+      notificationUrl.value = cfg.url;
+      notificationToken.value = "";
+      notificationTokenHint();
+      byId("notifications-enabled").checked = cfg.enabled;
+      byId("notifications-hide-title").checked = cfg.hide_title;
+      for (const box of notificationEvents) box.checked = cfg.events.includes(box.value);
+    }
+    drawNotificationHistory(cfg.history);
+    notificationsForm.hidden = byId("notifications-recent").hidden = false;
+    formMessage("notifications-msg", feedback, failed);
+  } catch (e) {
+    if (signal.aborted) return;
+    formMessage("notifications-msg", feedback ? feedback + "。刷新记录失败，请重新加载。" : e.message, true);
+    byId("notifications-retry").hidden = false;
+  } finally { setNotificationBusy(false); }
+}
+
+async function submitNotifications(action) {
+  if (notificationsForm.inert || !notificationsForm.reportValidity()) return;
+  const {signal} = loginSession;
+  const data = {
+    enabled: byId("notifications-enabled").checked, url: (notificationUrl.value || "").trim(),
+    token: (notificationToken.value || "").trim(), hide_title: byId("notifications-hide-title").checked,
+    events: notificationEvents.filter((box) => box.checked).map((box) => box.value)
+  };
+  if (data.url && notificationAddressChanged() && !data.token) {
+    formMessage("notifications-msg", "更换服务地址后，请重新填写 API Token。", true);
+    notificationToken.focus();
+    return;
+  }
+  setNotificationBusy(true);
+  formMessage("notifications-msg", action === "test" ? "正在发送测试通知…" : "正在保存…");
+  let message, failed = false;
+  try {
+    const result = await api("notifications/" + action, data);
+    if (action === "save") {
+      notificationToken.value = "";
+      notificationDirty = false;
+    }
+    message = result.message;
+  } catch (e) {
+    message = e.message;
+    failed = true;
+  } finally { setNotificationBusy(false); }
+  if (signal.aborted) return;
+  await loadNotifications(message, failed);
+  if (!signal.aborted && view === "settings" && !byId("notifications-panel").hidden) {
+    byId("notifications-msg").scrollIntoView({block: "nearest"});
+  }
+}
+
+notificationsForm.oninput = notificationsForm.onchange = () => {
+  notificationDirty = true;
+  formMessage("notifications-msg", "");
+};
+notificationUrl.oninput = () => {
+  notificationToken.value = "";
+  notificationTokenHint();
+};
+byId("notifications-refresh").onclick = byId("notifications-retry").onclick = () => loadNotifications();
+byId("notifications-test").onclick = () => submitNotifications("test");
+notificationsForm.onsubmit = (event) => {
+  event.preventDefault();
+  submitNotifications("save");
+};
 
 function clearPendingToken() {
   pendingTokenId = null;

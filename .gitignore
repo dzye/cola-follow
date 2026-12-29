@@ -24,3 +24,7 @@ data/
 node_modules/
 .venv/
 images/
+
+# WXPush runtime credentials
+/deploy/wxpush/config/
+wxpush.env

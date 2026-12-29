@@ -18,6 +18,7 @@ from .cleanup import policy
 from .episodes import linked_season, number
 from .folders import folder_settings, list_folders, save_folder_start
 from .move import Moves
+from .notifications import Notifications
 from .progress import DownloadProgress
 from . import retrack
 from .state import Store
@@ -122,6 +123,7 @@ class Application:
         self.store, self.password = store, password
         self.password_from_env = bool(os.getenv("ADMIN_PASSWORD"))
         self.tracker = Tracker(store, site_factory, qb_factory)
+        self.notifications = self.tracker.alerts = Notifications(store, qb_factory)
         self.cleanup = self.tracker.cleanup
         self.moves = Moves(self.tracker)
         self.site_factory, self.qb_factory = site_factory, qb_factory
@@ -310,6 +312,8 @@ class Application:
             return self.agent_token_action(data)
         if route == "/api/settings":
             return self.connection(data)
+        if route in ("/api/notifications", "/api/notifications/save", "/api/notifications/test"):
+            return self.notifications.action(route.rsplit("/", 1)[-1], data)
         if route == "/api/directory":
             return self.directory_action(data)
         if route == "/api/folders":
@@ -478,6 +482,7 @@ class ColaServer(ThreadingHTTPServer):
 def serve(app, host, port):
     server = ColaServer((host, port), Handler)
     server.application = app
+    app.notifications.start()
     threading.Thread(target=app.tracker.run_forever, daemon=True, name="cola-poller").start()
     threading.Thread(target=app.cleanup.run_forever, daemon=True, name="cola-cleanup").start()
     print(f"可乐追剧已启动，端口 {port}", flush=True)

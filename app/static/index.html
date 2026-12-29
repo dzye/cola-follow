@@ -106,6 +106,7 @@
         <header class="page-head"><h1>连接设置</h1></header>
         <div class="settings-tabs" role="tablist" aria-label="连接设置">
           <wa-button id="tab-connection" aria-controls="settings-form" appearance="plain" type="button">站点与下载器</wa-button>
+          <wa-button id="tab-notifications" aria-controls="notifications-panel" appearance="plain" type="button">微信通知</wa-button>
           <wa-button id="tab-password" aria-controls="password-form" appearance="plain" type="button">管理密码</wa-button>
           <wa-button id="tab-agent" aria-controls="agent-panel" appearance="plain" type="button">Agent 接入</wa-button>
         </div>
@@ -135,6 +136,46 @@
               <span id="settings-msg" role="status"></span></div>
           </form>
           <div class="access-settings">
+            <section class="panel" id="notifications-panel" role="tabpanel" aria-labelledby="tab-notifications" hidden>
+              <form id="notifications-form" class="settings-form" autocomplete="off" hidden>
+                <fieldset>
+                  <legend>WXPush</legend>
+                  <wa-checkbox id="notifications-enabled">启用微信通知</wa-checkbox>
+                  <wa-input id="notifications-url" label="WXPush 服务地址" type="url" placeholder="http://wxpush:3939" spellcheck="false"></wa-input>
+                  <p class="hint">填写追剧容器可以访问的服务地址，末尾可加 /wxsend。</p>
+                  <wa-input id="notifications-token" label="API Token" type="password" autocomplete="off"></wa-input>
+                  <p class="hint">使用 WXPush 的 API_TOKEN。微信 AppSecret 只填在 WXPush 中。</p>
+                </fieldset>
+                <fieldset>
+                  <legend>接收事件</legend>
+                  <div class="notification-events">
+                    <wa-checkbox value="sent">已提交下载</wa-checkbox>
+                    <wa-checkbox value="complete">下载完成</wa-checkbox>
+                    <wa-checkbox value="stalled">下载停滞</wa-checkbox>
+                    <wa-checkbox value="replacement_failed">自动换源失败</wa-checkbox>
+                    <wa-checkbox value="site_error">站点连接异常</wa-checkbox>
+                    <wa-checkbox value="qb_error">下载器连接异常</wa-checkbox>
+                  </div>
+                  <wa-checkbox id="notifications-hide-title">在微信通知中隐藏剧名</wa-checkbox>
+                  <p class="hint">测试会按当前填写的配置发送一条微信，不会保存设置。受理后请在手机上确认是否收到。</p>
+                </fieldset>
+                <div class="form-foot">
+                  <wa-button id="notifications-test" appearance="outlined" type="button">发送测试通知</wa-button>
+                  <wa-button id="notifications-save" class="primary" appearance="filled" variant="brand" type="submit">保存设置</wa-button>
+                </div>
+              </form>
+              <div class="form-foot" id="notifications-feedback">
+                <span id="notifications-msg" role="status"></span>
+                <wa-button id="notifications-retry" appearance="outlined" type="button" hidden>重新加载</wa-button>
+              </div>
+              <section id="notifications-recent" hidden>
+                <div class="section-head">
+                  <h2>最近通知</h2>
+                  <wa-button id="notifications-refresh" appearance="plain" type="button">刷新记录</wa-button>
+                </div>
+                <div id="notifications-history"></div>
+              </section>
+            </section>
             <form id="password-form" class="settings-form" role="tabpanel" aria-labelledby="tab-password" hidden>
               <fieldset class="panel"><legend>修改管理密码</legend>
                 <p class="hint">设置一个容易记住的长密码，至少 12 个字符。修改后其他登录会话会退出。</p>

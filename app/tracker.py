@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 
 from . import replacement as guard
 from . import pack_download, pack_meta
-from .clients import Cola, Problem, QB, info_hash
+from .clients import Cola, ConnectionStatus, Problem, QB, info_hash
 from .cleanup import Cleanup
 from .episodes import coverage, format_episodes, linked_season, number, published_time
 from .metainfo import verify_torrent
@@ -23,6 +23,10 @@ SLOW_BYTES_PER_SECOND = 32 * 1024
 SLOW_MAX_PROGRESS = 0.5
 SWITCH_COOLDOWN = 6 * 60 * 60
 MAX_SWITCHES = 2
+
+
+class _ReplacementCancelled(guard.UnsafeReplacement):
+    """The original download recovered or no longer needs replacement."""
 
 
 def resolution_key(release):
@@ -261,6 +265,8 @@ def search_media(site, query, page):
 class Tracker:
     def __init__(self, store, site_factory=Cola, qb_factory=QB):
         self.store = store
+        self.alerts = None
+        self.cleared_replacements = set()
         self.cleanup = Cleanup(store, qb_factory)
         self.scanning = set()
         self.site_factory = site_factory
@@ -360,6 +366,17 @@ class Tracker:
                     break
             except Exception as exc:
                 self.store.note(sub["id"], f"检查未完成（{type(exc).__name__}），下次将重试", True)
+        # Clients also see failures handled locally during a pack or swap. Count
+        # at most once per service, regardless of subscriptions or HTTP retries.
+        for kind, client in (("site_error", site), ("qb_error", qb)):
+            result = getattr(client, "connection", None)
+            if isinstance(result, ConnectionStatus) and result.failed is not None:
+                client.connection = ConnectionStatus()
+                if self.alerts is not None:
+                    try:
+                        self.alerts.service(kind, result.failed, immediate=result.immediate)
+                    except Exception:
+                        pass  # The notification store must never interrupt a scan.
 
     def detail(self, site, release):
         key = (release["id"], release.get("revision"))
@@ -541,25 +558,25 @@ class Tracker:
         return True
 
     def continue_replacement(self, job, sub, qb):
-        """Resume an interrupted replacement without running two torrents for an episode."""
+        """Resume an interrupted replacement. Return only safe, fixed alert text and urgency."""
         try:
             replacement = json.loads(job["replacement_json"])
         except (ValueError, TypeError):
-            self.replacement_note(job["id"], "更换记录异常，保留原任务，请检查")
-            return
+            replacement = None
         old_hash = job["hash"]
         if (not isinstance(replacement, dict) or replacement.get("old_hash") != old_hash
-                or not info_hash(replacement.get("new_hash"))):
+                or not info_hash(replacement.get("new_hash"))
+                or replacement.get("phase") not in ("stopping", "backing_up", "removing")):
             self.replacement_note(job["id"], "更换记录异常，保留原任务，请检查")
-            return
+            return "请核对换源记录", True
         if not self.active(sub):
             return
         if replacement.get("downloader", guard.downloader(qb)) != guard.downloader(qb):
             self.replacement_note(job["id"], "换源尚未完成，请切回原下载器继续")
-            return
+            return "请切回原下载器继续换源", True
         try:
             owner = guard.ownership(self.store, job, sub, qb, speed_history(job))
-            self._replace(job, sub, qb, replacement, owner)
+            return self._replace(job, sub, qb, replacement, owner)
         except guard.UnsafeReplacement as exc:
             # Undo only our own stop and only before any rename was attempted.
             # Never start a manually stopped or re-added torrent.
@@ -575,6 +592,9 @@ class Tracker:
             self.prepared_torrents.pop((replacement["new_id"], replacement["new_hash"]), None)
             self.store.write("UPDATE jobs SET replacement_json='',selection_note=? WHERE id=? AND hash=?",
                              (str(exc), job["id"], old_hash))
+            if isinstance(exc, _ReplacementCancelled):
+                return None, True
+            return "安全核验未通过，请检查下载任务和文件", True
 
     def _replace(self, job, sub, qb, replacement, owner):
         old_hash = job["hash"]
@@ -598,6 +618,8 @@ class Tracker:
             guard.verify_task(job, owner, old)
             progress = old.get("progress")
             if type(progress) not in (int, float) or not 0 <= progress < 1:
+                if type(progress) in (int, float) and progress == 1:
+                    raise _ReplacementCancelled("原任务已完成，已停止更换")
                 raise guard.UnsafeReplacement("原任务已完成或进度未知，已停止更换")
             backups = replacement.get("backups") or guard.backup_plan(qb, old_hash)
             if old.get("state") in ("stoppedDL", "pausedDL"):
@@ -614,14 +636,14 @@ class Tracker:
                     if (old.get("state") not in ("downloading", "stalledDL")
                             or type(progress) not in (int, float) or not 0 <= progress < SLOW_MAX_PROGRESS
                             or type(instant) is not int or not 0 <= instant < 2 * SLOW_BYTES_PER_SECOND):
-                        raise guard.UnsafeReplacement("原任务状态或速度已变化，取消本次更换")
+                        raise _ReplacementCancelled("原任务状态或速度已变化，取消本次更换")
                     if (type(old.get("dl_limit")) is not int or old["dl_limit"] > 0
                             or not hasattr(qb, "download_limit") or qb.download_limit() != 0):
-                        raise guard.UnsafeReplacement("下载器存在限速或状态未知，未按低速更换")
+                        raise _ReplacementCancelled("下载器存在限速或状态未知，未按低速更换")
                 elif (old.get("state") != "stalledDL" or old.get("num_complete") != 0
                       or old.get("num_seeds") != 0 or old.get("dlspeed") != 0
                       or type(progress) not in (int, float) or not 0 <= progress < 1):
-                    raise guard.UnsafeReplacement("原任务已恢复活动或状态变化，已取消更换")
+                    raise _ReplacementCancelled("原任务已恢复活动或状态变化，已取消更换")
                 if not self.active(sub):
                     return
                 replacement.update(stop_requested=True, backups=backups)
@@ -630,7 +652,7 @@ class Tracker:
                 old = wait_for_qb(qb, old_hash,
                                   lambda row: row and row.get("state") in ("stoppedDL", "pausedDL", "stoppedUP", "pausedUP"))
                 if not old or old.get("state") not in ("stoppedDL", "pausedDL", "stoppedUP", "pausedUP"):
-                    return
+                    return "多次未能确认原任务停止，请检查下载器", False
             replacement["backups"] = backups
             phase = "backing_up"
         if phase == "backing_up":
@@ -647,7 +669,7 @@ class Tracker:
                 qb.rename_file(old_hash, mapping["old"], mapping["new"])
                 names = set(guard.file_names(qb, old_hash))
                 if mapping["new"] not in names or mapping["old"] in names:
-                    return
+                    return "多次未能确认文件保留结果，请检查下载器", False
             save("removing", "已有文件已保留，正在移除原下载任务")
             phase = "removing"
         if phase == "removing":
@@ -660,7 +682,7 @@ class Tracker:
                 save("removing", "正在确认移除原下载任务")
                 qb.remove_without_files(old_hash)
                 if wait_for_qb(qb, old_hash, lambda row: row is None):
-                    return
+                    return "多次未能确认原任务移除，请检查下载器", False
             elif not replacement.get("remove_requested"):
                 raise guard.UnsafeReplacement("原任务已不在下载器中，未自动提交替代版本")
             # The episode reservation stays on the same job throughout the swap.
@@ -780,6 +802,8 @@ class Tracker:
                 AND EXISTS (SELECT 1 FROM cleanup_files WHERE job_id=jobs.id AND subscription_id=?)""",
                 ("sent" if was_tried else "existing", existing.get("save_path") or "", layout_warning,
                  bool(was_tried), time.time(), job["id"], job["hash"], sub["id"]))
+            if confirmed.rowcount:
+                job["state"] = "sent" if was_tried else "existing"
             return bool(confirmed.rowcount)
 
     def scan(self, sub, site, qb, *, config=None):
@@ -798,13 +822,30 @@ class Tracker:
             if not sub or not sub["active"] or sid in self.scanning or self.store.moving(sid):
                 return
             self.scanning.add(sid)
+        # An interrupted swap can advance through several phases in a single
+        # scan. Report only the final outcome, outside the scanner's locks.
+        outcomes = {}
         try:
-            self._scan(sub, site, qb)
+            self._scan(sub, site, qb, outcomes)
         finally:
             with self.cleanup.lock:
                 self.scanning.discard(sid)
+            if self.alerts is not None:
+                for job, reason, immediate in outcomes.values():
+                    try:
+                        # A selection note remains visible after recovery. Clear
+                        # once, including after a restart, not on every scan.
+                        if reason:
+                            self.cleared_replacements.discard(job["id"])
+                        elif job["id"] in self.cleared_replacements:
+                            continue
+                        self.alerts.replacement(job, reason, immediate=immediate)
+                        if not reason:
+                            self.cleared_replacements.add(job["id"])
+                    except Exception:
+                        pass
 
-    def _scan(self, sub, site, qb):
+    def _scan(self, sub, site, qb, outcomes):
         media = json.loads(sub["media_json"])
         # Episodes deduplicate across subscriptions. Only jobs reserved by
         # this subscription can be retried, renamed or replaced by this scan.
@@ -816,22 +857,35 @@ class Tracker:
         unavailable = set()
         errors, temporary_errors = [], []
 
+        def resume(job):
+            result = self.continue_replacement(job, sub, qb)
+            if result is not None:
+                outcomes[job["id"]] = (job, *result)
+
         # Resume interrupted swaps before issuing any new torrent for the episode.
         replacing = self.store.rows("SELECT j.*" + owned + " AND j.replacement_json!=''", owner_id)
         for job in replacing:
             try:
-                self.continue_replacement(job, sub, qb)
+                resume(job)
             except Problem as exc:
                 self.replacement_note(job["id"], f"更换暂未完成：{exc}；下次检查继续")
+                outcomes[job["id"]] = (job, "多次未能完成换源，请检查下载器", False)
 
         def dispatch(job):
             nonlocal completed, waiting
             try:
                 if self.deliver(job, site, qb, sub):
                     completed += 1
+                    if job["prepare_new"]:
+                        reason = None if job["state"] == "sent" else "替代任务归属无法确认，请检查下载器"
+                        outcomes[job["id"]] = (job, reason, True)
                 else:
                     waiting += 1
+                    if job["prepare_new"]:
+                        outcomes[job["id"]] = (job, "多次未能确认替代任务启动，请检查下载器", False)
             except Problem as exc:
+                if job["prepare_new"]:
+                    outcomes[job["id"]] = (job, "替代任务未能启动，请检查下载器", isinstance(exc, guard.UnsafeReplacement))
                 if exc.code in ("not_found", "gone", "permission_denied", "scope_mismatch") and not job["prepare_new"]:
                     # find() already confirmed the downloader had no matching task.
                     if exc.code != "scope_mismatch" or job["label"].isdecimal():
@@ -1156,6 +1210,7 @@ class Tracker:
             nums = self.store.rows("SELECT n FROM episodes WHERE job_id=?", (job["id"],))
             if len(nums) != 1:
                 continue
+            replacing_now = False
             try:
                 current = qb.find(job["hash"])
                 if (current and not job.get("name_checked") and current.get("progress") == 1
@@ -1174,12 +1229,18 @@ class Tracker:
                             and type(last) in (int, float) and last > 0 and time.time() - last >= 1800)
                 slow = False if no_seeds else self.observe_slow(job, current, qb)
                 if not no_seeds and not slow:
+                    if (job.get("selection_note") and
+                            (progress == 1 or (current.get("state") in ("downloading", "forcedDL") and
+                                               type(current.get("dlspeed")) is int and current["dlspeed"] > 0))):
+                        outcomes[job["id"]] = (job, None, True)
                     if str(job.get("selection_note") or "").startswith("下载持续偏慢，暂无"):
                         self.replacement_note(job["id"], "")
                     continue
+                replacing_now = True
                 count, last_switch, tried = switch_history(job)
                 if count >= MAX_SWITCHES:
                     self.replacement_note(job["id"], "本集自动换源已达两次上限，请手动检查下载任务")
+                    outcomes[job["id"]] = (job, "已到自动换源次数上限，请手动检查下载任务", True)
                     continue
                 if last_switch and time.time() - last_switch < SWITCH_COOLDOWN:
                     continue
@@ -1190,6 +1251,7 @@ class Tracker:
                 # A manually added pack can already include this episode. Never add a third copy.
                 if owners.get(episode, set()) - {job["hash"]}:
                     self.replacement_note(job["id"], "下载器已有其他任务包含此集；为避免重复，未自动更换")
+                    outcomes[job["id"]] = (job, "其他任务已包含本集，请核对下载任务", True)
                     continue
                 options = [release for covered, release in quality_candidates
                            if covered == {episode} and (seed_count(release) or 0) > 0
@@ -1226,15 +1288,19 @@ class Tracker:
                                                        -seed_count(release), release["id"]))
                 for candidate in options:
                     if self.plan_replacement(job, candidate, site, qb, reason):
-                        self.continue_replacement(job, sub, qb)
+                        resume(job)
                         fresh = self.store.rows("SELECT * FROM jobs WHERE id=?", (job["id"],))[0]
                         if fresh["state"] == "pending" and self.active(sub):
                             dispatch(fresh)
                         break
             except guard.UnsafeReplacement as exc:
                 self.replacement_note(job["id"], str(exc))
+                if replacing_now and job["id"] not in outcomes:
+                    outcomes[job["id"]] = (job, "安全核验未通过，请检查下载任务和文件", True)
             except Problem as exc:
                 self.replacement_note(job["id"], f"自动重选暂未完成：{exc}；下次检查继续")
+                if replacing_now and job["id"] not in outcomes:
+                    outcomes[job["id"]] = (job, "多次未能完成换源，请检查下载记录", False)
         # Keep the preferred group when seed availability is comparable; otherwise
         # favor the better seeded option without claiming it guarantees speed.
         peak_seeds = {}

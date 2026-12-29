@@ -1,0 +1,25 @@
+name: wxpush
+services:
+  wxpush:
+    image: ghcr.io/frankiejun/wxpush@sha256:287f7328f6da9b64d54988dc6356feece8d07d9c7cac52cc2f2d3ad5641a22ba
+    restart: unless-stopped
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command: ["node", "--env-file-if-exists=/run/wxpush/wxpush.env", "/app/runtime/server.mjs"]
+    volumes:
+      - ./config:/run/wxpush:ro
+    networks:
+      - cola
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3939/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  cola:
+    external: true
+    name: cola-follow_default
