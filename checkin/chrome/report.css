@@ -1,0 +1,36 @@
+:root {color-scheme:light; font:15px/1.5 system-ui,sans-serif; color:#31302e; background:white}
+body {margin:0}
+main {max-width:680px; margin:auto; padding:clamp(24px,8vw,88px) 22px}
+header,li {display:flex; align-items:center; justify-content:space-between; gap:12px}
+header {border-bottom:1px solid #e6e6e6; padding-bottom:16px; font-size:14px; color:#615d59}
+strong {color:black; font-size:20px; letter-spacing:-.5px}
+h1 {font-size:clamp(28px,5vw,40px); color:black; margin:36px 0 6px; letter-spacing:-1px}
+p,footer {color:#615d59; margin:0}
+ul {margin:24px 0; list-style:none; padding:0}
+li {min-height:58px; border-bottom:1px solid #e6e6e6; font-weight:600}
+li span {font-size:14px; font-weight:400; text-align:right; color:#615d59}
+li[data-result=good] span {color:#006b4f}
+li[data-result=wait] span {color:#0075de}
+li[data-result=warn] span {color:#953e00}
+footer {font-size:13px}
+:root {background:#f6f5f4;--wa-color-brand-fill-loud:#0075de}
+main {max-width:900px;padding:32px 16px}
+h1 {font-size:32px;margin-top:26px}
+.actions {display:flex;gap:10px;flex-wrap:wrap;margin:20px 0 10px}
+wa-button::part(base),wa-input::part(base),wa-checkbox::part(base) {min-height:44px;align-items:center}
+wa-button::part(base) {border-radius:8px}
+wa-input::part(base) {border-radius:4px}
+ul {background:white;border:1px solid #e6e6e6;border-radius:12px;padding:0 20px;margin:16px 0}
+li {display:grid;grid-template-columns:155px 145px 145px 1fr;gap:12px;padding:6px 0}
+li:last-child {border-bottom:none}
+small {font-weight:400;color:#615d59}
+@media(max-width:840px) {
+  li {grid-template-columns:minmax(0,1fr) 136px;padding:14px 0;gap:6px}
+  li wa-input {grid-row:1;grid-column:2}
+  li small,li span {grid-column:1/-1;text-align:left}
+  ul {padding:0 12px}
+}
+@media(max-width:380px) {
+  li {grid-template-columns:1fr}
+  li wa-input {grid-row:auto;grid-column:auto}
+}

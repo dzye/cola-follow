@@ -274,6 +274,7 @@ class Tracker:
     def __init__(self, store, site_factory=Cola, qb_factory=QB):
         self.store = store
         self.alerts = None
+        self.multisite = None
         self.cleared_replacements = set()
         self.cleanup = Cleanup(store, qb_factory)
         self.scanning = set()
@@ -281,6 +282,7 @@ class Tracker:
         self.qb_factory = qb_factory
         self.wake = threading.Event()
         self.status_lock = threading.Lock()
+        self.rss_due = set()
         self.running = False
         self.next_check = None
         self.details = {}
@@ -342,37 +344,58 @@ class Tracker:
                 threading.Thread(target=refresh, daemon=True, name="cola-qb-status").start()
             return dict(self.download_cache), self.download_checked, self.download_failed
 
+    def rss_match(self, ids):
+        with self.status_lock:
+            self.rss_due.update(ids)
+
     def run_forever(self):
+        deadline = 0
         while True:
-            self.wake.clear()
+            with self.status_lock:
+                full = self.wake.is_set() or time.monotonic() >= deadline
+                if full:
+                    self.wake.clear()
+                ids, self.rss_due = self.rss_due, set()
+            if not full and not ids:
+                self.wake.wait(max(0, min(5, deadline - time.monotonic())))
+                continue
             with self.status_lock:
                 self.running, self.next_check = True, None
             config = {}
             try:
                 config = self.store.config()
                 if config:
-                    self.cycle(config)
+                    self.cycle(config, only=None if full else ids)
             except Exception as exc:
                 # No request URLs, credentials or torrent contents belong in logs.
                 print(f"检查调度失败（{type(exc).__name__}）", flush=True)
-            delay = (config.get("interval", 15) * 60)
+            # RSS checks must not advance other subscriptions or postpone the regular scan.
+            if full:
+                deadline = time.monotonic() + config.get("interval", 15) * 60
             with self.status_lock:
-                self.running, self.next_check = False, time.time() + delay if config else None
-            self.wake.wait(delay)
+                self.running = False
+                self.next_check = time.time() + max(0, deadline - time.monotonic()) if config else None
 
-    def cycle(self, config):
-        site = self.site_factory(config["api_key"])
+    def cycle(self, config, *, only=None):
+        site = self.site_factory(config["api_key"]) if config.get("api_key") else None
         qb = self.qb_factory(config)
         subs = self.store.rows("SELECT * FROM subscriptions WHERE active=1 AND removed=0 ORDER BY checked IS NOT NULL,checked,id")
+        if self.multisite and only is None:
+            self.multisite.recover_manual(qb)
+        limited = False
         for sub in subs:
+            if only is not None and (not sub["multi"] or sub["id"] not in only):
+                continue
+            if limited and not sub["multi"]:
+                continue
             try:
                 self.scan(sub, site, qb, config=config)
             except Problem as exc:
                 retryable = exc.code in ("colapt_network", "network_transient", "rate_limited")
                 message = f"{exc} · 下次检查将自动重试" if retryable else str(exc)
                 self.store.note(sub["id"], message, True, retryable=retryable)
-                if exc.code == "rate_limited":
-                    break
+                if exc.code == "rate_limited" and not sub["multi"]:
+                    limited = True
             except Exception as exc:
                 self.store.note(sub["id"], f"检查未完成（{type(exc).__name__}），下次将重试", True)
         # Clients also see failures handled locally during a pack or swap. Count
@@ -545,6 +568,8 @@ class Tracker:
         return slow
 
     def plan_replacement(self, job, candidate, site, qb, reason="no_seeds"):
+        if job.get("multi"):
+            return False
         """Verify the alternative before stopping the original; persist each later step."""
         target_hash = info_hash(candidate.get("info_hash"))
         if not target_hash or target_hash == job["hash"] or qb.find(target_hash):
@@ -725,6 +750,8 @@ class Tracker:
         return current and current["active"]
 
     def deliver(self, job, site, qb, sub):
+        if job.get("multi"):
+            raise Problem("多站任务不能通过单站编号重新取种")
         health = speed_history(job)
         proof = health.get("owner", {})
         if not isinstance(proof, dict):
@@ -835,7 +862,14 @@ class Tracker:
         # scan. Report only the final outcome, outside the scanner's locks.
         outcomes = {}
         try:
-            self._scan(sub, site, qb, outcomes)
+            if sub.get("multi"):
+                if not self.multisite:
+                    raise Problem("多站追更服务未就绪")
+                self.multisite.scan(sub, qb, config or self.store.config())
+            elif site is None:
+                raise Problem("单站追更缺少 COLAPT API Key，请配置或启用多站追更")
+            else:
+                self._scan(sub, site, qb, outcomes)
         finally:
             with self.cleanup.lock:
                 self.scanning.discard(sid)
@@ -858,7 +892,7 @@ class Tracker:
         media = json.loads(sub["media_json"])
         # Episodes deduplicate across subscriptions. Only jobs reserved by
         # this subscription can be retried, renamed or replaced by this scan.
-        owned = " FROM jobs j JOIN cleanup_files c ON c.job_id=j.id WHERE c.subscription_id=?"
+        owned = " FROM jobs j JOIN cleanup_files c ON c.job_id=j.id WHERE c.subscription_id=? AND j.multi=0"
         owner_id = (sub["id"],)
         start_mode = sub.get("start_mode", "legacy")
         start = sub["start_ep"]
@@ -1038,7 +1072,8 @@ class Tracker:
         rejected_ids, rejected_hashes, retry_numbers = {}, {}, set()
         for bad in self.store.rejected(sub["id"]):
             retry_numbers.add(bad["n"])
-            rejected_ids.setdefault(bad["torrent_id"], set()).add(bad["n"])
+            if bad["source_site"] == "cola":
+                rejected_ids.setdefault(bad["torrent_id"], set()).add(bad["n"])
             value = info_hash(bad["hash"])
             rejected_hashes.setdefault(value, set()).add(bad["n"])
             task = (inventory or {}).get(value, {})

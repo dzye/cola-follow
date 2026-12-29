@@ -221,7 +221,7 @@ async function api(route, data) {
   return value;
 }
 
-function switchView(name) {
+function switchView(name, sourceTarget) {
   view = name;
   closeMobileNav(true);
   for (const section of mainViews) {
@@ -230,7 +230,7 @@ function switchView(name) {
     if (section === name) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  if (name === "sources") sources.load();
+  if (name === "sources") sources.load(sourceTarget);
   if (name === "seeding") seeding.load();
   if (name === "settings") {
     if (!settingsDirty) fillSettings();
@@ -239,6 +239,17 @@ function switchView(name) {
   }
   if (name === "parameters") drawDirectories();
   window.scrollTo(0, 0);
+}
+
+function openSourcesAfterClose(modal, target) {
+  // Until the close animation finishes, the document is still inert.
+  const closed = event => {
+    if (event.target !== modal) return;
+    modal.removeEventListener("wa-after-hide", closed);
+    if (dashboard) switchView("sources",target);
+  };
+  modal.addEventListener("wa-after-hide", closed);
+  modal.open = false;
 }
 
 function closeMobileNav(restoreFocus = false) {
@@ -294,7 +305,7 @@ function fillSettings() {
   for (const k of ["qb_url", "qb_user", "save_path", "interval"]) settingsForm.elements[k].value = cfg[k];
   for (const k of ["api_key", "qb_pass"]) settingsForm.elements[k].value = "";
   settingsForm.elements.api_key.placeholder = cfg.has_key ? "已保存，留空沿用" : "填写站点签发的密钥";
-  settingsForm.elements.api_key.required = !cfg.has_key;
+  settingsForm.elements.api_key.required = false;
   settingsForm.elements.qb_pass.placeholder = cfg.has_pass ? "同一地址与用户名可留空沿用" : "";
   formMessage("settings-msg", "");
   settingsDirty = false;
@@ -1201,7 +1212,7 @@ function subscriptionView(id) {
     setRowText(title, sub.title);
     setRowText(season, "第 " + sub.season + " 季");
     const note = sub.quality_warning || (sub.failed || !sub.checked ? sub.note : timeLabel(sub.checked) + " 检查");
-    setRowText(summary, [downloadedLabel(sub), resolutionLabel(sub.locked_resolution),
+    setRowText(summary, [sub.multi && "多站追更", downloadedLabel(sub), resolutionLabel(sub.locked_resolution),
       !move && note].filter(Boolean).join(" · "));
     setRowText(moveStatus, move ? "已核对 " + move.done + " / " + move.total + " 个任务" + (failed ? " · 详见迁移信息" : "") : "");
     moveStatus.classList.toggle("failed", failed);
@@ -1225,6 +1236,10 @@ const downloadStates = {complete: "已完成", downloading: "下载中", no_seed
   error: "下载异常", missing: "下载器中未找到", unknown: "状态待确认"};
 
 function downloadStatus(job) {
+  if (job.state === "superseded" || job.state === "cancelled") {
+    return {download: null, terminal: true, archived: true, issue: false, pending: false, percent: "", speed: "",
+      state: job.state === "superseded" ? "已跨站换源" : "换源已取消"};
+  }
   const cleanupState = job.cleanup?.state;
   const terminal = ["deleted", "deleting", "unverified"].includes(cleanupState);
   const download = terminal ? null : job.download;
@@ -1239,8 +1254,12 @@ function downloadStatus(job) {
   return {download, terminal, issue, pending, percent, speed, state: state || "状态待确认"};
 }
 
+function manualKind(job) {
+  return {music:"音乐",private:"独立分组",tv:"电视剧",anime:"动画",movie:"电影"}[job.source_kind] || "电影";
+}
+
 function jobEpisode(job) {
-  if (job.source === "manual") return ["电影", job.year, job.resolution, fileSize(job.size_bytes)].filter(Boolean).join(" · ");
+  if (job.source === "manual") return [manualKind(job), job.year, job.resolution, fileSize(job.size_bytes)].filter(Boolean).join(" · ");
   return "第 " + job.season + " 季 · 第 " + job.label + " 集";
 }
 
@@ -1283,7 +1302,7 @@ function downloadView(id) {
     }
     setRowText(title, job.title);
     const source = job.source === "manual" ? "手动下载" : "订阅下载";
-    setRowText(episode, source + " · " + jobEpisode(job) + (job.pack ? " · 合集选集" : ""));
+    setRowText(episode, [source, job.source_label, jobEpisode(job)].filter(Boolean).join(" · ") + (job.pack ? " · 合集选集" : ""));
     setRowText(stamp, timeLabel(job.updated));
     line.hidden = !percent;
     if (percent) {
@@ -1313,6 +1332,10 @@ function detailField(label, text, className = "detail-short") {
   return value;
 }
 
+function lastCheck(sub) {
+  return [sub.checked && cleanupTime(sub.checked), sub.note].filter(Boolean).join(" · ");
+}
+
 function subscriptionDetails(sub) {
   const {move, cleanup} = sub;
   const start = sub.start_ep === null ? "正在核对起始集" : "从第 " + sub.start_ep + " 集起";
@@ -1323,12 +1346,17 @@ function subscriptionDetails(sub) {
   byId("details-title").textContent = sub.title + " · 第 " + sub.season + " 季";
   detailField("状态", subscriptionStatus(sub)[0]);
   activeDetails.downloadField = detailField("下载情况", downloadedLabel(sub, true));
+  const sourcesButton = makeButton("配置选源","sub-action source-link","plain");
+  sourcesButton.onclick = () => {
+    openSourcesAfterClose(detailsDialog,{subscription:String(sub.id),tracking:true});
+  };
+  detailField("追更方式",node("span", sub.multi ? "多站追更与补缺" : "COLAPT 单站", "cleanup-info"),"detail-rule").prepend(sourcesButton);
   detailField("追更起点", [startModes[sub.start_mode]?.label, start].filter(Boolean).join(" · "));
   detailField("清晰度", quality);
-  detailField("发布组", sub.preferred_group ? "优先 " + sub.preferred_group : "优先同一发布组");
+  if (!sub.multi) detailField("发布组", sub.preferred_group ? "优先 " + sub.preferred_group : "优先同一发布组");
   detailField("清晰度提示", sub.quality_warning, "cleanup-issue");
   detailField(move ? "原目录" : "保存目录", sub.save_path, "path");
-  detailField("最近检查", [sub.checked && cleanupTime(sub.checked), sub.note].filter(Boolean).join(" · "), "detail-note");
+  activeDetails.checkField = detailField("最近检查", lastCheck(sub), "detail-note");
   if (move) {
     detailField("迁移至", move.save_path, "path");
     const scope = moveScopeSummary(move);
@@ -1352,7 +1380,9 @@ function subscriptionDetails(sub) {
       if (plan.isConnected) plan.textContent += " · 暂时无法获取到期计划";
     });
   }
-  detailField("换源规则", "单集无做种或持续低速时会自动查找其他版本。已完成、排队或手动停止的任务不会更换。", "detail-note");
+  detailField("换源规则", sub.multi
+    ? "可在「多站选源 → 站点管理」设置停滞时长、连续检测次数、换源上限和冷却时间。仅新建的自动任务持续无连接且从未传输时，才会按优先级尝试跨站换源。手动添加、已暂停或保种要求不明的任务不会自动切换。"
+    : "单集无做种或持续低速时会自动查找其他版本。已完成、排队或手动停止的任务不会更换。", "detail-note");
   const migrate = subButton(sub.id, "move", "迁移目录");
   const remove = subButton(sub.id, "remove", "移除订阅");
   migrate.disabled = movingId() != null || fixedMoveScope(move);
@@ -1362,17 +1392,18 @@ function subscriptionDetails(sub) {
 }
 
 function downloadDetails(job) {
-  const {download, state, percent, speed, terminal} = downloadStatus(job);
+  const {download, state, percent, speed, terminal, archived} = downloadStatus(job);
   const moving = !!job.subscription?.moving;
   byId("details-title").textContent = jobTitle(job);
-  detailField("下载状态", [state, percent && percent + "%", speed, job.download_stale && "下载器未响应，显示上次查询结果"].filter(Boolean).join(" · "));
+  detailField("下载状态", [state, percent && percent + "%", speed, !terminal && job.download_stale && "下载器未响应，显示上次查询结果"].filter(Boolean).join(" · "));
   detailField("创建时间", job.created && cleanupTime(job.created));
   detailField("任务更新", cleanupTime(job.updated));
   detailField("进度查询", download && job.download_checked && cleanupTime(job.download_checked));
+  detailField("来源站点", job.source_label);
   detailField("资源名称", job.release_name, "release");
-  detailField("视频文件", job.pack?.name || download?.filename || job.cleanup?.filename, "path");
+  detailField(job.source_kind === "music" ? "音频文件" : "视频文件", job.pack?.name || download?.filename || job.cleanup?.filename, "path");
   if (job.source === "manual") {
-    detailField("下载来源", "手动下载 · 电影");
+    detailField("下载来源", "手动下载 · " + manualKind(job));
     detailField("资源版本", [job.resolution, job.release_source, fileSize(job.size_bytes)].filter(Boolean).join(" · "));
     detailField("确认完成", job.completed && cleanupTime(job.completed));
     detailField("保存目录", job.actual_path || job.save_path, "path");
@@ -1382,17 +1413,19 @@ function downloadDetails(job) {
     detailField("文件管理", "由 qBittorrent 管理下载和做种。可乐追剧不会自动换源或清理此任务。", "detail-note");
     return;
   }
-  if (job.pack) {
+  if (job.multi) {
+    detailField("保种保护", "站点义务待核实，保留此任务和文件，不自动清理。", "detail-note");
+  } else if (job.pack) {
     detailField("合集选集", job.cleanup?.protected_pack ? "包含标为错误资源的集数，保留原合集并暂停自动清理。" :
       job.cleanup?.detached ? "已停止做种，合集任务已移除。其他集按各自规则管理。" :
       "按集记录进度和到期时间。等已选集全部完成后才能清理，首次清理会停止整个合集做种。", "detail-note");
   }
   detailField(moving && !terminal && job.state === "sent" ? "迁移前目录" : "保存目录", job.actual_path || job.save_path, "path");
   detailField("订阅指定目录", job.actual_path && job.actual_path !== job.save_path && job.save_path, "path");
-  detailField("选源说明", !terminal && job.selection_note, "detail-note");
+  detailField("选源说明", (!terminal || archived) && job.selection_note, "detail-note");
   detailField("文件整理", !terminal && job.layout_warning, "cleanup-issue");
   const cleanup = byId("details-cleanup");
-  if (job.cleanup) {
+  if (job.cleanup && !archived) {
     cleanup.append(node("h4", "单集管理"));
     cleanupView(cleanup, true)(job, moving);
   }
@@ -1551,7 +1584,20 @@ for (const button of sourceButtons) button.onclick = () => {
   selectSource(button.dataset.source);
   lists.history.load(1);
 };
-const sources = initSources({byId, node, makeButton, api, notify, confirmAction});
+const sources = initSources({
+  byId, node, makeButton, api, notify, confirmAction, openFolders, setupDirectoryPicker,
+  seriesFolderName, seriesFolderPath, refreshAfterSave
+});
+byId("movie-sources").onclick = () => {
+  const title = byId("movie-mode").value === "title";
+  const quality = byId("movie-resolution").value;
+  switchView("sources", {kind:"movie", query:title ? byId("movie-query").value : "",
+    year:byId("movie-year").value, quality:quality === "all" ? "any" : quality});
+  if (!title) notify("多站搜索使用片名，请填写作品名。");
+};
+byId("subscribe-sources").onclick = () => {
+  openSourcesAfterClose(dialog,{kind:"tv",query:byId("query").value,tracking:true});
+};
 const seeding = initSeeding({byId, node, api, confirmAction});
 byId("seed-notice").onclick = () => switchView("seeding");
 const movies = initMovies({
@@ -1571,7 +1617,7 @@ const staleWarning = warningMessage("下载器暂未响应。进度和速度来�
 
 function drawDashboard(poll = false) {
   const d = dashboard;
-  const schedule = !d.configured ? "请先配置站点与下载器。" : d.running ? "正在检查订阅…" :
+  const schedule = !d.configured ? "请先配置下载器。" : d.running ? "正在检查订阅…" :
     "每 " + d.settings.interval + " 分钟检查" + (d.next_check ? " · 下次 " + timeLabel(d.next_check) : "");
   setRowText(byId("schedule"), schedule);
   byId("seed-notice").hidden = !d.seeding_notice;
@@ -1585,8 +1631,10 @@ function drawDashboard(poll = false) {
   if (detailsDialog.open) {
     // Keep focus, scroll position and the existing cleanup forecast during progress checks.
     const sub = poll && activeDetails?.downloadField && d.subscriptions.find(s => s.id === activeDetails.id);
-    if (sub) setRowText(activeDetails.downloadField, downloadedLabel(sub, true));
-    else drawDetails();
+    if (sub) {
+      setRowText(activeDetails.downloadField, downloadedLabel(sub, true));
+      if (activeDetails.checkField) setRowText(activeDetails.checkField, lastCheck(sub));
+    } else drawDetails();
   }
   if (d.history.some((job) => job.download_stale)) {
     if (!staleWarning.isConnected) byId("history").prepend(staleWarning);
@@ -1675,7 +1723,7 @@ function setupDirectoryPicker(picker, input, folder, initialPath = "") {
     const option = [...picker.querySelectorAll("wa-option")].find((candidate) => candidate.value === picker.value);
     if (!option) return;
     if (option.value === "__custom__") input.focus();
-    else input.value = seriesFolderPath(option.dataset.path, folder);
+    else input.value = seriesFolderPath(option.dataset.path, picker.dataset.folder);
     if (input === subForm.elements.save_path) newCleanup.update();
   };
   input.oninput = () => {
@@ -1695,6 +1743,7 @@ async function openFolders(input, start = dashboard.folder_start) {
   const settingStart = input === null;
   const movie = input === byId("movie-path") && input?.dataset.folder;
   const picker = input === movePath ? byId("move-picker") :
+    input === byId("src-path") ? byId("src-parent") :
     input === subForm.elements.save_path ? byId("directory-picker") : null;
   const enabled = dashboard.folder_browsing;
   folderDialog.setAttribute("label", !enabled ? "配置 NAS 目录浏览" : settingStart ? "选择 NAS 浏览起点" : "选择 NAS 文件夹");
@@ -1998,7 +2047,7 @@ settingsForm.onsubmit = async (event) => {
   if (button.disabled) return;
   const data = Object.fromEntries(new FormData(settingsForm));
   settingsForm.inert = button.disabled = true;
-  formMessage("settings-msg", "正在验证站点和下载器…");
+  formMessage("settings-msg", "正在验证连接…");
   try {
     const response = await api("settings", data);
     settingsForm.elements.api_key.value = settingsForm.elements.qb_pass.value = "";

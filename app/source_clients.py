@@ -90,11 +90,15 @@ def torznab(channel):
                         free=attrs.get("downloadvolumefactor") in ("0", "0.0"))
 
 
+def nexus_cost(promo):
+    return {"0": "免费", "0.0": "免费", "0.5": "50% 计费", "0.3": "30% 计费",
+            "1": "正常计费", "1.0": "正常计费"}.get(str(promo), "")
+
+
 def nexus(site, rows, registry=DEFAULT):
     for x in rows:
         promo = (x.get("promotion_info") or {}).get("down_multiplier")
-        cost = {"0": "免费", "0.0": "免费", "0.5": "50% 计费", "0.3": "30% 计费",
-                "1": "正常计费", "1.0": "正常计费"}.get(str(promo), "")
+        cost = nexus_cost(promo)
         yield Candidate(str(x["id"]), clean(x["name"]), seed_count(x), clean(x.get("small_descr")),
                         category(site, x, registry), free=None if promo is None else str(promo) in ("0", "0.0"), cost=cost,
                         digest=x.get("hash") or "", size=int(x.get("size") or 0), count=int(x.get("numfiles") or 0),

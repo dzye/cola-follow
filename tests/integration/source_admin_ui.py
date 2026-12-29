@@ -16,6 +16,11 @@ def check(root, browser):
     app = Application(Store(root), "offline", qb_factory=qb)
     app.sources.settings.baseline = root / "empty"
     app.sources.catalogs.get = Mock(return_value=b'{"ret":0,"data":{"data":[],"meta":{"last_page":1}}}')
+    for n, state in enumerate(("superseded", "cancelled"), 1):
+        app.store.write("""INSERT INTO jobs(media_id,season,torrent_id,title,release_name,label,hash,
+                            save_path,created,updated,state,multi,source_site,selection_note)
+                            VALUES('series',1,?,'剧名','版本',?,?,'/test',1,1,?,1,'bao','保留原任务和文件')""",
+                        (n, str(n), str(n) * 40, state))
     with ColaServer(("127.0.0.1", 0), Handler) as server:
         server.application = app
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -33,6 +38,26 @@ def check(root, browser):
             loc("#nav-sources").click()
             loc("#src-toggle").click()
             expect(loc("#src-sites > .src-line")).to_have_count(8)
+            limits = {
+                "stall_minutes": (60, 0, 1440),
+                "stall_checks": (3, 2, 100),
+                "switch_limit": (2, 1, 63),
+                "switch_cooldown_hours": (6, 0, 720),
+            }
+            fields = {key: loc("#src-" + key.replace("_", "-") + " input") for key in limits}
+            for key, (default, low, high) in limits.items():
+                field = fields[key]
+                expect(field).to_have_value(str(default))
+                for bad in (low - 1, high + 1, low + .5, ""):
+                    field.fill(str(bad))
+                    loc("#src-save").click()
+                    expect(loc("#src-message")).to_contain_text(f"{low} 至 {high} 的整数")
+                field.fill(str(low))
+            loc("#src-save").click()
+            expect(loc("#src-message")).to_contain_text("已保存")
+            for key, field in fields.items():
+                expect(field).to_have_value(str(limits[key][1]))
+            expect(loc('.notification-events wa-checkbox[value="replacement_failed"]')).to_contain_text("达到上限")
             loc("#src-add").click()
             for k,v in dict(id="demo",domain="pt.example.org",label="示例站",tv="402",anime="405,412",
                             rule="按站规保种",minutes="35").items():
@@ -41,6 +66,9 @@ def check(root, browser):
                 page.set_viewport_size({"width":width,"height":900})
                 loc("#src-definition").scroll_into_view_if_needed()
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+                columns = loc(".src-stall").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
+                assert columns == {1280: 4, 801: 2, 390: 1, 320: 1}[width], width
+                assert all(field.bounding_box()["height"] >= 44 for field in fields.values()), width
                 if os.environ.get("SITE_SHOTS"):
                     page.screenshot(animations="disabled", path=str(Path(os.environ["SITE_SHOTS"]) / f"站点管理-{width}.png"))
             loc(".src-apply").tap()
@@ -79,13 +107,38 @@ def check(root, browser):
             page.reload(wait_until="networkidle")
             loc("#nav-sources").click()
             loc("#src-toggle").click()
+            for key, field in fields.items():
+                expect(field).to_have_value(str(limits[key][1]))
+                field.fill(str(limits[key][2]))
+            loc("#src-save").click()
+            expect(loc("#src-message")).to_contain_text("已保存")
+            saved = app.sources.settings.snapshot()[0]
+            assert all(saved[key] == bounds[2] for key, bounds in limits.items())
+            page.reload(wait_until="networkidle")
+            loc("#nav-sources").click()
+            loc("#src-toggle").click()
+            for key, field in fields.items():
+                expect(field).to_have_value(str(limits[key][2]))
             expect(rows.first).to_contain_text("示例站")
             row.locator(".src-define").click()
             expect(loc("#src-def-minutes input")).to_have_value("35")
             expect(loc("#src-def-domain input")).to_be_disabled()
+            loc("#nav-downloads").click()
+            for n, state in enumerate(("已跨站换源", "换源已取消"), 1):
+                record = loc(f'#history [data-job-id="{n}"]')
+                expect(record).to_contain_text(state)
+                record.locator("[data-job-action=details]").click()
+                expect(loc("#details-fields")).to_contain_text("保留原任务和文件")
+                expect(loc("#details-cleanup wa-button")).to_have_count(0)
+                loc("#details-close").click()
+                expect(loc("#details-dialog dialog[open]")).to_have_count(0)
+            loc("#history-query input").fill("S01E02")
+            loc("#history-query input").press("Enter")
+            expect(loc("#history .record")).to_have_count(1)
+            expect(loc("#history")).to_contain_text("换源已取消")
             assert not errors, errors
             qb.assert_not_called()
-            print("PASS add, credentials, automatic check, sorting, export/import, persistence and responsive layout")
+            print("PASS site management, stall settings, persistence, layout, archived history and detail")
         finally:
             if errors:
                 print(errors)

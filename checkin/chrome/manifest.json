@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Cola 签到",
+  "version": "0.2.0",
+  "minimum_chrome_version": "122",
+  "description": "按站设置时间，使用本机已登录的 Chrome 核对并领取免费奖励。",
+  "permissions": ["scripting", "storage", "alarms"],
+  "host_permissions": [
+    "https://www.colapt.com/*",
+    "https://ptsbao.club/*",
+    "https://pt.novahd.top/*",
+    "https://retrotoon.world/*",
+    "https://bitporn.eu/*",
+    "https://digitalcore.club/*",
+    "https://www.lunacd.cc/*",
+    "https://lemonhd.net/*"
+  ],
+  "background": {"service_worker": "worker.js"},
+  "options_page": "report.html",
+  "action": {"default_title": "管理 Cola 自动签到"}
+}

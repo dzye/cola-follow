@@ -94,6 +94,19 @@ def show(job, cfg, numbers):
     return f"{safe_title(job, cfg, '订阅剧集')} 第{job['season']}季 第{format_episodes(numbers)}集"
 
 
+def switch_limit(db, jobs, count, limit):
+    """Queue one private, per-torrent message in the caller's handoff transaction."""
+    cfg = settings(db)
+    if not cfg["enabled"] or "replacement_failed" not in cfg["events"]:
+        return
+    subject = show(jobs[0], cfg, [job["n"] for job in jobs])
+    if len(subject) > 100:
+        subject = f"{safe_title(jobs[0], cfg, '订阅剧集')} 第{jobs[0]['season']}季 共{len(jobs)}集"
+    enqueue(db, f"replacement_failed:limit:{min(j['id'] for j in jobs)}",
+            subject + " · 自动换源已达上限",
+            f"已跨站换源 {count} 次，上限 {limit} 次。保留当前任务，若仍停滞请检查下载器和站点保种要求。")
+
+
 def movie_subject(job, cfg):
     title = safe_title(job, cfg, "")
     if not title:
@@ -139,7 +152,7 @@ WATCH_MOVIES = """
     SELECT m.id,m.hash,m.title,m.year,m.notify,m.updated,m.downloader,m.tag,m.resolution,m.release_source,m.size_bytes,
            n.movie_id AS job_id,n.hash AS known_hash,n.complete,n.progress,n.since,n.observed,n.stalled
     FROM manual_downloads m LEFT JOIN notification_movies n ON n.movie_id=m.id
-    WHERE m.state='sent' AND m.completed IS NULL AND m.downloader!='' AND m.tag!=''
+    WHERE m.state='sent' AND m.source_kind NOT IN ('music','private') AND m.completed IS NULL AND m.downloader!='' AND m.tag!=''
 """
 
 

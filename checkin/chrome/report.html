@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>自动签到 · Cola</title>
+  <link rel="stylesheet" href="vendor/webawesome/styles/themes/default.css">
+  <link rel="stylesheet" href="report.css">
+  <script src="schedule.js" defer></script>
+  <script src="report.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <header><strong>Cola</strong><span>本机 Chrome · 北京时间</span></header>
+    <h1>自动签到</h1>
+    <p>仅按已保存的计划运行。错过时间后，当天打开 Chrome 会补查一次。已领、需要验证或状态不明时不点击。</p>
+    <div class="actions">
+      <wa-button id="save" appearance="filled" variant="brand" disabled>保存计划</wa-button>
+      <wa-button id="audit" disabled>仅核对八站</wa-button>
+      <wa-button id="manual" disabled>立即签到已开启站点</wa-button>
+    </div>
+    <p id="phase" role="status">正在读取计划…</p>
+    <ul id="results"></ul>
+    <footer>请保持站点已登录，Chrome 能连接配对的飞牛。仅核对也会打开首页，部分站点会自动记为当天登录。COLAPT 每日核对登录，每周只领一次。DigitalCore 只读取登录天数。结果待核对时请查看站内记录，不会重复提交。</footer>
+  </main>
+</body>
+</html>

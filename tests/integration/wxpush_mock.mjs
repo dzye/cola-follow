@@ -15,6 +15,12 @@ globalThis.fetch = async (url, options) => {
   assert.equal(url, 'https://api.weixin.qq.com/cgi-bin/message/template/send?access_token=fake-access');
   assert.equal(body.touser, 'fake-user');
   assert.equal(body.template_id, 'fake-template');
+  if (body.data.title.value.includes('自动换源已达上限')) {
+    assert.equal(body.data.title.value, '订阅剧集 第1季 第4–5集 · 自动换源已达上限');
+    assert.match(body.data.content.value, /已跨站换源 2 次，上限 2 次/);
+    console.log('limit');
+    return Response.json({errcode: 0, errmsg: 'ok', msgid: 1235});
+  }
   assert.equal(body.data.title.value, '可乐追剧 · 测试');
   if (body.data.content.value === '拒收') {
     console.log('rejected');

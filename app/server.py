@@ -28,6 +28,7 @@ from . import retrack
 from .state import Store
 from .source_preview import Preview
 from .source_watch import Watches
+from .source_flow import SourceFlow
 from .refill import Refill
 from .tracker import RESOLUTIONS, Tracker, public_media, search_media
 
@@ -147,6 +148,9 @@ class Application:
         self.watches = Watches(self.sources)
         self.movies = MovieCatalog()
         self.manual = MovieDownloads(store, qb_factory, self.movies)
+        self.flow = self.tracker.multisite = SourceFlow(self.sources, self.tracker, self.manual)
+        self.flow.watch = self.watches
+        self.watches.on_match = self.tracker.rss_match
         self.notifications.reconcile_movies = self.manual.reconcile
         self.cleanup = self.tracker.cleanup
         self.seeding = self.cleanup.seeding
@@ -216,6 +220,7 @@ class Application:
         self.cleanup.dashboard(result)
         current = None
         for job in result["history"]:
+            job["source_label"] = self.sources.settings.registry.sites.get(job["source_site"], (job["source_site"],))[0]
             original = job.pop("downloader")
             if job["source"] == "manual":
                 if config and current is None:
@@ -314,14 +319,15 @@ class Application:
         if old.get("qb_url") == url and old.get("qb_user") == user and not password:
             password = old.get("qb_pass", "")
         key = field(data, "api_key", 2048).strip() or old.get("api_key", "")
-        if not key or not key.isascii() or any(c.isspace() for c in key):
+        if key and (not key.isascii() or any(c.isspace() for c in key)):
             raise Problem("请填写有效的 COLAPT API Key")
         interval = number(data.get("interval"), 1440)
         if not interval or interval < 1:
             raise Problem("检查间隔须为 1 至 1440 分钟")
         config = {"api_key": key, "qb_url": url, "qb_user": user, "qb_pass": password,
                   "interval": interval, "save_path": valid_path(field(data, "save_path", 1024))}
-        self.site_factory(key).page({"view": "torrents", "category": "tv"}, 1, 1)
+        if key:
+            self.site_factory(key).page({"view": "torrents", "category": "tv"}, 1, 1)
         downloader = self.qb_factory(config)
         downloader.login()
         with self.cleanup.lock:
@@ -345,7 +351,7 @@ class Application:
             if current.get("api_key") != key:
                 self.movies.clear()
         self.tracker.wake.set()
-        message = "已验证站点读取与下载器连接，设置已保存"
+        message = "已验证站点读取与下载器连接，设置已保存" if key else "已验证下载器连接，单站模式需配置 COLAPT API Key"
         if refill_reset:
             message += "。下载器地址或账号已变更，自动补种已关闭，请在做种监控重新选择站点"
         if getattr(downloader, "version", (0, 0)) < (5, 0):
@@ -362,7 +368,10 @@ class Application:
         if route == "/api/sources/watch":
             return self.watches.action(data)
         if route.startswith("/api/sources/"):
-            return self.sources.action(route.removeprefix("/api/sources/"), data)
+            op = route.removeprefix("/api/sources/")
+            if op in ("inspect", "subscribe", "follow", "download"):
+                return getattr(self.flow, op)(data)
+            return self.sources.action(op, data)
         if route == "/api/dashboard":
             return self.dashboard(dashboard_pages(data))
         if route == "/api/cleanup":
@@ -388,6 +397,9 @@ class Application:
             raise Problem("请先在连接设置中保存 COLAPT 和 qBittorrent 的信息")
         if route == "/api/move":
             return self.moves.action(data)
+        if route in ("/api/search", "/api/subscribe") or route.startswith("/api/movies/"):
+            if not cfg.get("api_key"):
+                raise Problem("单站目录需要 COLAPT API Key，也可直接使用多站搜索")
         if route == "/api/movies/search":
             return self.movies.search(self.site_factory(cfg["api_key"]), data)
         if route == "/api/movies/versions":
@@ -420,8 +432,13 @@ class Application:
             with self.cleanup.lock:
                 if self.store.moving(sub_id):
                     raise Problem("请先完成该订阅的目录迁移", status=409)
+                if action == "remove" and self.store.rows(
+                        "SELECT 1 FROM source_pending WHERE subscription_id=?", (sub_id,)):
+                    raise Problem("多站任务仍待下载器确认，请先核对")
                 if action in ("pause", "resume"):
-                    self.store.write("UPDATE subscriptions SET active=? WHERE id=?", (action == "resume", sub_id))
+                    with self.store.db() as db:
+                        db.execute("UPDATE subscriptions SET active=? WHERE id=?", (action == "resume", sub_id))
+                        db.execute("UPDATE source_health SET since=NULL,sampled=NULL,streak=0,retry_after=NULL WHERE subscription_id=?", (sub_id,))
                     if action == "resume":
                         self.tracker.wake.set()
                 elif action == "remove":

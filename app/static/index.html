@@ -118,14 +118,14 @@
       </section>
       <section id="sources" hidden>
         <header class="page-head">
-          <div><h1>多站选源</h1><p class="subtitle">监听与补缺只生成候选。可选核验种子元数据，不提交下载。</p></div>
+          <div><h1>多站选源</h1><p class="subtitle">按优先级查找资源。预演不会提交下载，开启多站追更后将自动补缺。</p></div>
           <div class="actions"><wa-button id="src-monitor" appearance="outlined">监听中心</wa-button><wa-button id="src-toggle" appearance="outlined">站点管理</wa-button><wa-button id="src-save" appearance="outlined" disabled>保存方案</wa-button></div>
         </header>
         <p id="src-message" role="status"></p>
         <div id="src-work" hidden>
           <section class="panel" id="src-watches" hidden>
             <div class="section-head"><h2>监听中心</h2><wa-button id="src-refresh" appearance="outlined">刷新状态</wa-button></div>
-            <p class="hint">首次 RSS 仅建立基线。匹配新条目后按站点顺序复查，定时搜索独立补缺。暂停或移除不会改动订阅。</p>
+            <p class="hint">监听仅记录候选。首次读取 RSS 建立基线，新条目可触发已开启多站追更的订阅复查。暂停监听不会暂停追更。</p>
             <div id="src-watch-list"></div>
             <h3>RSS 刷新记录</h3>
             <div id="src-feeds"></div>
@@ -135,9 +135,19 @@
             <div class="actions">
               <wa-button id="src-add" class="primary" appearance="filled" variant="brand">新增站点</wa-button>
               <wa-button id="src-import" appearance="outlined">导入</wa-button>
+              <wa-button id="src-attendance" appearance="outlined">自动签到</wa-button>
               <wa-button id="src-export" appearance="outlined">导出</wa-button>
             </div>
-            <p class="hint">保存凭据后自动验证搜索与 RSS。种子单独核验，签到仅显示 Chrome 扩展支持范围。启停和排序需保存方案。</p>
+            <p class="hint">保存凭据后自动验证搜索与 RSS。种子单独核验。「自动签到」在配对的 Chrome 中按站设置时间，独立于搜索和监听。启停和排序需保存方案。</p>
+            <section class="src-stall" aria-labelledby="src-stall-title">
+              <h3 id="src-stall-title">停滞自动换源</h3>
+              <wa-input id="src-stall-minutes" name="stall_minutes" label="停滞时长（分钟）" type="number" min="0" max="1440" step="1" value="60" required hint="填 0 关闭自动换源"></wa-input>
+              <wa-input id="src-stall-checks" name="stall_checks" label="连续检测次数" type="number" min="2" max="100" step="1" value="3" required hint="2 至 100 次"></wa-input>
+              <wa-input id="src-switch-limit" name="switch_limit" label="最多换源次数" type="number" min="1" max="63" step="1" value="2" required hint="不含首次下载"></wa-input>
+              <wa-input id="src-switch-cooldown-hours" name="switch_cooldown_hours" label="换源冷却（小时）" type="number" min="0" max="720" step="1" value="6" required hint="填 0 不设冷却"></wa-input>
+              <p class="hint">所有多站订阅共用。仅检查追更和补缺新建的自动任务。持续无连接且从未传输，停滞时长和连续检测次数都达标后，才按优先级跨站换源。换源后保留原任务和文件，冷却期内不再换源。</p>
+              <p class="hint">已传输、已暂停、手动添加或保种要求不明的任务不自动切换。达到上限后停止换源。如需提醒，请在「连接设置 → 微信通知」启用「自动换源失败或达到上限」。</p>
+            </section>
             <div id="src-definition"></div>
             <div id="src-sites"></div>
           </div>
@@ -151,6 +161,7 @@
                   <wa-option value="movie">电影</wa-option><wa-option value="music">音乐</wa-option><wa-option value="private">独立分组</wa-option>
                 </wa-select>
                 <wa-input id="src-query" label="作品名或关键词" placeholder="输入中文名或原名" maxlength="160" required></wa-input>
+                <wa-input id="src-canonical" label="统一片名" placeholder="留空沿用作品名" maxlength="160"></wa-input>
                 <wa-input id="src-year" label="年份" maxlength="4" placeholder="不限" inputmode="numeric"></wa-input>
                 <wa-input id="src-season" type="number" label="季号" value="1" min="1" max="999"></wa-input>
                 <wa-input id="src-episodes" label="目标集号" placeholder="例如 2,4-6，留空搜版本"></wa-input>
@@ -165,12 +176,29 @@
                 <wa-button id="src-run" class="primary" type="submit" appearance="filled" variant="brand">开始预演</wa-button>
               </form>
               <p class="hint" id="src-help"></p>
+              <details id="src-tracking">
+                <summary>多站追更与自动补缺</summary>
+                <p class="hint" id="src-tracking-hint"></p>
+                <div id="src-start-fields">
+                  <wa-input id="src-start" type="number" label="起始集（含本集）" value="1" min="1" max="9999" required></wa-input>
+                  <div class="folder-field">
+                    <wa-select id="src-parent" label="父目录"></wa-select>
+                    <wa-button id="src-browse" type="button" appearance="outlined" aria-haspopup="dialog">浏览 NAS</wa-button>
+                  </div>
+                  <wa-input id="src-path" label="最终保存目录" maxlength="1024" required></wa-input>
+                </div>
+                <div class="actions">
+                  <wa-button id="src-track" appearance="outlined" type="button">创建多站订阅</wa-button>
+                  <wa-button id="src-untrack" appearance="plain" type="button" hidden>切回 COLAPT</wa-button>
+                </div>
+                <p id="src-track-error" class="src-error" role="alert"></p>
+              </details>
               <details id="src-new-watch">
                 <summary>用当前条件创建监听</summary>
                 <wa-input id="src-minutes" type="number" label="定时补缺间隔（分钟）" min="15" max="1440" value="60"></wa-input>
                 <wa-checkbox id="src-follow" hidden>自动检查历史缺集和下一集，忽略手填集号</wa-checkbox>
                 <wa-checkbox id="src-inherit">跟随已保存的站点排序</wa-checkbox>
-                <p class="hint">默认固定当前顺序。启用种子核验后，站点可能记录元数据请求。不会下载媒体。</p>
+                <p class="hint">默认固定当前顺序。监听只生成候选，自动下载需另开多站追更。核验种子时站点可能记录请求。</p>
                 <wa-button id="src-create" appearance="outlined">创建并启用监听</wa-button>
                 <p id="src-watch-error" class="src-error" role="alert"></p>
               </details>
@@ -190,7 +218,7 @@
       </section>
       <section id="movies" hidden>
         <header class="page-head">
-          <div><h1>电影下载</h1><p class="subtitle">从 COLAPT 选片，交给 qBittorrent 下载。</p></div>
+          <div><h1>搜索下载</h1><p class="subtitle">从 COLAPT 选片，或按站点优先级搜索并统一命名。</p></div>
           <wa-button id="movie-history" appearance="outlined" type="button">手动下载记录</wa-button>
         </header>
         <div class="panel">
@@ -222,6 +250,10 @@
             </div>
             <wa-button id="movie-clear" appearance="plain" type="button">重置筛选</wa-button>
           </form>
+          <div class="actions" id="movie-multi">
+            <wa-button id="movie-sources" appearance="outlined" type="button">多站搜索</wa-button>
+            <span class="hint">带入片名、年份和清晰度，预演后可逐项确认下载。</span>
+          </div>
           <p id="movie-search-msg" class="hint" role="status"></p>
           <div id="movie-results"></div>
           <nav id="movie-pages" class="pager" aria-label="电影搜索结果翻页" hidden>
@@ -293,8 +325,8 @@
         <div class="settings-layout">
           <form id="settings-form" class="settings-form panel" role="tabpanel" aria-labelledby="tab-connection">
             <fieldset class="site-config"><legend>COLAPT</legend>
-              <wa-input name="api_key" label="API Key" type="password" autocomplete="off" maxlength="2048"></wa-input>
-              <p class="hint">在 COLAPT 的账号设置中创建密钥，勾选 read 和 download。</p>
+              <wa-input name="api_key" label="API Key（可选）" type="password" autocomplete="off" maxlength="2048"></wa-input>
+              <p class="hint">使用 COLAPT 单站搜索或追更时，密钥需要 read 和 download 权限。仅用其他站点可留空。</p>
             </fieldset>
             <fieldset class="downloader-config"><legend>qBittorrent</legend>
               <wa-input name="qb_url" label="WebUI 地址" type="url" placeholder="http://NAS局域网IP:8085" required></wa-input>
@@ -332,7 +364,7 @@
                     <wa-checkbox value="sent">已提交下载</wa-checkbox>
                     <wa-checkbox value="complete">下载完成</wa-checkbox>
                     <wa-checkbox value="stalled">下载停滞</wa-checkbox>
-                    <wa-checkbox value="replacement_failed">自动换源失败</wa-checkbox>
+                    <wa-checkbox value="replacement_failed">自动换源失败或达到上限</wa-checkbox>
                     <wa-checkbox value="site_error">站点连接异常</wa-checkbox>
                     <wa-checkbox value="qb_error">下载器连接异常</wa-checkbox>
                   </div>
@@ -471,6 +503,7 @@
         <wa-input id="query" class="search-input" label="剧名" placeholder="输入中文名或原名" maxlength="160" required></wa-input>
         <wa-button class="primary" appearance="filled" variant="brand" type="submit">搜索</wa-button>
       </form>
+      <wa-button id="subscribe-sources" type="button" appearance="outlined">按剧名创建多站订阅</wa-button>
       <p id="search-msg" class="hint" role="status">从 COLAPT 搜索你要追的电视剧或番剧。</p>
       <div id="results"></div>
       <div class="pager" id="pager" hidden><wa-button id="prev" appearance="outlined" type="button">上一页</wa-button><span id="page-number"></span><wa-button id="next" appearance="outlined" type="button">下一页</wa-button></div>

@@ -81,6 +81,23 @@ CREATE TABLE IF NOT EXISTS source_watches(
     pending TEXT NOT NULL DEFAULT '', checked REAL, summary TEXT NOT NULL DEFAULT '{}',
     revision INTEGER NOT NULL DEFAULT 0
 );
+-- A single, already attempted POST. Only resume by verified ownership and file mapping.
+CREATE TABLE IF NOT EXISTS source_pending(
+    hash TEXT PRIMARY KEY, subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+    tag TEXT NOT NULL UNIQUE, downloader TEXT NOT NULL, manifest TEXT NOT NULL,
+    manual INTEGER NOT NULL, armed INTEGER NOT NULL DEFAULT 0
+);
+-- Created only for automatic deliveries. Historical and explicitly selected
+-- downloads never acquire automatic stop permission by inference.
+CREATE TABLE IF NOT EXISTS source_health(
+    hash TEXT PRIMARY KEY, subscription_id INTEGER NOT NULL REFERENCES subscriptions(id),
+    hr INTEGER, cost TEXT NOT NULL, visited TEXT NOT NULL, previous TEXT NOT NULL,
+    layout TEXT NOT NULL DEFAULT '', transferred INTEGER NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0, switched_at REAL, limit_handled INTEGER NOT NULL DEFAULT 0,
+    since REAL, sampled REAL, bytes INTEGER, revision INTEGER, retry_after REAL
+);
+CREATE INDEX IF NOT EXISTS health_per_sub ON source_health(subscription_id);
+CREATE UNIQUE INDEX IF NOT EXISTS one_successor ON source_health(previous) WHERE previous!='';
 CREATE TABLE IF NOT EXISTS source_feeds(
     site TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, seen TEXT NOT NULL, checked REAL NOT NULL,
     next_poll REAL NOT NULL, ttl INTEGER, count INTEGER, fresh INTEGER, error TEXT NOT NULL DEFAULT ''
@@ -167,12 +184,12 @@ _SUBSCRIPTION_HISTORY = """
     SELECT id,hash,title,season,label,release_name,save_path,actual_path,layout_warning,state,created,updated,
            replacement_json,selection_note,prepare_new,pack_json,'subscription' AS source,
            NULL AS year,NULL AS resolution,NULL AS release_source,NULL AS size_bytes,NULL AS completed,NULL AS notify,
-           NULL AS downloader,NULL AS tag,'' AS message FROM jobs"""
+           NULL AS downloader,NULL AS tag,'' AS message,source_site,source_kind,multi FROM jobs"""
 _MOVIE_HISTORY = """
     SELECT 'movie-'||id AS id,hash,title,NULL AS season,'' AS label,release_name,save_path,actual_path,
            '' AS layout_warning,state,created,updated,'' AS replacement_json,'' AS selection_note,
            0 AS prepare_new,'' AS pack_json,'manual' AS source,year,resolution,release_source,size_bytes,completed,notify,
-           downloader,tag,message FROM manual_downloads"""
+           downloader,tag,message,source_site,source_kind,source_kind!='' AS multi FROM manual_downloads"""
 
 
 def _dashboard_page(db, name, options, metadata, joins, columns, order, total=None):
@@ -205,7 +222,8 @@ def _dashboard_page(db, name, options, metadata, joins, columns, order, total=No
                     args.update(season=int(ep[1]) if ep[1] else None, episode=int(ep[2]))
                     where += """ OR ((:season IS NULL OR j.season=:season) AND (EXISTS(
                                   SELECT 1 FROM episodes e WHERE e.job_id=j.id AND e.n=:episode)
-                                  OR EXISTS(SELECT 1 FROM episode_retries r WHERE r.job_id=j.id AND r.n=:episode)))"""
+                                  OR EXISTS(SELECT 1 FROM episode_retries r WHERE r.job_id=j.id AND r.n=:episode)
+                                  OR (j.state IN ('superseded','cancelled') AND j.label=CAST(:episode AS TEXT))))"""
         if query or total is None:
             total = db.execute(f"SELECT COUNT(*) FROM {source}{where}", args).fetchone()[0]
         pages = max(1, (total + size - 1) // size)
@@ -225,6 +243,25 @@ class Store:
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
+            for table, additions in {
+                "source_health": {"streak": "INTEGER NOT NULL DEFAULT 0", "switched_at": "REAL",
+                                  "limit_handled": "INTEGER NOT NULL DEFAULT 0"},
+                "subscriptions": {"multi":"INTEGER NOT NULL DEFAULT 0", "source_free":"INTEGER NOT NULL DEFAULT 0"},
+                "jobs": {"multi":"INTEGER NOT NULL DEFAULT 0", "source_site":"TEXT NOT NULL DEFAULT 'cola'",
+                         "source_kind":"TEXT NOT NULL DEFAULT ''"},
+                "manual_downloads": {"source_site":"TEXT NOT NULL DEFAULT 'cola'", "source_kind":"TEXT NOT NULL DEFAULT ''",
+                                     "source_layout":"TEXT NOT NULL DEFAULT ''"}
+            }.items():
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for name, column in additions.items():
+                    if name not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {column}")
+                        if table == "source_health" and name == "switched_at":
+                            # Earlier builds wrote a fresh set of jobs on every successful handoff.
+                            # Keep those switches in the budget and use their last confirmation time.
+                            db.execute("""UPDATE source_health SET switched_at=(SELECT max(updated) FROM jobs
+                                          WHERE jobs.hash=source_health.hash AND multi=1)
+                                          WHERE previous!='' AND layout!=''""")
             # Existing subscriptions get the initial preset for FUTURE reservations only.
             # Never attach jobs from removed/recreated subscriptions or imported qB tasks.
             db.execute("""INSERT OR IGNORE INTO cleanup_files(job_id,subscription_id,included,legacy)
@@ -418,7 +455,7 @@ class Store:
                          (media_id, time.time() - 86400))
         return json.loads(rows[0]["media_json"]) if rows else None
 
-    def add_sub(self, media, season, start, resolutions, path, cleanup=None, *, start_mode=None):
+    def add_sub(self, media, season, start, resolutions, path, cleanup=None, *, start_mode=None, multi=False, free=False, active=True, order=None):
         if start_mode is None:
             # Older clients only sent start (null for future, a number for from).
             start_mode = "future" if start is None else "from"
@@ -429,10 +466,18 @@ class Store:
             with self.db() as db:
                 sid = db.execute("""
                     INSERT INTO subscriptions(media_id,title,media_json,season,start_mode,start_ep,resolution,save_path,created,
-                                              resolution_mode,locked_resolution)
-                    VALUES (?,?,?,?,?,?,?,?,?, 'consistent', '')
+                                              resolution_mode,locked_resolution,multi,source_free,active)
+                    VALUES (?,?,?,?,?,?,?,?,?, 'consistent', '',?,?,?)
                 """, (media["media_id"], media["title"], json.dumps(media), season, start_mode, start,
-                      resolution, path, time.time())).lastrowid
+                      resolution, path, time.time(), multi, free, active)).lastrowid
+                if order is not None:
+                    current = db.execute("SELECT value FROM settings WHERE key='source_plan'").fetchone()
+                    plan = json.loads(current[0]) if current else None
+                    if not plan:
+                        raise Problem("请先保存多站方案")
+                    plan["profiles"][str(sid)] = order
+                    plan["revision"] += 1
+                    db.execute("UPDATE settings SET value=? WHERE key='source_plan'", (json.dumps(plan),))
                 policy = cleanup or {"days": 30, "keep": 0, "seed_hours": 0}
                 db.execute("INSERT INTO cleanup_rules(subscription_id,days,keep,seed_hours) VALUES(?,?,?,?)",
                            (sid, policy["days"], policy["keep"], policy["seed_hours"]))
@@ -486,7 +531,7 @@ class Store:
                               moving_id=stats["moving_id"], pagination=metadata)
             subs = _dashboard_page(db, "subscriptions", pages, metadata,
                 "LEFT JOIN subscription_moves m ON m.subscription_id=s.id",
-                """s.id,s.title,s.media_id,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
+                """s.id,s.title,s.media_id,s.multi,s.season,s.start_mode,s.start_ep,s.resolution,s.resolution_mode,
                    s.locked_resolution,s.quality_warning,s.preferred_group,s.save_path,s.active,s.checked,s.note,s.failed,s.retry_count,
                    m.save_path AS target,m.state AS move_state,m.total,m.done,m.message,
                    json_extract(m.plan,'$.retention') AS move_retention,
@@ -562,7 +607,7 @@ class Store:
         return {r["n"] for r in rows}
 
     def rejected(self, sid):
-        return self.rows("""SELECT r.n,j.hash,j.torrent_id FROM episode_retries r
+        return self.rows("""SELECT r.n,j.hash,j.torrent_id,j.source_site FROM episode_retries r
                             JOIN jobs j ON j.id=r.job_id WHERE r.subscription_id=?""", (sid,))
 
     @staticmethod
@@ -580,7 +625,7 @@ class Store:
                 SELECT j.id,j.label,j.hash,j.tried,j.prepare_new,j.replacement_json,j.speed_json
                 FROM jobs j LEFT JOIN cleanup_files c ON c.job_id=j.id
                 LEFT JOIN subscriptions old ON old.id=c.subscription_id
-                WHERE j.media_id=? AND j.season=? AND j.state='pending' AND j.pack_json=''
+                WHERE j.media_id=? AND j.season=? AND j.state='pending' AND j.pack_json='' AND j.multi=0
                   AND (old.removed=1 OR (c.job_id IS NULL AND j.created<?))
                   AND EXISTS (SELECT 1 FROM episodes WHERE job_id=j.id AND n>=?)
                   AND EXISTS (SELECT 1 FROM subscriptions WHERE id=? AND removed=0 AND active=1)
@@ -605,6 +650,9 @@ class Store:
                     (sub["id"], sub["save_path"], sub["id"])).fetchone()
                 if db.execute("SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')",
                               (hash_value,)).fetchone():
+                    return None
+                if db.execute("SELECT 1 FROM jobs WHERE hash=? AND multi=1 UNION ALL SELECT 1 FROM manual_downloads WHERE hash=? AND source_kind!='' AND state!='failed'",
+                              (hash_value,hash_value)).fetchone():
                     return None
                 if not live or self.manual_overlap(db, sub, numbers):
                     return None

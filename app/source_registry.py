@@ -24,7 +24,8 @@ GROUPS = {
 AUTH = {"nexusphp": "bearer", "torznab": "torznab_passkey", "digitalcore": "x-api-key",
         "unit3d": "bearer", "colapt": "x-api-key"}
 ADAPTER = {"cola": "colapt", "retro": "torznab", "dc": "digitalcore", "bp": "unit3d"}
-CHECKIN = {"cola": "Chrome 每周奖励", "retro": "Chrome 每日礼物", "dc": "Chrome 登录记录",
+CHECKIN = {"bao": "Chrome 首页签到", "nova": "Chrome 首页签到",
+           "cola": "Chrome 每周奖励", "retro": "Chrome 每日礼物", "dc": "Chrome 登录记录",
            "bp": "Chrome 免费签到", "lemon": "Chrome 首页签到", "luna": "Chrome 首页签到"}
 FIELDS = {"id", "label", "domain", "adapter", "categories", "seeding", "minutes", "partial", "kind"}
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")

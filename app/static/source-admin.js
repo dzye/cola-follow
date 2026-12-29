@@ -23,7 +23,7 @@ export function siteAdmin({el,node,makeButton,request,confirmAction,notify,getCo
   }
   function ready() {
     if (el("save").disabled) return true;
-    notify("请先保存已修改的启停和排序方案。");
+    notify("请先保存已修改的站点方案。");
     return false;
   }
   function controls(label, read) {

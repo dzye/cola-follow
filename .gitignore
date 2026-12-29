@@ -31,3 +31,11 @@ wxpush.env
 
 # Private source credentials
 *.private.json
+
+# Private Chrome pairing and generated extension
+Cola-Checkin/
+paired-checkin/
+pair.json
+client.pub
+server.pub
+*.attempt

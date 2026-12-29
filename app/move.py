@@ -7,12 +7,13 @@ import time
 from pathlib import PurePosixPath
 
 from . import manual_pack, move_guard as guard
-from .cleanup import JOBS as CLEANUP_JOBS, fingerprint, identity
+from .cleanup import JOBS as CLEANUP_JOBS, SOURCE_PROTECTED, fingerprint, identity
 from .clients import Problem, info_hash
 from .tracker import speed_history
 
 
 UNKNOWN_PATH = "未确认迁移结果，请在 qBittorrent 核对实际保存目录"
+PROTECTED = "多站任务保种义务待核实，暂不可迁移原任务。可仅修改后续下载目录"
 
 
 # The reservation link is stable even if the user removes and re-adds the same
@@ -20,7 +21,7 @@ UNKNOWN_PATH = "未确认迁移结果，请在 qBittorrent 核对实际保存目
 JOBS = """SELECT j.id,j.hash,j.label,j.save_path,j.actual_path,j.state,j.tried,
                  j.replacement_json,j.prepare_new,j.speed_json,c.owner_tag,c.registered_hash,c.requested
           FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
-          WHERE c.subscription_id=? AND j.state!='invalid' ORDER BY j.id"""
+          WHERE c.subscription_id=? AND j.state NOT IN ('invalid','superseded','cancelled') ORDER BY j.id"""
 
 
 class Moves:
@@ -49,6 +50,7 @@ class Moves:
             raise Problem("请先配置 COLAPT 连接")
         items = manual_pack.discover(self.store, sub, self.tracker.site_factory(config["api_key"]),
                                      self.tracker.qb_factory(config))
+        items = [item for item in items if not self._protected(item["aliases"])]
         with self.lock:
             if (self.store.current(sid) != sub or self.store.config() != config or self.store.moving(sid)):
                 raise Problem("订阅或连接已变化，请重新查找手动合集", status=409)
@@ -58,6 +60,13 @@ class Moves:
             choices = {secrets.token_hex(24): item for item in items}
             self.choices[sid] = (now + 900, fingerprint(config), choices)
             return {"candidates": [dict(self._public(item), token=token) for token, item in choices.items()]}
+
+    def _protected(self, aliases):
+        return bool(self.store.rows("""WITH aliases AS (SELECT value FROM json_each(?))
+            SELECT 1 FROM jobs WHERE multi!=0 AND hash IN aliases
+            UNION ALL SELECT 1 FROM manual_downloads
+            WHERE source_kind!='' AND state!='failed' AND hash IN aliases LIMIT 1""",
+            (json.dumps(aliases),)))
 
     def _selected(self, sid, config, choices):
         if not choices:
@@ -101,6 +110,10 @@ class Moves:
             if any(j["prepare_new"] or j["replacement_json"] for j in jobs):
                 raise Problem("本季正在换源，请待原任务处理完成后再修改目录")
             return sub["save_path"], jobs, moves, config, self.tracker.cleanup.move_preview(sid)
+        if self.store.rows(f"""SELECT 1 FROM jobs j JOIN cleanup_files c ON c.job_id=j.id
+                           WHERE c.subscription_id=? AND j.state NOT IN ('invalid','cleaned','superseded','cancelled')
+                           AND {SOURCE_PROTECTED} LIMIT 1""", (sid,)):
+            raise Problem(PROTECTED)
         packs = self.store.rows(CLEANUP_JOBS + " WHERE c.subscription_id=? AND j.pack_json!='' ORDER BY j.id", (sid,))
         protected = {r["hash"] for r in packs if r["protected_pack"]}
         if protected:
@@ -124,6 +137,8 @@ class Moves:
         allowed = {item["source"], target} if old else {item["source"]}
         if not row or guard.directory(row.get("save_path")) not in allowed:
             raise Problem("手动合集已移除或保存位置发生变化，请核对 qBittorrent")
+        if self._protected(manual_pack._aliases(row)):
+            raise Problem(PROTECTED)
         manual_pack.verify(self.store, qb, row, item)
         if self.store.rows("""SELECT 1 FROM episodes e JOIN jobs j ON j.id=e.job_id
                             WHERE e.media_id=? AND e.season=? AND j.state='pending'
@@ -374,6 +389,8 @@ class Moves:
                     raise Problem("任务路径或选集已变化，请先核对 qBittorrent")
                 self._verify_manual(task, qb, row, dest)
                 self._checkpoint(sid, plan, task, row)
+                if self._protected(manual_pack._aliases(row)):
+                    raise Problem(PROTECTED)
                 qb.set_location(value, dest)
                 arrived = self._wait(qb, task, dest)
                 self._checkpoint(sid, plan, task, arrived)

@@ -12,6 +12,25 @@ from .clients import Problem
 from .source_registry import Registry, CHECKIN, GROUPS, SITES as BUILTINS
 
 BUILTIN = tuple(BUILTINS)
+# Default, inclusive lower/upper bounds, and the corresponding setting label.
+STALL_SETTINGS = {
+    "stall_minutes": (60, 0, 1440, "停滞等待分钟数"),
+    "stall_checks": (3, 2, 100, "连续检测次数"),
+    "switch_limit": (2, 1, 63, "最多换源次数"),
+    "switch_cooldown_hours": (6, 0, 720, "换源冷却小时数"),
+}
+
+
+def stall_settings(data, previous=None):
+    policy = {}
+    for key, (default, minimum, maximum, label) in STALL_SETTINGS.items():
+        value = data.get(key, (previous or {}).get(key, default))
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise Problem(f"{label}须为 {minimum} 至 {maximum} 的整数")
+        policy[key] = value
+    return policy
+
+
 INITIAL = []
 if os.getenv("PTFLOW_SITE_DEFINITIONS"):
     for item in json.loads(Path(os.environ["PTFLOW_SITE_DEFINITIONS"]).read_text()):
@@ -126,6 +145,7 @@ class SourceSettings:
             rows = self.store.rows("SELECT value FROM settings WHERE key='source_plan'")
             plan = json.loads(rows[0]["value"]) if rows else {
                 "enabled": list(BUILTIN), "order": self.registry.public.copy(), "profiles": {}, "revision": 0}
+            plan.update(stall_settings(plan))
             plan["order"] = [k for k in plan["order"] if k in self.registry.public]
             plan["order"].extend(k for k in self.registry.public if k not in plan["order"])
             plan["enabled"] = [k for k in plan["enabled"] if k in self.registry.sites]
@@ -147,13 +167,16 @@ class SourceSettings:
                               rule=protection(k, registry=self.registry)["rule"], definition=self.registry.entries[k].copy(),
                               checkin=CHECKIN.get(k, "未适配签到"),
                               configured=bool(entry.get("credential")), feeds=list(entry.get("feeds", {}))))
-        subs = self.store.rows("SELECT id,title,season,locked_resolution,media_json FROM subscriptions WHERE removed=0 ORDER BY id")
+        subs = self.store.rows("SELECT id,title,season,locked_resolution,media_json,multi,source_free,active,start_ep,save_path FROM subscriptions WHERE removed=0 ORDER BY id")
         for sub in subs:
             media = json.loads(sub.pop("media_json"))
+            sub.update(query=media.get("source_query") or sub["title"], multi=bool(sub["multi"]), free=bool(sub.pop("source_free")), native=bool(media.get("source_query")))
             sub.update(kind="anime" if media.get("category") == "anime" else "tv", year=str(media.get("year") or ""))
         ids = {str(s["id"]) for s in subs}
         plan["profiles"] = {k: v for k, v in plan["profiles"].items() if k in GROUPS or k in ids}
-        return dict(plan=plan, groups=self.registry.groups, default_order=self.registry.public, sites=sites, subscriptions=subs)
+        cfg = self.store.config()
+        return dict(save_path=cfg.get("save_path",""), connected=bool(cfg.get("qb_url")),
+                    plan=plan, groups=self.registry.groups, default_order=self.registry.public, sites=sites, subscriptions=subs)
 
     def define(self, data):
         with self.lock:
@@ -205,7 +228,8 @@ class SourceSettings:
                 if kind not in GROUPS and kind not in ids:
                     raise Problem("方案或订阅不存在")
                 self.registry.order(kind, seq)
-            value = dict(order=order, profiles=profiles, enabled=enabled, revision=plan["revision"] + 1)
+            value = dict(order=order, profiles=profiles, enabled=enabled,
+                         revision=plan["revision"] + 1, **stall_settings(data, plan))
             self.store.write("INSERT OR REPLACE INTO settings VALUES('source_plan',?)", (json.dumps(value),))
             return self.public()
 

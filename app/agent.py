@@ -26,7 +26,7 @@ class AgentOperations:
         if type(page) is not int or not 1 <= page <= 9999:
             raise Problem("搜索页码无效")
         config = self.store.config()
-        if not config:
+        if not config.get("api_key"):
             raise Problem("请先在 Cola 连接设置中保存 COLAPT 和 qBittorrent 信息")
         media, pages = search_media(self.app.site_factory(config["api_key"]), query, page)
         self.store.cache_agent_media(media)
@@ -48,7 +48,7 @@ class AgentOperations:
         return {"subscriptions": result["subscriptions"], "cleanup_ready": result["cleanup_ready"]}
 
     def create(self, media_id, season, mode, start, resolutions, directory_id, cleanup_days=0, confirm_cleanup=False):
-        if not self.store.config():
+        if not self.store.config().get("api_key"):
             raise Problem("请先在 Cola 连接设置中保存 COLAPT 和 qBittorrent 信息")
         if not isinstance(media_id, str) or not media_id or len(media_id) > 512 or any(ord(c) < 32 for c in media_id):
             raise Problem("作品编号无效，请重新搜索")

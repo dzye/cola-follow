@@ -1,10 +1,11 @@
-"""One confirmed movie version per request. No subscription, retries or file management."""
+"""One confirmed version per request. No episode reservations or automatic POST retries."""
 import re
 import secrets
 import threading
 import time
 from pathlib import PurePosixPath
 
+from . import source_delivery, source_movie
 from .clients import Problem, info_hash, valid_path
 from .metainfo import verify_torrent
 from .notifications import settings
@@ -53,6 +54,7 @@ class MovieDownloads:
         self.store, self.qb_factory, self.catalog = store, qb_factory, catalog
         self.lock = threading.Lock()
         self.submitting = set()
+        self.layout_lock = threading.Lock()
 
     def versions(self, site, config, data):
         result = self.catalog.versions(site, data)
@@ -65,9 +67,9 @@ class MovieDownloads:
                 "other_versions": bool(ids), "notify_available": enabled}
 
     @staticmethod
-    def _check_existing(db, key, media_id, value, path, allow_another, notify):
+    def _check_existing(db, key, media_id, value, path, allow_another, notify, *, kind=""):
         if db.execute("""SELECT 1 FROM manual_downloads WHERE downloader=? AND hash=? AND state!='failed'
-                         UNION ALL SELECT 1 FROM jobs WHERE hash=? AND state='pending'
+                         UNION ALL SELECT 1 FROM jobs WHERE hash=? AND (state='pending' OR multi=1)
                          UNION ALL SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')""",
                       (key, value, value, value)).fetchone():
             raise Problem(DUPLICATE, status=409)
@@ -76,6 +78,8 @@ class MovieDownloads:
                         SELECT 1 FROM subscriptions WHERE removed=0 AND save_path=?""",
                       (key, path, path, path)).fetchone():
             raise Problem("保存目录已被其他任务使用，请为这个版本选择独立目录。")
+        if kind:
+            source_delivery.check_duplicate(db, value)
         if notify and not _notify_available(db):
             raise Problem("微信下载完成提醒未启用，请检查通知设置或取消勾选。")
         return not allow_another and db.execute("""SELECT 1 FROM manual_downloads
@@ -102,20 +106,44 @@ class MovieDownloads:
             with self.lock:
                 self.submitting.remove(mid)
 
+    def submit_source(self, config, pick, raw, path, *, notify=False, another=False):
+        if (type(notify) is not bool or type(another) is not bool
+                or not re.fullmatch(r"[1-9][0-9]{0,18}", str(pick.get("id", "")))
+                or int(pick["id"]) >= 2**63):
+            raise Problem("多站下载选项或资源编号无效")
+        kind = pick["kind"]
+        if kind != "movie":
+            notify = False
+        path = _destination(path)
+        movie, version, layout, paths = source_movie.prepare(pick, raw)
+        audit = pick["audit"]
+        return self._queue(config, movie, version, path, notify, another, audit["hash"], audit["size"],
+                           lambda: raw, source_site=pick["site"], kind=kind, layout=layout, paths=paths)
+
     def _submit(self, site, config, movie, version, path, notify, another):
         mid, tid = movie["media_id"], version["id"]
         value, size = _check_detail(site.detail(tid), mid, version)
+        return self._queue(config, movie, version, path, notify, another, value, size, lambda: site.torrent(tid))
+
+    def _queue(self, config, movie, version, path, notify, another, value, size, fetch, *,
+               source_site="cola", kind="", layout="", paths=()):
+        mid, tid = movie["media_id"], version["id"]
         qb = self.qb_factory(config)
         key = downloader(qb)
         args = key, mid, value, path, another, notify
         with self.store.db() as db:
-            if self._check_existing(db, *args):
+            if self._check_existing(db, *args, kind=kind):
                 return {"confirm": True, "message": ANOTHER}
         if qb.find(value) is not None:
             raise Problem("qBittorrent 中已有相同资源，原任务保持不变。", status=409)
-        if qb.directory_entries(path):
+        entries = qb.directory_entries(path)
+        if kind and entries is None:
+            raise Problem("无法确认空目录，多站下载需要 qBittorrent 5 或更高版本")
+        if entries:
             raise Problem("保存目录已有文件，请为此版本选择空目录。")
-        torrent = site.torrent(tid)
+        if kind:
+            source_movie.check_destination(qb, path, value, paths)
+        torrent = fetch()
         verify_torrent(torrent, value)
         # Recheck after network I/O. Only the winner of this transaction may POST.
         if qb.find(value) is not None:
@@ -126,17 +154,21 @@ class MovieDownloads:
             db.execute("BEGIN IMMEDIATE")
             if self.store.config() != config:
                 raise Problem("连接设置已更改，请重新搜索。")
-            if self._check_existing(db, *args):
+            if self._check_existing(db, *args, kind=kind):
                 return {"confirm": True, "message": ANOTHER}
             row_id = db.execute("""INSERT INTO manual_downloads
                 (media_id,title,year,torrent_id,release_name,resolution,release_source,size_bytes,hash,save_path,
-                 downloader,tag,notify,state,message,created,updated)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+                 downloader,tag,notify,state,message,created,updated,source_site,source_kind,source_layout)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?)""",
                 (mid, movie["title"], str(movie.get("year") or ""), tid, version["release_name"],
-                 version["resolution"], version["source"], size, value, path, key, tag, notify, PENDING, now, now)).lastrowid
-        job = dict(id=row_id, tag=tag, created=now)
+                 version["resolution"], version["source"], size, value, path, key, tag, notify, PENDING, now, now,
+                 source_site, kind, layout)).lastrowid
+        job = dict(id=row_id, tag=tag, created=now, hash=value, save_path=path, source_layout=layout)
         try:
-            qb.add(torrent, path, tag=tag)
+            if kind:
+                qb.add(torrent, path, tag=tag, keep_seeding=True)
+            else:
+                qb.add(torrent, path, tag=tag)
         except Problem:
             # Even a failed HTTP response may have followed a committed add.
             pass
@@ -144,9 +176,20 @@ class MovieDownloads:
             item = qb.find(value)
         except Problem:
             item = None
-        return self._confirm(job, item)
+        return self._confirm(job, item, qb)
 
-    def _confirm(self, job, item):
+    def _confirm(self, job, item, qb):
+        if not job.get("source_layout"):
+            return self._finish(job, item, qb)
+        # A slow POST can overlap the observer. Only the first observer may rename.
+        with self.layout_lock:
+            current = self.store.rows("SELECT state,message FROM manual_downloads WHERE id=? AND tag=?",
+                                      (job["id"], job["tag"]))[0]
+            if current["state"] != "pending":
+                return dict(id=f"movie-{job['id']}", **current)
+            return self._finish(job, item, qb)
+
+    def _finish(self, job, item, qb):
         result = {"id": "movie-" + str(job["id"]), "state": "pending", "message": PENDING}
         actual = ""
         if item is None:
@@ -158,6 +201,12 @@ class MovieDownloads:
         else:
             actual = item.get("save_path") or ""
             result.update(state="sent", message="已提交给 qBittorrent。")
+            if job.get("source_layout"):
+                try:
+                    source_movie.rename(self.store, qb, job, item)
+                    result["message"] += "已统一正片文件名。"
+                except Problem as exc:
+                    result["message"] += f"统一命名未确认，请核对下载器。{exc}"
         self.store.write("""UPDATE manual_downloads SET state=?,message=?,actual_path=?,updated=?
                          WHERE id=? AND tag=? AND state='pending'""",
                          (result["state"], result["message"], actual, time.time(), job["id"], job["tag"]))
@@ -165,7 +214,7 @@ class MovieDownloads:
 
     def reconcile(self):
         """Resolve uncertain adds after a restart or timeout. Never issue another add."""
-        rows = self.store.rows("""SELECT id,hash,tag,created,downloader FROM manual_downloads
+        rows = self.store.rows("""SELECT id,hash,tag,created,downloader,save_path,source_layout FROM manual_downloads
                                   WHERE state='pending' AND created<=?""", (time.time() - 10,))
         if not rows:
             return
@@ -179,4 +228,4 @@ class MovieDownloads:
             batch = pending[i:i+80]
             items = qb.find_many([r["hash"] for r in batch])
             for job in batch:
-                self._confirm(job, items.get(job["hash"]))
+                self._confirm(job, items.get(job["hash"]), qb)

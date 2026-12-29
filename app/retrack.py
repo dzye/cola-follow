@@ -15,8 +15,10 @@ def _check_exclusive(store, row, current):
     marks = ",".join("?" for _ in aliases)
     if store.rows(f"""SELECT 1 FROM jobs WHERE id<>? AND hash IN ({marks})
                       UNION ALL SELECT 1 FROM manual_episodes WHERE hash IN ({marks})
+                      UNION ALL SELECT 1 FROM manual_downloads WHERE source_kind!='' AND state!='failed'
+                        AND hash IN ({marks})
                       UNION ALL SELECT 1 FROM pack_pending WHERE hash IN ({marks})""",
-                  (row["id"], *aliases, *aliases, *aliases)):
+                  (row["id"], *aliases, *aliases, *aliases, *aliases)):
         raise Problem("其他记录共用该任务，请选择保留原任务和文件")
 
 
@@ -57,6 +59,8 @@ def request(tracker, data):
     with cleanup.lock:
         sub = subscription()
         row, rule, status = cleanup._current(sid, jid, version)
+        if row["source_protected"] and disposition != "keep":
+            raise Problem("多站任务保种义务待核实，重新追踪时请保留原任务和文件")
         options = status["retrack"]
         if not options or (disposition != "keep" and not options["can_remove"]):
             raise Problem("不能按此方式处理该记录。合集和外部任务只能保留")

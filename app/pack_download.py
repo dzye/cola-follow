@@ -59,6 +59,10 @@ def reserve(store, sub, release, value, entries, wanted, qb):
             if db.execute("SELECT 1 FROM seed_jobs WHERE hash=? AND state IN ('pending','removing')",
                           (value,)).fetchone():
                 raise Problem("自动补种任务待核实，请稍后重试")
+            if db.execute("""SELECT 1 FROM jobs WHERE hash=?1 AND multi=1
+                           UNION ALL SELECT 1 FROM manual_downloads WHERE hash=?1 AND source_kind!='' AND state!='failed'""",
+                          (value,)).fetchone():
+                raise Problem("多站任务已登记此种子，保留原选集")
             if store.manual_overlap(db, sub, wanted):
                 raise Problem("已由手动合集覆盖，请重新检查缺集")
             db.execute("""INSERT INTO pack_pending(hash,subscription_id,tag,manifest,downloader)

@@ -63,9 +63,17 @@ def verify_content(row, snapshot):
         raise Problem("视频内容与原始种子不一致，已停止清理")
 
 
+# Protect the downloader task, including legacy records sharing the same hash.
+# A station's HR flag is not evidence that the account has fulfilled its duty.
+SOURCE_PROTECTED = """(j.multi!=0 OR EXISTS (
+    SELECT 1 FROM jobs other WHERE other.hash=j.hash AND other.multi!=0
+) OR j.hash IN (SELECT hash FROM manual_downloads WHERE source_kind!='' AND state!='failed'))"""
+SOURCE_REASON = "多站任务保种义务待核实，保留原任务和文件"
+
 # Only the owner of the original reservation can manage its files.
-JOBS = """SELECT j.id,j.state,j.hash,j.title,j.season,j.label,j.save_path,j.actual_path,
+JOBS = f"""SELECT j.id,j.state,j.hash,j.title,j.season,j.label,j.save_path,j.actual_path,
                  j.tried,j.release_name,j.replacement_json,j.prepare_new,j.pack_json,j.torrent_id,c.*,
+                 {SOURCE_PROTECTED} AS source_protected,
                  CASE WHEN json_valid(j.speed_json) THEN json_extract(j.speed_json,'$.owner') END AS submission,
                  CASE WHEN j.pack_json!='' THEN EXISTS (
                     SELECT 1 FROM jobs bad WHERE bad.hash=j.hash AND bad.state='invalid'
@@ -85,7 +93,8 @@ class Cleanup:
 
     def register(self, job, torrent, qb):
         """Register before the first add. A retry must never take ownership of a pre-existing file."""
-        if not self.store.rows("SELECT 1 FROM cleanup_files WHERE job_id=?", (job["id"],)):
+        if not self.store.rows(f"""SELECT 1 FROM cleanup_files c JOIN jobs j ON j.id=c.job_id
+                                WHERE j.id=? AND NOT {SOURCE_PROTECTED}""", (job["id"],)):
             return None
         if not guard.ready()[0]:
             self.store.write("""UPDATE cleanup_files SET included=0,legacy=1,reason='提交时未配置只读挂载，需手动纳入'
@@ -118,6 +127,8 @@ class Cleanup:
 
     @staticmethod
     def _check_owner(row, qb):
+        if row["source_protected"]:
+            raise Problem(SOURCE_REASON)
         if (row["state"] != "sent" or not row["tried"] or row["prepare_new"] or row["replacement_json"]
                 or row["episode_count"] != 1 or str(row["episode"]) != row["label"]
                 or not row["owner_tag"] or row["registered_hash"] != row["hash"]
@@ -167,21 +178,25 @@ class Cleanup:
     @staticmethod
     def _latest(rows, keep):
         # Only completed episodes count. Pending higher-numbered jobs cannot evict watched files.
-        return set(sorted({r["episode"] for r in rows if r["snapshot"] and r["state"] == "sent"
+        return set(sorted({r["episode"] for r in rows if not r["source_protected"] and r["snapshot"] and r["state"] == "sent"
                            and r["episode_count"] == 1 and not r["replacement_json"]}, reverse=True)[:keep])
 
     def _status(self, row, rule, protected, ready):
         snap = json.loads(row["snapshot"]) if row["snapshot"] else {}
-        pinned, included = bool(row["pinned"]), bool(row["included"])
+        pinned = bool(row["pinned"])
+        included = bool(row["included"]) and not row["source_protected"]
         version = fingerprint([rule, row, protected])
         due = (max(pack_cleanup.retained_since(row, snap) + rule["days"] * DAY, row["extend_until"] or 0)
                if snap and rule["days"] else None)
         state, reason = "scheduled", ""
-        eligible = (not included and row["state"] == "sent" and not row["requested"] and not row["replacement_json"]
+        eligible = (not row["source_protected"] and not included and row["state"] == "sent"
+                    and not row["requested"] and not row["replacement_json"]
                     and row["episode_count"] == 1 and bool(row["legacy"] or row["owner_tag"])
                     and (not row["pack_json"] or (bool(row["downloader"]) and not row["legacy"])))
         if row["state"] == "invalid":
             state, reason = "invalid", "错误资源已排除，不再自动清理"
+        elif row["source_protected"]:
+            state, reason = "unmanaged", SOURCE_REASON
         elif row["deleted"]:
             state = "deleted"
             if not row["freed_bytes"]:
@@ -222,7 +237,7 @@ class Cleanup:
                 and not snap.get("detaching") and (not row["requested"] or row["deleted"])
                 and info_hash(row["hash"]).strip("0")):
             retrack = {"torrent_id": row["torrent_id"],
-                       "can_remove": bool(row["state"] == "sent" and not row["pack_json"]
+                       "can_remove": bool(not row["source_protected"] and row["state"] == "sent" and not row["pack_json"]
                                           and row["tried"] and (row["owner_tag"] or row["submission"]))}
         return {"subscription_id": row["subscription_id"], "state": state, "reason": reason, "retrack": retrack,
                 "protected_pack": bool(row["protected_pack"]),
@@ -301,7 +316,7 @@ class Cleanup:
                         FROM cleanup_files c JOIN cleanup_rules r ON r.subscription_id=c.subscription_id
                         JOIN jobs j ON j.id=c.job_id JOIN episodes e ON e.job_id=c.job_id
                         WHERE c.subscription_id IN ({owners_sql}) AND c.snapshot IS NOT NULL AND c.snapshot!=''
-                              AND j.state='sent' AND j.replacement_json=''
+                              AND j.state='sent' AND j.replacement_json='' AND NOT {SOURCE_PROTECTED}
                         GROUP BY c.subscription_id, c.job_id HAVING COUNT(*)=1
                     )
                     SELECT job_id FROM ranked WHERE position<=keep AND job_id IN ({marks})
@@ -399,7 +414,8 @@ class Cleanup:
         if earlier and guard.ready()[0]:
             qb = self.qb_factory(self.store.config())
             for row in rows:
-                if (row["included"] and row["owner_tag"] and row["state"] == "sent" and not row["protected_pack"]
+                if (not row["source_protected"] and row["included"] and row["owner_tag"]
+                        and row["state"] == "sent" and not row["protected_pack"]
                         and not row["snapshot"] and not row["pinned"]):
                     try:
                         row["snapshot"] = json.dumps(self._inspect(row, qb))
@@ -569,6 +585,8 @@ class Cleanup:
         raise Problem("较新剧集的文件不足或无法确认，已保留这一集")
 
     def _delete(self, row, rule, version, qb, *, automatic=False):
+        if row["source_protected"]:
+            raise Problem(SOURCE_REASON)
         # No policy lock during the potentially long read. A pin, pause of cleanup, or
         # subscription removal made while hashing must win over a pending deletion.
         try:
@@ -607,7 +625,7 @@ class Cleanup:
             # only reconcile it, never retry a deletion against a re-added task.
             with self.store.db() as db:
                 claimed = db.execute("""UPDATE jobs SET state='cleaning',updated=? WHERE id=? AND state='sent'
-                    AND hash=? AND replacement_json='' AND prepare_new=0
+                    AND hash=? AND replacement_json='' AND prepare_new=0 AND multi=0
                     AND EXISTS(SELECT 1 FROM subscriptions WHERE id=? AND removed=0)""",
                     (time.time(), row["id"], row["hash"], row["subscription_id"]))
                 if not claimed.rowcount:
@@ -677,7 +695,7 @@ class Cleanup:
             sid = sub["id"]
             partial = set()
             for row in self._rows(sid):
-                if not row["included"] or row["deleted"]:
+                if row["source_protected"] or not row["included"] or row["deleted"]:
                     continue
                 if row["requested"]:
                     if time.time() - row["requested"] > 60:

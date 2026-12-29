@@ -7,7 +7,7 @@ import time
 
 from .clients import Problem
 from .episodes import format_episodes
-from .source_preview import normalized
+from .source_preview import normalized, order_for
 
 FIELDS = ("query", "year", "quality", "kind", "season", "episodes", "subscription", "order", "free")
 
@@ -29,6 +29,7 @@ class Watches:
     def __init__(self, preview):
         self.preview = preview
         self.store = preview.settings.store
+        self.on_match = None
         self.lock = threading.Lock()
         self.wake = threading.Event()
 
@@ -115,6 +116,7 @@ class Watches:
             return
         seen = json.loads(prev["seen"]) if prev.get("seen") else None
         fresh, trigger, error = {}, [], ""
+        matched = set()
         count, ttl = prev.get("count"), prev.get("ttl")
         try:
             events, meta = self.preview.catalogs.feed(site, slot, url)
@@ -122,8 +124,13 @@ class Watches:
             if seen is not None:
                 fresh = {k: v for k, v in events.items() if k not in seen}
                 keywords = [normalized(v) for v in fresh.values()]
-                trigger = [(w["id"], w["revision"]) for w, query in watchers
-                           if any(query in text for text in keywords)]
+                for rule, query in watchers:
+                    if not any(query in text for text in keywords):
+                        continue
+                    if isinstance(rule, int):
+                        matched.add(rule)
+                    else:
+                        trigger.append((rule["id"], rule["revision"]))
             seen = list(dict.fromkeys([*events, *(seen or [])]))[:1000]
         except Problem as exc:
             error = str(exc)
@@ -137,13 +144,17 @@ class Watches:
                        (site, fp, json.dumps(seen) if seen is not None else "", now, now + delay * 60,
                         ttl, count, len(fresh), error))
 
+        return matched
+
     def cycle(self, now=None):
         if not self.lock.acquire(blocking=False):
             return
         try:
             now = time.time() if now is None else now
             rows = self.store.rows("SELECT * FROM source_watches WHERE active=1")
-            if not rows:
+            subscriptions = self.store.rows("""SELECT s.* FROM subscriptions s WHERE multi=1 AND active=1
+                AND removed=0 AND NOT EXISTS (SELECT 1 FROM subscription_moves WHERE subscription_id=s.id)""")
+            if not rows and not subscriptions:
                 return
             plan, keys = self.preview.settings.snapshot()
             by_site = {}
@@ -157,12 +168,22 @@ class Watches:
                 for site in order:
                     if site in plan["enabled"]:
                         by_site.setdefault(site, []).append((w, normalized(query)))
+            for sub in subscriptions:
+                media = json.loads(sub["media_json"])
+                query = normalized(media.get("source_query") or sub["title"])
+                kind = "anime" if media.get("category") == "anime" else "tv"
+                for site in order_for(plan, kind, str(sub["id"]), self.preview.settings.registry):
+                    if site in plan["enabled"] and keys.get(site, {}).get("credential") and query:
+                        by_site.setdefault(site, []).append((sub["id"],query))
+            matched = set()
             for site, rules in by_site.items():
                 feeds = keys.get(site, {}).get("feeds", {})
                 # Reader and BT variants cover the same items.
                 slot = next((s for s in ("bt", "default", "reader") if s in feeds), None)
                 if slot:
-                    self._poll(site, slot, feeds[slot], rules, now)
+                    matched.update(self._poll(site, slot, feeds[slot], rules, now) or ())
+            if matched and self.on_match:
+                self.on_match(matched)
             due = self.store.rows("""SELECT * FROM source_watches WHERE active=1
                                  AND (next_check<=? OR pending!='') ORDER BY next_check,id""", (now,))
             for w in due:

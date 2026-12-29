@@ -52,12 +52,14 @@ def text(data, key):
 
 
 def evaluate(row, kind, query, year, qualities, free):
-    if not re.fullmatch(r"\d{1,19}", row.rid) or not row.title:
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", row.rid) or int(row.rid) >= 2**63 or not row.title:
         return "缺少有效编号或标题"
     if not any(query in normalized(value) for value in (row.title, row.extra)):
         return "关键词未命中"
     if row.kind and row.kind != kind:
         return "类型不同"
+    if not row.kind and kind == "movie" and SEASON.search(row.title):
+        return "电影搜索跳过含季号的资源"
     years = [row.year] if row.year else re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", row.title)
     if year and year not in years:
         return "年份不同或未知"
@@ -120,9 +122,10 @@ def select(step, eligible, wanted, rejected, targets, pending, choices, query, s
 
 class AuditRun:
     """A bad catalog must not cause unlimited metadata requests."""
-    def __init__(self, inspector, secrets, season, kind):
+    def __init__(self, inspector, secrets, season, kind, validate=None):
         self.inspector, self.secrets = inspector, secrets
         self.season, self.kind = season, kind
+        self.validate = validate
         self.remaining = 8
         self.per_site = Counter()
         self.results = {}
@@ -135,6 +138,11 @@ class AuditRun:
                 report = self(site, row)
                 report["risk"] = selection_risk(site, report, requested)
                 problem = check_files(report, self.kind, requested, declared)
+                if not problem and self.validate:
+                    try:
+                        self.validate(report, requested)
+                    except Problem as exc:
+                        problem = str(exc)
                 if problem:
                     step.setdefault("blocked", []).append(dict(id=row.rid, reason=problem, audit=report))
                     rejected[problem] += 1
@@ -176,7 +184,7 @@ class Preview:
         if mode not in ("all", "api", "rss", "torrent", "checkin"):
             raise Problem("请选择验证项目")
         if mode == "checkin":
-            return {"checkin": {"message": CHECKIN.get(site, "未适配签到") + " · 仅检查扩展支持范围"}}
+            return {"checkin": {"message": CHECKIN[site] + " · 在 Chrome 的「Cola 签到」设置时间和核对状态" if site in CHECKIN else "未适配签到"}}
         report = {}
         if mode in ("all", "api", "torrent"):
             key = "torrent" if mode == "torrent" else "api"
@@ -223,8 +231,8 @@ class Preview:
             sub = store.current(int(sub_id)) if re.fullmatch(r"[0-9]{1,15}", sub_id) else None
             if not sub or kind not in ("tv", "anime") or not targets:
                 raise Problem("请选择有效的剧集订阅并填写目标集号")
-            query, season = sub["title"], sub["season"]
             media = json.loads(sub["media_json"])
+            query, season = media.get("source_query") or sub["title"], sub["season"]
             kind = "anime" if media.get("category") == "anime" else "tv"
             year = str(media.get("year") or year)
             if sub["locked_resolution"]:
@@ -243,12 +251,27 @@ class Preview:
         order = registry.order(kind, data.get("order", order_for(plan, kind, sub_id, registry)))
         return kind, query, year, season, targets, excluded, qualities, order
 
-    def preview(self, data, *, verify=False):
+    def preview(self, data, *, verify=False, inspector=None, discover=None, validate=None, expected=None,
+                replacing=None):
         plan, secrets = self.settings.snapshot()
         kind, query, year, season, targets, excluded, qualities, order = self.prepare(data, plan)
+        # Internal-only override. An HTTP preview cannot release any episode reservations.
+        if replacing is not None:
+            if not targets or targets != excluded or targets != replacing:
+                raise Problem("原任务集号已变化")
+            excluded = set()
+        canonical = text(data,"canonical") or query
+        if data.get("subscription"):
+            sub = self.settings.store.current(int(data["subscription"]))
+            if not sub:
+                raise Problem("订阅已移除")
+            canonical = sub["title"]
         keyword = normalized(query)
         pending = (targets - excluded) if targets else {0}
-        audit = AuditRun(self.metadata, secrets, season, kind) if verify else None
+        def validate_pick(report, requested):
+            if validate:
+                validate(kind, canonical, year, season, report, requested)
+        audit = AuditRun(inspector or self.metadata, secrets, season, kind, validate_pick) if verify else None
         choices, steps, waiting = [], [], []
         # A preview can simulate a season lock, never update the real subscription.
         lock = next(iter(qualities)) if len(qualities) == 1 else ""
@@ -275,8 +298,17 @@ class Preview:
                         if row.rid in seen:
                             continue
                         seen.add(row.rid)
+                        if expected and (site, row.rid) != expected:
+                            continue
                         reason = evaluate(row, kind, keyword, year, qualities, data.get("free") is True)
                         numbers = declared(row, season) if targets else {0}
+                        if not reason and discover is not None and numbers:
+                            reason = discover.accept(site, row, numbers)
+                            if not reason:
+                                new = discover.extend(numbers) - targets
+                                targets.update(new)
+                                wanted.update(new)
+                                pending.update(new)
                         if not reason and not numbers.intersection(wanted):
                             reason = "季集不明或不在目标内"
                         if not verify and not reason and self.settings.registry.adapter(site) == "digitalcore" and (len(numbers) > 1 or row.warnings):
@@ -311,9 +343,20 @@ class Preview:
                 else:
                     continue
             for batch in waiting:
-                select(*batch, targets, pending, choices, query, season, lock, audit)
+                select(*batch, targets, pending, choices, canonical, season, lock, audit)
             waiting.clear()
+        if discover and audit and waiting and not lock:
+            # Keep following new releases even when an old gap has no viable version.
+            for step, eligible, _, rejected in waiting:
+                first = next((r for r, ns in eligible if ns & pending
+                              and audit.check(step, r, sorted(ns & pending), ns, rejected)), None)
+                if first:
+                    lock = quality(first) or UNKNOWN_RESOLUTION
+                    for batch in waiting:
+                        select(*batch, targets, pending, choices, canonical, season, lock, audit)
+                    waiting.clear()
+                    break
         for step, *_ in waiting:
             step["state"] = "起始缺集无候选，无法确定画质"
         return dict(verified=verify, steps=steps, choices=choices, missing=sorted(pending) if targets else [],
-                    excluded=sorted(excluded), query=query, season=season, kind=kind, quality=lock)
+                    excluded=sorted(excluded), query=query, canonical=canonical, year=year, season=season, kind=kind, quality=lock)
