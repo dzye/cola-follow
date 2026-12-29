@@ -8,6 +8,18 @@
 #seed-form > .section-head { margin: 0; }
 #seed-form wa-input, #seed-form wa-select { min-width: 0; width: 100%; }
 #seed-form wa-input::part(input) { min-height: 44px; }
+.seed-master {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-xs);
+}
+#seed-auto-enabled::part(checkbox) { min-height: 44px; }
+#seed-auto-enabled::part(label) { font-size: 16px; font-weight: 600; }
+#seed-form .seed-master [role=status] { margin-top: 0; font-size: 12px; }
+#seed-form .seed-master + .hint { margin-top: 0; }
 .seed-fields, #seed-stations {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));

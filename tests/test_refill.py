@@ -59,7 +59,7 @@ class RefillTests(unittest.TestCase):
         return torrent()
 
     def save(self, floor=3, **options):
-        cfg = dict(self.service.policy(), enabled=["bao"], consecutive=1)
+        cfg = dict(self.service.policy(), auto_enabled=True, enabled=["bao"], consecutive=1)
         cfg.update(options)
         return self.app.action("/api/seeding/save", dict(minimum=floor, policy=cfg))
 
@@ -72,7 +72,11 @@ class RefillTests(unittest.TestCase):
         self.service.cycle()
         self.catalogs.search.assert_not_called()
         old = self.service.policy()
+        self.assertIs(old["auto_enabled"], False)
         self.assertEqual(old["enabled"], [])
+        for invalid in (0, 1, "true", "false", None):
+            with self.assertRaises(Problem):
+                self.save(8, auto_enabled=invalid)
         for bad in [dict(max_mb=0), dict(parallel=True), dict(minutes=0), dict(enabled=["none"]), dict(free=""),
                     dict(hr="yes"), dict(days=-1), dict(directory="/a/../b"), dict(directory="/")]:
             with self.assertRaises(Problem):
@@ -82,9 +86,45 @@ class RefillTests(unittest.TestCase):
         with self.assertRaises(Problem):
             self.service.save(dict(minimum=3, policy=old))
         self.start()
+        self.assertIs(self.service.policy()["auto_enabled"], True)
         self.assertEqual(self.service.policy()["enabled"], ["bao"])
         self.assertEqual(self.app.seeding.interval, 420)
         self.assertEqual(self.app.seeding.minimum(), 4)
+
+    def test_legacy_policy_and_legacy_client_never_enable_refill(self):
+        self.save(enabled=["bao", "nova"], max_mb=250)
+        legacy = json.loads(self.store.rows("SELECT value FROM settings WHERE key='seed_refill'")[0]["value"])
+        del legacy["auto_enabled"]
+        self.store.write("UPDATE settings SET value=? WHERE key='seed_refill'", (json.dumps(legacy),))
+        self.start()
+        policy = self.service.policy()
+        self.assertIs(policy["auto_enabled"], False)
+        self.assertEqual(policy["enabled"], ["bao", "nova"])
+        self.assertEqual(policy["max_mb"], 250)
+        del policy["auto_enabled"]
+        result = self.service.save(dict(minimum=4, policy=policy))
+        self.assertIs(result["policy"]["auto_enabled"], False)
+        self.service.cycle()
+        self.catalogs.search.assert_not_called()
+        self.qb.add.assert_not_called()
+
+    def test_global_switch_retains_station_settings_and_floor_without_counting_checks(self):
+        self.save(auto_enabled=False, consecutive=2, max_mb=300)
+        self.rows.append(task(2, tracker("ptsbao.club")))
+        for _ in range(3):
+            self.service.cycle()
+        self.assertEqual(self.service.streak, {})
+        self.assertEqual(next(s for s in self.app.seeding.latest["sites"] if s["id"] == "bao")["healthy"], 1)
+        with self.assertRaisesRegex(Problem, "做种保护"):
+            self.app.seeding.protect(self.qb, self.rows[0]["hash"])
+        self.catalogs.search.assert_not_called()
+        cfg = self.service.policy()
+        self.assertEqual((cfg["enabled"], cfg["max_mb"]), (["bao"], 300))
+        self.service.save(dict(minimum=3, policy=dict(cfg, auto_enabled=True)))
+        self.service.cycle()
+        self.qb.add.assert_not_called()
+        self.service.cycle()
+        self.qb.add.assert_called_once()
 
     def test_threshold_manual_checks_do_not_trigger_and_error_resets(self):
         self.save(consecutive=3)
@@ -202,6 +242,18 @@ class RefillTests(unittest.TestCase):
         self.catalogs.get.assert_called_once()
         self.qb.add.assert_not_called()
 
+    def test_global_disable_after_fetch_cancels_submission(self):
+        self.save()
+        def disable(*args):
+            self.save(auto_enabled=False)
+            return self.row.digest, torrent()
+        with patch.object(sources, "download", side_effect=disable) as download:
+            self.service.cycle()
+            download.assert_called_once()
+        self.qb.add.assert_not_called()
+        self.assertEqual(self.service.status()["recent"], [])
+        self.assertEqual(self.service.policy()["enabled"], ["bao"])
+
     def test_parallel_never_exceeds_gap_or_paused_reservations(self):
         self.save(2, parallel=3)
         self.catalogs.search.return_value = ([Candidate(str(n), "test", 5, free=True, hr=0, size=4)
@@ -249,6 +301,16 @@ class RefillTests(unittest.TestCase):
         self.qb.add.assert_called_once()
         self.qb.remove_with_files.assert_not_called()
 
+    def test_connection_switch_resets_master_with_or_without_selected_sites(self):
+        self.app.site_factory = Mock()
+        self.qb.version = (5, 3)
+        for name, sites in (("second", ["bao"]), ("third", [])):
+            self.save(enabled=sites)
+            self.app.connection(dict(qb_url="http://localhost:8085", qb_user=name, qb_pass="",
+                                     api_key="offline", save_path="/media", interval=10))
+            self.assertIs(self.service.policy()["auto_enabled"], False)
+            self.assertEqual(self.service.policy()["enabled"], [])
+
     def test_different_downloader_never_inherits_permission(self):
         self.save()
         self.store.save_config(dict(self.store.config(), qb_user="changed"))
@@ -280,6 +342,10 @@ class RefillTests(unittest.TestCase):
         self.service.cycle()
         self.qb.remove_with_files.assert_not_called()
         self.rows.append(task(9, tracker("ptsbao.club")))
+        self.save(1, days=1, auto_enabled=False)
+        self.service.cycle()
+        self.qb.export_torrent.assert_not_called()
+        self.qb.remove_with_files.assert_not_called()
         self.save(1, days=0)
         self.service.cycle()
         self.qb.export_torrent.assert_not_called()

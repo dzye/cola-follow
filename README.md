@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.13.0`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.13.1`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -216,7 +216,7 @@ docker compose -f compose.hub.yaml up -d
 ### 自动补种
 
 1. 在「多站选源 → 站点管理」配置站点凭据。COLAPT 沿用连接设置。监控本身只读 qB，补种才需要站点访问权限。
-2. 在「做种监控 → 做种保护与自动补种」勾选允许自动下载的站点。**各站默认关闭**，与多站选源的启用状态分开。新增站点也需手动勾选。关闭某站会停止该站后续补种与到期清理，保留已有下载和做种。下限保护仍然有效。切换 qB 地址或账号后需重新开启。
+2. 在「做种监控 → 做种保护与自动补种」勾选允许自动下载的站点，再打开「自动补种总开关」。**总开关默认关闭，升级自 1.13.0 时也保持关闭**。关闭后保留站点选择和参数，暂停新增补种和到期补种清理，做种统计与下限保护继续生效。各站开关与多站选源的启用状态分开。新增站点也需手动勾选。关闭某站会停止该站后续补种与到期清理，保留已有下载和做种。下限保护仍然有效。切换 qB 地址或账号后需重新开启。
 3. 展开「选种、磁盘和保留设置」，调整共用参数，点「保存设置」。保存后后台立即开始新一轮检查，连续不足次数从头计算。服务重启、检查失败也会重置连续次数。
 
 | 参数 | 默认值 | 判断方法 |
@@ -380,10 +380,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.13.0
+docker pull mikey9302/cola-follow:1.13.1
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.13.0 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.13.1 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -421,6 +421,7 @@ docker build -t cola-follow:mcp-dev .
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.13.1 | 新增自动补种总开关，默认关闭。可先设置各站和补种参数，确认后统一开启。 |
 | 1.13.0 | 新增按站做种监控、自动清理下限保护和按站开启的自动补种。支持多站选源、站点管理与缺集监听。升级后每站默认保护 3 个正常做种，自动补种默认关闭。 |
 | 1.12.0 | 新增「搜索下载」，支持搜索电影、筛选版本、选择保存目录、防止重复下载和查看手动下载记录。兼容手机操作和微信通知，不影响订阅追更。 |
 | 1.11.0 | 通过独立部署的 WXPush 发送微信通知。支持选择提醒事件、隐藏剧名、测试连接、查看发送记录和失败重试。[需求 #1](https://github.com/dzye/cola-follow/issues/1) |

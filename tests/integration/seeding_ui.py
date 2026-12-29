@@ -48,6 +48,10 @@ def check(root, browser):
             loc("#nav-seeding").click()
             expect(field).to_have_value("5")
             expect(loc("#seed-stations wa-checkbox")).to_have_count(8)
+            master = loc("#seed-auto-enabled")
+            expect(master).to_have_js_property("checked", False)
+            expect(loc("#seed-enabled")).to_have_text("已关闭")
+            assert app.refill.policy()["auto_enabled"] is False
             assert app.refill.policy()["enabled"] == []
             loc("#seed-options summary").click()
             loc("#seed-site-bao").click()
@@ -58,10 +62,22 @@ def check(root, browser):
             loc("#seed-free").click()
             loc('#seed-free wa-option[value=only]').click()
             loc("#seed-save").click()
+            expect(loc("#seed-feedback")).to_contain_text("已保存")
+            assert app.refill.policy()["auto_enabled"] is False
+            assert app.refill.policy()["enabled"] == ["bao", "lemon"]
+            expect(loc("#seed-stations")).not_to_contain_text("等待定时检查")
+            master.click()
+            expect(loc("#seed-enabled")).to_have_text("保存后开启")
+            loc("#seed-save").click()
+            expect(loc("#confirm-message")).to_contain_text("烧包、LemonHD")
+            loc("#confirm-cancel").click()
+            assert app.refill.policy()["auto_enabled"] is False
+            loc("#seed-save").click()
             loc("#confirm-accept").click()
             expect(loc("#seed-enabled")).to_contain_text("2 站")
             page.reload(wait_until="networkidle")
             loc("#nav-seeding").click()
+            expect(master).to_have_js_property("checked", True)
             expect(loc("#seed-site-lemon")).to_have_js_property("checked", True)
             expect(loc("#seed-site-bao")).to_have_js_property("checked", True)
             expect(loc("#seed-site-cola")).to_have_js_property("checked", False)
@@ -78,25 +94,47 @@ def check(root, browser):
                 page.set_viewport_size({"width": width, "height": 844})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
                 if width <= 800:
-                    for selector in ("#seed-refresh", "#seed-save", "#seed-minimum input", "#seed-site-bao", "#seed-options summary", "#seed-max_mb input"):
+                    for selector in ("#seed-refresh", "#seed-save", "#seed-minimum input", "#seed-auto-enabled",
+                                     "#seed-site-bao", "#seed-options summary", "#seed-max_mb input"):
                         assert loc(selector).bounding_box()["height"] >= 44, (selector, width)
                 page.screenshot(path=str(root / f"{width}.png"))
+            master.tap()
+            expect(loc("#seed-enabled")).to_have_text("保存后关闭")
+            loc("#seed-save").tap()
+            expect(loc("#seed-enabled")).to_have_text("已关闭")
+            assert app.refill.policy()["auto_enabled"] is False
+            assert app.seeding.minimum() == 5
+            page.reload(wait_until="networkidle")
             loc("#nav-toggle").tap()
             loc("#nav-seeding").tap()
             expect(field).to_be_enabled()
+            expect(master).to_have_js_property("checked", False)
+            expect(loc("#seed-site-bao")).to_have_js_property("checked", True)
+            expect(loc("#seed-summary")).to_contain_text("下限 5")
+            expect(loc("#seed-max_mb")).to_have_js_property("value", "512")
+            master.tap()
+            loc("#seed-save").tap()
+            expect(loc("#confirm-message")).to_contain_text("烧包")
+            loc("#confirm-accept").tap()
+            expect(loc("#seed-enabled")).to_contain_text("1 站")
+            expect(loc("#confirm-accept")).not_to_be_visible()
             field.fill("0")
+            expect(loc("#seed-minimum")).to_have_js_property("value", "0")
+            expect(loc("#seed-save")).to_have_js_property("disabled", False)
             loc("#seed-save").tap()
             loc("#confirm-cancel").tap()
+            expect(loc("#confirm-accept")).not_to_be_visible()
             assert app.seeding.minimum() == 5
             loc("#seed-save").tap()
             loc("#confirm-accept").tap()
             expect(loc("#seed-summary")).to_have_text("保护已关闭")
+            expect(loc("#seed-enabled")).to_contain_text("已暂停")
             qb.seeding_rows.side_effect = Problem("下载器不可用")
             loc("#seed-refresh").tap()
             expect(loc("#seed-status")).to_contain_text("下载器不可用")
             expect(loc("#seed-rows .seed-line")).to_have_count(0)
             assert not errors, errors
-            print("PASS seeding notice, counts, persistence, mobile confirmation, error state, 8 widths")
+            print("PASS master switch, station persistence, independent floor, mobile confirmation, error state, 8 widths")
         finally:
             page.close()
             server.shutdown()

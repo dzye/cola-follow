@@ -37,19 +37,30 @@ export function initSeeding({byId, node, api, confirmAction}) {
 
   const form = byId("seed-form"), stations = byId("seed-stations"), options = byId("seed-options");
   const field = key => byId("seed-" + key);
+  const master = field("auto-enabled");
   const numbers = ["minutes", "consecutive", "parallel", "max_mb", "reserve_gb", "min_seeds", "days"];
   const strings = ["directory", "order", "hr", "free"];
   const hints = {required: "有常规保种要求", unknown: "H&R 未知", item: "逐种核对 H&R"};
   const states = {pending: "待核实", active: "已添加", removing: "清理待核实", removed: "已清理", abandoned: "已跳过"};
   let timer, revision;
 
+  function showMasterState() {
+    const cfg = last.policy;
+    if (master.checked !== (cfg.auto_enabled === true)) {
+      field("enabled").textContent = master.checked ? "保存后开启" : "保存后关闭";
+      return;
+    }
+    field("enabled").textContent = !master.checked ? "已关闭" : !last.minimum ? "下限为 0，已暂停" :
+      cfg.enabled.length ? cfg.enabled.length + " 站开启补种" : "已开启，未选站点";
+  }
+
   function displaySettings(data) {
     const cfg = data.policy;
     field("interval").textContent = "当前 qBittorrent 的全部任务 · 每 " + cfg.minutes + " 分钟检查一次";
-    field("enabled").textContent = !data.minimum ? "自动补种已暂停" : cfg.enabled.length + " 站开启补种";
     if (!dirty) {
       revision = cfg.revision;
       minimum.value = String(data.minimum);
+      master.checked = cfg.auto_enabled === true;
       for (const key of [...numbers, ...strings]) field(key).value = String(cfg[key]);
       stations.replaceChildren();
       for (const site of data.stations) {
@@ -58,13 +69,14 @@ export function initSeeding({byId, node, api, confirmAction}) {
         box.checked = cfg.enabled.includes(site.id);
         box.value = site.id;
         line.append(box, node("p", hints[site.risk], "meta"));
-        if (box.checked && data.minimum && !data.error) {
+        if (master.checked && box.checked && data.minimum && !data.error) {
           const blocked = (site.risk === "required" && cfg.hr === "exclude") || (site.risk === "unknown" && cfg.hr !== "all");
           line.append(node("p", blocked ? "当前 H&R 条件会跳过本站" : site.message || "等待定时检查", "meta"));
         }
         stations.append(line);
       }
     }
+    showMasterState();
     field("history").hidden = !data.recent.length;
     const labels = new Map(data.stations.map(s => [s.id, s.label]));
     field("recent").replaceChildren(...data.recent.map(job => {
@@ -133,6 +145,7 @@ export function initSeeding({byId, node, api, confirmAction}) {
   function changed() {
     if (!last || refresh.disabled) return;
     dirty = true;
+    showMasterState();
     feedback.textContent = "修改尚未保存";
     save.disabled = false;
   }
@@ -143,7 +156,8 @@ export function initSeeding({byId, node, api, confirmAction}) {
     event.preventDefault();
     if (save.disabled) return;
     const current = generation, value = Number(minimum.value);
-    const policy = {revision, enabled: [...stations.querySelectorAll("wa-checkbox")].filter(el => el.checked).map(el => el.value)};
+    const policy = {revision, auto_enabled: master.checked === true,
+      enabled: [...stations.querySelectorAll("wa-checkbox")].filter(el => el.checked).map(el => el.value)};
     for (const key of ["minimum", ...numbers]) {
       const el = field(key), n = Number(el.value);
       if (!el.value || !Number.isInteger(n) || n < Number(el.min) || n > Number(el.max)) {
@@ -164,7 +178,8 @@ export function initSeeding({byId, node, api, confirmAction}) {
     const warnings = [];
     if (value < last.minimum) warnings.push("下一轮自动清理可能移除之前受保护的到期任务和文件。");
     const enabled = last.stations.filter(s => policy.enabled.includes(s.id));
-    if (value && enabled.length && (!last.minimum || enabled.some(s => !last.policy.enabled.includes(s.id)) ||
+    if (policy.auto_enabled && value && enabled.length && (!last.policy.auto_enabled || !last.minimum ||
+        enabled.some(s => !last.policy.enabled.includes(s.id)) ||
         [...numbers, ...strings].some(k => policy[k] !== last.policy[k]))) {
       warnings.push("将为 " + enabled.map(s => s.label).join("、") + " 自动下载，每个最多 " + policy.max_mb + " MB。");
       if (policy.free !== "only") warnings.push("可能消耗站点下载流量。");
@@ -195,6 +210,8 @@ export function initSeeding({byId, node, api, confirmAction}) {
     dirty = false;
     last = null;
     stations.replaceChildren();
+    master.checked = false;
+    field("enabled").textContent = "";
     field("recent").replaceChildren();
     minimum.value = field("directory").value = feedback.textContent = "";
     draw({error: "正在检查…"});

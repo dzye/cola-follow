@@ -74,13 +74,18 @@
           <p class="hint">仅保护 Cola 自动清理。手动移除、下载器自身规则和其他工具仍可能停止做种。「立即检查」只刷新统计。</p>
         </section>
         <form id="seed-form" class="panel">
-          <div class="section-head"><h2>做种保护与自动补种</h2><span id="seed-enabled" class="count"></span></div>
+          <div class="section-head"><h2>做种保护与自动补种</h2></div>
           <div class="seed-fields">
             <wa-input id="seed-minimum" label="每站最低做种数" type="number" min="0" max="9999" step="1" required disabled></wa-input>
             <wa-input id="seed-minutes" label="检查间隔（分钟）" type="number" min="1" max="1440" step="1" required></wa-input>
             <wa-input id="seed-consecutive" label="连续不足次数" type="number" min="1" max="100" step="1" required></wa-input>
           </div>
-          <p class="hint">下限保护所有站点，设为 0 会同时暂停自动补种。仅为勾选站点下载，缺口会扣除下载中的任务。关闭站点后保留已有任务。</p>
+          <p class="hint">下限保护所有站点。设为 0 会关闭保护，同时暂停自动补种。</p>
+          <div class="seed-master">
+            <wa-checkbox id="seed-auto-enabled" disabled>自动补种总开关</wa-checkbox>
+            <span id="seed-enabled" class="count" role="status"></span>
+          </div>
+          <p class="hint">保存后生效。关闭总开关会暂停新增补种和补种到期清理，保留站点选择、已有任务和做种保护。开启后只为勾选站点补种，缺口会扣除下载中的任务。</p>
           <div id="seed-stations"></div>
           <details id="seed-options">
             <summary>选种、磁盘和保留设置</summary>

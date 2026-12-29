@@ -16,14 +16,19 @@ from .source_config import SITES
 
 DEFAULTS = dict(minutes=5, consecutive=3, parallel=1, max_mb=1000, reserve_gb=50,
                 min_seeds=1, order="small", free="prefer", hr="exclude", days=0,
-                directory="", enabled=[], revision=0)
+                directory="", auto_enabled=False, enabled=[], revision=0)
 LIMITS = dict(minutes=(1, 1440), consecutive=(1, 100), parallel=(1, 10), max_mb=(1, 1000000),
               reserve_gb=(0, 1000000), min_seeds=(1, 1000000), days=(0, 3650))
 
 
 def validate_policy(data, sites=SITES):
+    # Pre-switch policies can retain their station choices, but never grant permission.
+    if isinstance(data, dict) and "auto_enabled" not in data:
+        data = dict(data, auto_enabled=False)
     if not isinstance(data, dict) or set(data) != set(DEFAULTS):
         raise Problem("补种配置不完整，请刷新后重试")
+    if type(data["auto_enabled"]) is not bool:
+        raise Problem("自动补种总开关须为布尔值")
     for key, (low, high) in LIMITS.items():
         if type(data[key]) is not int or not low <= data[key] <= high:
             raise Problem("请检查补种参数的取值范围")
@@ -114,7 +119,8 @@ class Refill:
             return dict(minimum=value, **self.status())
 
     def _current(self, cfg, config, floor):
-        return self.policy() == cfg and self.store.config() == config and self.monitor.minimum() == floor and floor > 0
+        return (cfg["auto_enabled"] and floor > 0 and self.policy() == cfg
+                and self.store.config() == config and self.monitor.minimum() == floor)
 
     def _jobs(self, qb, rows):
         key = downloader(qb)
@@ -294,7 +300,7 @@ class Refill:
                 self.streak.clear()
                 return
             snapshot = self.monitor.refresh()
-            if snapshot["error"] or not floor or not cfg["enabled"]:
+            if snapshot["error"] or not floor or not cfg["auto_enabled"] or not cfg["enabled"]:
                 self.streak.clear()
                 self.messages.clear()
                 return

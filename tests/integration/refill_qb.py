@@ -31,6 +31,10 @@ def check(root, qb, config):
     service = app.refill
     cfg = dict(service.policy(), enabled=["bao"], consecutive=1, reserve_gb=0, days=1)
     service.save(dict(minimum=3, policy=cfg))
+    service.cycle()
+    assert not service.policy()["auto_enabled"] and not qb.find(digest)
+    catalogs.search.assert_not_called()
+    service.save(dict(minimum=3, policy=dict(service.policy(), auto_enabled=True)))
     print("space", qb.free_space_at(cfg["directory"]), flush=True)
     service.cycle()
     print(service.messages, flush=True)
@@ -58,6 +62,10 @@ def check(root, qb, config):
         service.cycle()
         assert qb.find(digest)
         rows.append(dict(current, hash="1"*40, infohash_v1="1"*40, infohash_v2=""))
+        service.save(dict(minimum=1, policy=dict(service.policy(), auto_enabled=False)))
+        service.cycle()
+        assert qb.find(digest)
+        service.save(dict(minimum=1, policy=dict(service.policy(), auto_enabled=True)))
         service.cycle()
         print(service.messages, flush=True)
     wait_for(lambda: qb.find(digest) is None and not (Path(job["path"]) / "refill.mkv").exists(),

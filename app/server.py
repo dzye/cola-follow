@@ -327,14 +327,17 @@ class Application:
         with self.cleanup.lock:
             current = self.store.config()
             switched = any(current.get(k) != config[k] for k in ("qb_url", "qb_user"))
+            refill_reset = False
             if switched:
                 if self.store.rows("SELECT 1 FROM subscription_moves"):
                     raise Problem("请先完成目录迁移，再切换下载器地址或账号", status=409)
                 if self.tracker.scanning:
                     raise Problem("正在检查订阅，请等本次检查结束后再切换下载器地址或账号", status=409)
                 policy = self.refill.policy()
-                if policy["enabled"]:
-                    self.refill.save(dict(minimum=self.seeding.minimum(), policy=dict(policy, enabled=[])))
+                refill_reset = policy["auto_enabled"] or bool(policy["enabled"])
+                if refill_reset:
+                    self.refill.save(dict(minimum=self.seeding.minimum(),
+                                          policy=dict(policy, auto_enabled=False, enabled=[])))
             self.store.save_config(config)
             self.seeding.latest = None
             self.refill.streak.clear()
@@ -343,8 +346,8 @@ class Application:
                 self.movies.clear()
         self.tracker.wake.set()
         message = "已验证站点读取与下载器连接，设置已保存"
-        if switched and policy["enabled"]:
-            message += "。下载器地址或账号已变更，请在做种监控重新选择自动补种站点"
+        if refill_reset:
+            message += "。下载器地址或账号已变更，自动补种已关闭，请在做种监控重新选择站点"
         if getattr(downloader, "version", (0, 0)) < (5, 0):
             message += "。当前 qBittorrent 版本不支持按任务控制子目录；如需所有集直接放入所选目录，请在 qB 下载设置中关闭“创建子文件夹”（会影响其他任务）"
         return {"message": message}
