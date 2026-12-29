@@ -4,11 +4,12 @@ import os
 import secrets
 import sqlite3
 import time
+from pathlib import PurePosixPath
 
 from . import cleanup_guard as guard
-from . import pack_meta, replacement
+from . import move_guard, pack_meta, replacement
 from .cleanup import identity
-from .clients import Problem, info_hash, valid_path
+from .clients import Problem, info_hash, standard_video_name, valid_path
 from .episodes import format_episodes
 from .metainfo import verify_torrent
 
@@ -98,8 +99,59 @@ def _owned(task, row, tag):
             raise Problem("合集任务添加时间或标记已变化，未修改下载器")
 
 
-def _selection(entries, files, wanted):
+def _layout(entries, files, wanted, row):
+    """Pin the full qB index mapping before the first rename, including skipped files."""
     mapped = pack_meta.match_files(entries, files)
+    roots = {}
+    for entry in mapped:
+        parts = pack_meta._qb_path(entry["name"])
+        entry["name"] = "/".join(parts)
+        roots.setdefault(move_guard.key(parts[0]), set()).add(entry["index"])
+    for entry in mapped:
+        n = entry["episode"]
+        if n not in wanted:
+            continue
+        ext = PurePosixPath(entry["name"]).suffix
+        dest = pack_meta._component(standard_video_name(row["title"], row["season"], n, ext))
+        owners = roots.setdefault(move_guard.key(dest), set())
+        if owners and (owners != {entry["index"]} or entry["name"] != dest):
+            raise Problem("合集统一命名与其他文件或目录冲突，未启动下载")
+        owners.add(entry["index"])
+        if dest != entry["name"]:
+            entry["original"] = entry["name"]
+            entry["name"] = dest
+    return mapped
+
+
+def _mapped_files(entries, files):
+    # Already armed reservations made by older versions retain their original paths.
+    if "index" not in entries[0]:
+        return pack_meta.match_files(entries, files), []
+    if not isinstance(files, list) or len(files) != len(entries):
+        raise Problem("合集文件数量已变化")
+    actual = {}
+    for f in files:
+        if (not isinstance(f, dict) or type(f.get("index")) is not int or f["index"] in actual
+                or type(f.get("size")) is not int):
+            raise Problem("合集文件索引或大小无效")
+        actual[f["index"]] = f
+    rename = []
+    for entry in entries:
+        f = actual.get(entry["index"])
+        if not f or f["size"] != entry["size"]:
+            raise Problem("合集文件索引或大小已变化")
+        name = "/".join(pack_meta._qb_path(f["name"]))
+        if name != entry["name"]:
+            if name != entry.get("original"):
+                raise Problem("合集文件路径与已核验的选集不符")
+            rename.append((name, entry["name"]))
+        if ".unwanted" in f["name"].split("/") and f.get("priority"):
+            raise Problem("已选视频仍在下载器的忽略目录中，等待下次检查")
+    return entries, rename
+
+
+def _selection(entries, files, wanted):
+    mapped, rename = _mapped_files(entries, files)
     selected = {f["episode"]: f for f in mapped if f["episode"] in wanted}
     if selected.keys() != wanted:
         raise Problem("合集没有完整覆盖所需集号")
@@ -112,7 +164,21 @@ def _selection(entries, files, wanted):
         entry["name"] = entry["name"].removesuffix(".!qB")
         if not enable and ".unwanted" in entry["name"].split("/"):
             raise Problem("已选视频仍在下载器的忽略目录中，等待下次检查")
-    return selected, skip, enable
+    return selected, skip, enable, rename
+
+
+def _rename(qb, row, tag, task, rename):
+    move_guard.check_rename_conflicts(qb, task, {name for pair in rename for name in pair})
+    for root in {task["save_path"], task.get("download_path")} - {"", None}:
+        move_guard.check_dest(qb, root, [[dest, 0, True] for _, dest in rename], {})
+    for old, dest in rename:
+        current = qb.find(row["hash"])
+        if not current:
+            raise Problem("合集任务不可见，已停止改名")
+        _owned(current, row, tag)
+        if current.get("state") not in _STOPPED or current.get("download_path") != task.get("download_path"):
+            raise Problem("合集未保持暂停或临时目录变化，已停止改名")
+        qb.rename_file(row["hash"], old, dest)
 
 
 def _release_unsubmitted(store, plan, jobs):
@@ -171,7 +237,7 @@ def deliver(store, sub, site, qb, value, data=None):
     entries = json.loads(plan["manifest"])
     task = qb.find(value)
     if not task:
-        if plan["armed"]:
+        if plan["armed"] or "index" in entries[0]:
             raise Problem("已选集的任务暂时不可见，请核对下载器")
         if row["tried"] and time.time() - row["tried"] < 120:
             return False
@@ -200,7 +266,7 @@ def deliver(store, sub, site, qb, value, data=None):
                 raise Problem("合集预订已变化，未提交下载器")
         row["tried"] = tried
         qb.add(data, row["save_path"], stopped=True, tag=tag)
-    configured = False
+    configured = renamed = False
     for i in range(18):
         if i:
             time.sleep(.2)
@@ -216,8 +282,19 @@ def deliver(store, sub, site, qb, value, data=None):
             files = qb.files(value)
             if not files and stopped:
                 continue
-            selected, skip, enable = _selection(entries, files, wanted)
-            if plan["armed"] and (skip or enable or any(
+            if not plan["armed"] and "index" not in entries[0]:
+                entries = _layout(entries, files, wanted, row)
+                owner = dict(hash=value, added=task["added_on"], tag=tag, downloader=replacement.downloader(qb))
+                row["speed_json"] = json.dumps(dict(owner=owner))
+                with store.db() as db:
+                    changed = db.execute("""UPDATE pack_pending SET manifest=? WHERE tag=? AND armed=0
+                                          AND manifest=?""", (json.dumps(entries), tag, plan["manifest"]))
+                    if changed.rowcount != 1:
+                        raise Problem("合集预订已变化，请重新检查")
+                    db.execute("UPDATE jobs SET speed_json=? WHERE id IN (SELECT job_id FROM cleanup_files WHERE owner_tag=?)",
+                               (row["speed_json"], tag))
+            selected, skip, enable, rename = _selection(entries, files, wanted)
+            if plan["armed"] and (skip or enable or rename or any(
                     json.loads(j["pack_json"]) != dict(selected[j["n"]], root=sub["save_path"]) for j in jobs)):
                 raise Problem("已确认的合集选集发生变化，请在下载器中核对")
         except Problem:
@@ -225,6 +302,11 @@ def deliver(store, sub, site, qb, value, data=None):
                 qb.stop(value)
             raise
         if not skip and not enable:
+            if rename:
+                if not renamed:
+                    _rename(qb, row, tag, task, rename)
+                    renamed = True
+                continue
             break
         if not configured:
             if skip:
@@ -233,7 +315,7 @@ def deliver(store, sub, site, qb, value, data=None):
                 qb.set_file_priority(value, enable, 1)
             configured = True
     else:
-        raise Problem("合集文件优先级尚未核实，等待下次检查")
+        raise Problem("合集选集或统一命名尚未核实，等待下次检查")
     # Persist the approved selection before start. A retry may observe it already running.
     proof = json.dumps({"owner": {"hash": value, "added": task["added_on"], "tag": tag,
                                    "downloader": replacement.downloader(qb)}})
@@ -266,8 +348,8 @@ def deliver(store, sub, site, qb, value, data=None):
         if state not in _RUNNING or (state in _STOPPED and current.get("progress") != 1):
             raise Problem("合集下载状态异常，尚未确认启动")
         try:
-            actual, skip, enable = _selection(entries, qb.files(value), wanted)
-            if actual != selected or skip or enable:
+            actual, skip, enable, rename = _selection(entries, qb.files(value), wanted)
+            if actual != selected or skip or enable or rename:
                 raise Problem("启动后合集文件选择发生变化")
         except Problem as exc:
             qb.stop(value)
@@ -276,6 +358,8 @@ def deliver(store, sub, site, qb, value, data=None):
     else:
         raise Problem("等待下载器确认合集已启动")
     note = "合集已选第 " + format_episodes(wanted) + " 集"
+    if "index" in entries[0]:
+        note += "，已统一命名"
     with store.db() as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""UPDATE jobs SET state='sent',actual_path=save_path,updated=?,selection_note=?,name_checked=1,speed_json=?

@@ -140,10 +140,10 @@ class PackDownloadTests(unittest.TestCase):
         self.site.release(11, 4)
         self.scan()
         self.assert_jobs([(3, 10), (4, 11), (5, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E03.mkv", "Video/Test.S01E05.mkv"})])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E03.mkv", "测试剧 - S01E05.mkv"})])
         self.assertEqual([e for e in self.qb.events if e[1] == value],
                          [("add_stopped", value), ("priority", value, "stoppedDL", {0, 1, 2, 4, 6}, 0),
-                          ("start", value)])
+                          ("rename", value), ("rename", value), ("start", value)])
         tag = self.qb.items[value]["tags"]
         self.assertTrue(tag.startswith("cola-"))
         for row in self.jobs()[::2]:
@@ -169,9 +169,9 @@ class PackDownloadTests(unittest.TestCase):
         self.assert_jobs([(3, 10), (4, 11), (5, 11), (6, 12)])
         self.assertEqual(self.site.issued, [10, 11, 12])
         self.assertEqual(len({path for _, path in self.qb.added}), 3)
-        self.assertEqual(self.qb.starts, [(first, {"Video/Test.S01E03.mkv"}),
-                                          (second, {"Video/Test.S01E04.mkv", "Video/Test.S01E05.mkv"}),
-                                          (third, {"Video/Test.S01E06.mkv"})])
+        self.assertEqual(self.qb.starts, [(first, {"测试剧 - S01E03.mkv"}),
+                                          (second, {"测试剧 - S01E04.mkv", "测试剧 - S01E05.mkv"}),
+                                          (third, {"测试剧 - S01E06.mkv"})])
 
     def test_prior_pack_and_overlapping_versions_choose_only_four_once(self):
         self.db.add_sub(WORK, 1, 1, [], PATH)
@@ -185,8 +185,8 @@ class PackDownloadTests(unittest.TestCase):
         self.restart()
         self.scan()
         self.assert_jobs([(1, 10), (2, 10), (3, 10), (4, 13)])
-        self.assertEqual(self.qb.starts, [(first, {f"Video/Test.S01E0{i}.mkv" for i in (1, 2, 3)}),
-                                         (second, {"Video/Test.S01E04.mkv"})])
+        self.assertEqual(self.qb.starts, [(first, {f"测试剧 - S01E0{i}.mkv" for i in (1, 2, 3)}),
+                                         (second, {"测试剧 - S01E04.mkv"})])
         self.assertEqual(self.site.issued, [10, 13])
 
     def test_disjoint_pack_reports_gap_and_later_fills_middle(self):
@@ -199,7 +199,7 @@ class PackDownloadTests(unittest.TestCase):
         second = self.site.pack(11, "1-4")
         self.scan()
         self.assert_jobs([(1, 10), (2, 11), (3, 10), (4, 11)])
-        self.assertEqual(self.qb.starts[-1], (second, {"Video/Test.S01E02.mkv", "Video/Test.S01E04.mkv"}))
+        self.assertEqual(self.qb.starts[-1], (second, {"测试剧 - S01E02.mkv", "测试剧 - S01E04.mkv"}))
         self.assertNotIn("未提交", self.db.current(sid)["note"])
 
     def test_mislabeled_single_never_starts_an_entire_pack(self):
@@ -236,7 +236,7 @@ class PackDownloadTests(unittest.TestCase):
         self.assert_jobs([(2, 11), (4, 11)])
         self.assertEqual(self.qb.files(external), snapshot)
         self.assertFalse(any(event[1] == external for event in self.qb.events))
-        self.assertEqual(self.qb.starts, [(other, {"Video/Test.S01E02.mkv", "Video/Test.S01E04.mkv"})])
+        self.assertEqual(self.qb.starts, [(other, {"测试剧 - S01E02.mkv", "测试剧 - S01E04.mkv"})])
 
     def test_start_ack_without_state_change_is_pending_and_retried(self):
         self.db.add_sub(WORK, 1, 2, [], PATH)
@@ -249,7 +249,7 @@ class PackDownloadTests(unittest.TestCase):
         self.restart()
         self.scan()
         self.assert_jobs([(2, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E02.mkv"})])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E02.mkv"})])
         self.assertEqual(len(self.qb.added), 1)
 
     def test_removed_source_before_add_does_not_block_alternative_after_restart(self):
@@ -284,7 +284,7 @@ class PackDownloadTests(unittest.TestCase):
         self.restart()
         self.scan()
         self.assert_jobs([(3, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E03.mkv"})])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E03.mkv"})])
 
     def test_removed_subscription_with_pending_add_does_not_restart_old_task(self):
         sid = self.db.add_sub(WORK, 1, 1, [], PATH)
@@ -314,7 +314,7 @@ class PackDownloadTests(unittest.TestCase):
         self.restart()
         self.scan()
         self.assert_jobs([(2, 10), (3, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E02.mkv", "Video/Test.S01E03.mkv"})])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E02.mkv", "测试剧 - S01E03.mkv"})])
         self.assertEqual((len(self.qb.added), self.site.issued), (1, [10]))
 
     def test_readded_pack_with_same_tags_after_lost_start_is_not_claimed(self):
@@ -378,8 +378,8 @@ class PackDownloadTests(unittest.TestCase):
         self.restart()
         self.scan()
         self.assert_jobs([(2, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E02.mkv"})])
-        self.assertEqual([event[0] for event in self.qb.events], ["add_stopped", "priority", "start"])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E02.mkv"})])
+        self.assertEqual([event[0] for event in self.qb.events], ["add_stopped", "priority", "rename", "start"])
 
     def test_priority_failure_stays_stopped_until_subscription_resumes(self):
         sid = self.db.add_sub(WORK, 1, 2, [], PATH)
@@ -396,5 +396,65 @@ class PackDownloadTests(unittest.TestCase):
         self.db.write("UPDATE subscriptions SET active=1 WHERE id=?", (sid,))
         self.scan()
         self.assert_jobs([(2, 10), (3, 10)])
-        self.assertEqual(self.qb.starts, [(value, {"Video/Test.S01E02.mkv", "Video/Test.S01E03.mkv"})])
+        self.assertEqual(self.qb.starts, [(value, {"测试剧 - S01E02.mkv", "测试剧 - S01E03.mkv"})])
         self.assertEqual(len(self.qb.added), 1)
+
+    def test_partial_rename_resumes_by_index_and_preserves_source_names(self):
+        self.db.add_sub(WORK, 1, 2, [], PATH)
+        value = self.site.pack(10, "1-3")
+        rename = self.qb.rename_file
+
+        def interrupted(key, old, new):
+            self.assertEqual(self.qb.items[key]["state"], "stoppedDL")
+            rename(key, old, new)
+            raise Problem("模拟改名后断线")
+
+        with patch.object(self.qb, "rename_file", side_effect=interrupted):
+            self.scan()
+        self.assert_jobs([(2, 10), (3, 10)], "pending")
+        self.assertFalse(self.qb.starts)
+        self.restart()
+        self.scan()
+        self.assert_jobs([(2, 10), (3, 10)])
+        self.assertEqual(len(self.qb.added), 1)
+        self.assertEqual(self.qb.events.count(("rename", value)), 2)
+        for job in self.jobs():
+            pack = json.loads(job["pack_json"])
+            self.assertEqual(pack["original"], f'Video/Test.S01E{job["n"]:02}.mkv')
+            self.assertEqual(pack["name"], f'测试剧 - S01E{job["n"]:02}.mkv')
+            self.assertEqual(self.db.rows("SELECT source_name FROM cleanup_files WHERE job_id=?", (job["id"],)),
+                             [{"source_name": pack["name"]}])
+        self.assertTrue(all(f["priority"] == 0 for f in self.qb.files(value) if f["index"] not in (2, 3)))
+
+    def test_rename_conflict_stays_stopped_and_does_not_overwrite(self):
+        self.db.add_sub(WORK, 1, 2, [], PATH)
+        value = self.site.pack(10, "1-2")
+        with patch.object(self.qb, "directory_entries", create=True, return_value=["测试剧 - S01E02.MKV"]):
+            self.scan()
+        self.assert_jobs([(2, 10)], "pending")
+        self.assertEqual(self.qb.items[value]["state"], "stoppedDL")
+        self.assertNotIn(("rename", value), self.qb.events)
+        self.assertIn("同名", self.jobs()[0]["selection_note"])
+
+    def test_rename_retry_rejects_swapped_equal_size_indices(self):
+        self.db.add_sub(WORK, 1, 2, [], PATH)
+        value = self.site.pack(10, "1-3")
+        with patch.object(self.qb, "rename_file", side_effect=Problem("模拟断线")):
+            self.scan()
+        a, b = [f for f in self.qb.file_lists[value] if f["index"] in (2, 3)]
+        a["index"], b["index"] = b["index"], a["index"]
+        self.restart()
+        self.scan()
+        self.assert_jobs([(2, 10), (3, 10)], "pending")
+        self.assertFalse(self.qb.starts)
+        self.assertNotIn(("rename", value), self.qb.events)
+
+    def test_season_two_matches_single_episode_naming(self):
+        from app.pack_download import _layout
+        names = [f"[示例剧].Example.2026.S02E{n:02d}.1080p.WEB-DL.H265-GROUP.mkv"
+                 for n in range(1, 9)]
+        entries = [dict(name=name, size=500, episode=n) for n, name in enumerate(names, 1)]
+        files = [dict(name=name, size=500, index=i) for i, name in enumerate(names)]
+        plan = _layout(entries, files, {8}, {"title": "示例剧", "season": 2})
+        self.assertEqual([e["name"] for e in plan], names[:7] + ["示例剧 - S02E08.mkv"])
+        self.assertEqual(plan[7]["original"], names[7])

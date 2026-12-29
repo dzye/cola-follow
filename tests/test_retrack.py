@@ -122,7 +122,7 @@ class RetrackTests(unittest.TestCase):
         self.scan()
         self.scan()
         self.assertEqual(self.current(), {1: 1, 2: 2, 3: 1, 4: 1})
-        self.assertEqual(self.qb.starts[-1], (new, {"Video/Test.S01E02.mkv"}))
+        self.assertEqual(self.qb.starts[-1], (new, {"测试剧 - S01E02.mkv"}))
         self.assertEqual(self.qb.files(old), old_files)
         self.assertFalse(any(e[1] == old for e in self.qb.events))
         self.assertEqual(len(self.qb.added), 2)

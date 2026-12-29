@@ -18,7 +18,7 @@
 - 一个具有 `read` 和 `download` 权限的 COLAPT API Key。
 - 已启用 WebUI 的 qBittorrent。请确认可乐追剧容器能够访问 WebUI，且 qBittorrent 对下载目录有写权限。
 
-[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.13.1`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
+[compose.hub.yaml](compose.hub.yaml) 使用 [Docker Hub 上的发布镜像](https://hub.docker.com/r/mikey9302/cola-follow)，当前固定为 `mikey9302/cola-follow:1.13.2`。无需安装 Python 或克隆仓库。已安装的用户请直接看[升级与备份](#升级与备份)。
 
 **飞牛 NAS 图形界面**
 
@@ -182,8 +182,8 @@ docker compose -f compose.hub.yaml up -d
 
 - 去重依据是本地订阅记录和能通过站点种子标识核对的 qBittorrent 任务。Cola 不扫描手工拷到 NAS 的视频，也不会改动你已有任务的文件选择。
 - 选集仅支持能核对季号且每集对应一个视频文件的 v1 多文件种子。混季、集号重复、一个视频含多集或清单无法核实时，Cola 会跳过该版本或暂停任务并提示。缺少的集数会在后续检查时继续匹配，提交中断会先核对原任务。
-- 每个新合集使用订阅目录下独立的 `cola-…` 子目录，保留原视频文件名。Cola 先暂停添加，按文件索引排除其他集、封面和字幕，核对实际选集后再启动。相邻视频可能共享分片，qBittorrent 可能多传输少量边界数据并保留 `.parts` 缓存。
-- 合集内每集有独立的下载记录，共用一个 qBittorrent 任务。在「下载记录 → 详情」可查看本集进度、视频路径和选源说明。合集跳过单集自动换源和改名。
+- 每个新合集使用订阅目录下独立的 `cola-…` 子目录。Cola 先暂停添加，按文件索引排除其他集、封面和字幕，再通过 qBittorrent 将选中视频统一为与单集相同的 `剧名 - S02E08.mkv` 格式，保留扩展名。实际选集、文件大小和新名称均核对通过后才启动。目标重名或文件归属异常时保持暂停。相邻视频可能共享分片，qBittorrent 可能多传输少量边界数据并保留 `.parts` 缓存。
+- 合集内每集有独立的下载记录，共用一个 qBittorrent 任务。在「下载记录 → 详情」可查看本集进度、视频路径和选源说明。已启动的历史合集保留原路径，合集不参与单集自动换源。飞牛影视中已经匹配到其他条目的历史文件，可用「手动匹配影片」选回原剧并填入季、集序号，无需移动做种文件。
 
 ### 目录与文件名
 
@@ -380,10 +380,10 @@ GitHub 源码包不包含 `images/*.tar`。普通安装请用 [Docker Hub 镜像
 在仓库根目录执行。镜像提供 Python 和依赖，测试读取当前工作区的代码。测试容器不联网，也不挂载现有的订阅数据卷。
 
 ~~~sh
-docker pull mikey9302/cola-follow:1.13.1
+docker pull mikey9302/cola-follow:1.13.2
 docker run --rm --network none --pull=never \
   -v "$PWD/app:/opt/cola/app:ro" -v "$PWD/tests:/opt/cola/tests:ro" \
-  mikey9302/cola-follow:1.13.1 python -m unittest discover -s tests -q
+  mikey9302/cola-follow:1.13.2 python -m unittest discover -s tests -q
 ~~~
 
 ### 在本机运行
@@ -421,6 +421,7 @@ docker build -t cola-follow:mcp-dev .
 
 | 版本 | 主要变化 |
 | --- | --- |
+| 1.13.2 | 新合集补集时统一剧名和季集编号，降低媒体库拆分同一季的概率。历史做种文件保持原路径。 |
 | 1.13.1 | 新增自动补种总开关，默认关闭。可先设置各站和补种参数，确认后统一开启。 |
 | 1.13.0 | 新增按站做种监控、自动清理下限保护和按站开启的自动补种。支持多站选源、站点管理与缺集监听。升级后每站默认保护 3 个正常做种，自动补种默认关闭。 |
 | 1.12.0 | 新增「搜索下载」，支持搜索电影、筛选版本、选择保存目录、防止重复下载和查看手动下载记录。兼容手机操作和微信通知，不影响订阅追更。 |

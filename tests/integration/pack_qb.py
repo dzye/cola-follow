@@ -110,7 +110,10 @@ def run(root, config, source, first):
     site = OfflineSite(shared)
     key, files = site.key, site.files
     qb = CheckedQB(config)
-    qb.first, qb.names = first, list(files)
+    qb.first = first
+    qb.names = [name if n < first else f"Cola - S01E{n:02d}.mkv"
+                for n, name in enumerate(files, 1)]
+    expected_data = dict(zip(qb.names, files.values()))
     configure(qb, 39102, temporary=shared)
     seed = root / "seed"
     seed.mkdir(parents=True)
@@ -141,7 +144,7 @@ def run(root, config, source, first):
         meta = json.loads(job["pack_json"])
         assert job["hash"] == key and job["actual_path"] == job["save_path"] == str(dest)
         assert (meta["episode"], meta["index"], meta["name"], meta["size"], meta["root"]) == (
-            n, n - 1, name, len(files[name]), str(path)), meta
+            n, n - 1, name, len(expected_data[name]), str(path)), meta
     qb.verify_files(key)
     length = len(files[qb.names[0]])
     expected = length * len(wanted) + (length * (first - 1)) % PIECE
@@ -155,7 +158,7 @@ def run(root, config, source, first):
     for entry in rows:
         name = entry["name"]
         if entry["priority"]:
-            assert entry["progress"] == 1 and (dest / name).read_bytes() == files[name]
+            assert entry["progress"] == 1 and (dest / name).read_bytes() == expected_data[name]
         else:
             assert entry["progress"] < 1 and not any(p.name.startswith(name) for p in dest.rglob("*"))
     print("PASS scan and loopback transfer", [(f["name"], f["priority"], f["progress"]) for f in rows],
@@ -203,7 +206,7 @@ def run(root, config, source, first):
     assert neighbor.read_bytes() == sentinel and not (dest / qb.names[2]).exists()
     dest = target / task["tags"]
     assert qb.find(key)["save_path"] == str(dest)
-    assert (dest / qb.names[2]).read_bytes() == files[qb.names[2]]
+    assert (dest / qb.names[2]).read_bytes() == expected_data[qb.names[2]]
     app.cleanup.cycle()
     updated = plans()
     assert all(p["can_delete"] and p["due_at"] == before[n]["due_at"] for n, p in updated.items()), updated
@@ -212,7 +215,7 @@ def run(root, config, source, first):
     app.cleanup.action({"action": "delete", "id": sid, "job_id": jobs[0]["id"], "version": before[3]["version"]})
     assert qb.find(key) is None
     assert not (dest / qb.names[2]).exists()
-    assert (dest / qb.names[3]).read_bytes() == files[qb.names[3]]
+    assert (dest / qb.names[3]).read_bytes() == expected_data[qb.names[3]]
     assert neighbor.read_bytes() == sentinel
     after = plans()
     assert after[3]["state"] == "deleted" and after[4]["detached"] and after[4]["can_delete"], after

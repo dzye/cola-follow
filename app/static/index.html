@@ -508,7 +508,7 @@
       <wa-input id="subscription-path" name="save_path" label="本次订阅的最终目录" required placeholder="/downloads/电视剧/剧名"></wa-input>
       <p class="hint">默认在父目录下追加剧名。已有剧集文件夹时，可直接选择或修改最终目录。</p>
       <wa-button id="layout-help-toggle" class="disclosure" appearance="plain" type="button" aria-controls="layout-help" aria-expanded="false"><svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>文件整理规则</wa-button>
-      <p id="layout-help" class="hint" hidden>单集视频会尝试按「剧名 - S01E01.mkv」整理。合集只选缺少的集数，在本次目录下单独建文件夹并保留原文件名。集号无法核对时，会继续等其他版本。</p>
+      <p id="layout-help" class="hint" hidden>单集和新合集的选中视频按「剧名 - S01E01.mkv」整理。合集只补缺集，单独建文件夹做种。集号无法核对时，会继续等其他版本。</p>
       <div id="new-cleanup"></div>
       <p id="sub-error" class="error" role="alert"></p>
       <wa-button class="primary" appearance="filled" variant="brand" type="submit">确认订阅</wa-button>
