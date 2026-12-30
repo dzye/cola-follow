@@ -1,0 +1,30 @@
+.sub-panel:not([hidden]), .sub-block, .sub-task, .sub-choice {display:grid; min-width:0; gap:var(--space-sm)}
+.sub-panel:not([hidden]) {gap:var(--space-lg)}
+.sub-panel h2, .sub-panel h3, .sub-panel p, .sub-task p {margin:0}
+.sub-panel h2 {font-size:1.25rem}
+.sub-panel h3 {font-size:1rem}
+.sub-block, .sub-task {border-top:1px solid var(--line); padding-top:var(--space-md)}
+.sub-task {margin-top:var(--space-md); overflow-wrap:anywhere}
+.sub-panel wa-input, #sub-search :is(wa-input,wa-select) {margin:0; min-width:0}
+.subtitle-actions:not([hidden]) {display:flex; align-items:center; gap:var(--space-xs); flex-wrap:wrap}
+.subtitle-actions > a {color:var(--primary-active); display:inline-flex; align-items:center; min-height:44px}
+.sub-grid {display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:var(--space-xs)}
+.sub-order {max-width:28rem}
+.sub-order .subtitle-actions {justify-content:space-between; padding-block:2px}
+.sub-order wa-button::part(button), .sub-link::part(button) {color:var(--primary-active); font-size:.875rem}
+.sub-tools {margin-bottom:var(--space-md)}
+.sub-link {justify-self:start}
+.sub-link::part(button) {padding-inline:0}
+#sub-dialog {--width:min(680px,calc(100vw - 24px))}
+#sub-search {align-items:flex-end; margin-bottom:var(--space-sm)}
+#sub-search > * {flex:1 1 170px}
+.sub-choice {background:var(--wa-color-neutral-fill-quiet,#f6f5f4); border-radius:var(--radius-md); padding:var(--space-sm); gap:6px}
+.sub-choice wa-button {justify-self:start}
+#settings .settings-tabs, #parameters .settings-tabs {flex-wrap:wrap}
+@media(max-width:720px){
+  #settings .settings-tabs {justify-content:flex-start}
+  .sub-panel wa-checkbox, .sub-panel wa-button::part(button), .sub-link::part(button), .subtitle-actions wa-button::part(button), .sub-choice wa-button::part(button) {min-height:44px}
+  .sub-panel wa-checkbox::part(base) {min-height:44px; align-items:center}
+  #sub-dialog::part(footer) {padding:8px}
+  #sub-dialog .subtitle-actions wa-button::part(button) {padding-inline:9px}
+}

@@ -8,6 +8,8 @@
 !app/*.py
 !app/scraper/
 !app/scraper/**
+!app/subtitles/
+!app/subtitles/*.py
 !app/static/
 !app/static/*.html
 !app/static/*.css

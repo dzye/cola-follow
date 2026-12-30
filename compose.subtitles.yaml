@@ -1,0 +1,15 @@
+# Bind just the authorised media subtree. Leave browsing and cleanup mounts read-only.
+services:
+  cola-follow:
+    environment:
+      COLA_SUBTITLE_QB_ROOT: "${COLA_SUBTITLE_QB_ROOT:?请指定 qBittorrent 中的媒体目录}"
+      COLA_SUBTITLE_MEDIA_ROOT: /media/subtitles
+      ASSRT_TOKEN: "${ASSRT_TOKEN:-}"
+      SUBDL_API_KEY: "${SUBDL_API_KEY:-}"
+    volumes:
+      - type: bind
+        source: "${COLA_SUBTITLE_NAS_ROOT:?请指定 NAS 上对应的字幕写入目录}"
+        target: /media/subtitles
+        read_only: false
+        bind:
+          create_host_path: false

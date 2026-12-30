@@ -81,7 +81,7 @@ def run(root, qb, config):
         else:
             raise AssertionError("Should have rejected this selection")
 
-    previous = base / "already-seeding"
+    previous = base / "already-seeding" / "1080p-2"
     previous.mkdir(parents=True)
     torrent, old_hash = site.sources[1]
     qb.add(torrent, str(previous))
@@ -118,6 +118,8 @@ def run(root, qb, config):
     assert not store.rows("SELECT id FROM notification_outbox")
     reject(2, base / "duplicate", 409)
     alternate = base / "alternate"
+    alternate.mkdir()
+    (alternate / "Other.mkv").write_bytes(b"unrelated")
     assert submit(3, alternate)["confirm"] and site.issued == [2]
     assert qb.find(site.sources[3][1]) is None
     print("PASS new nested directory, tagged movie and subtitle, duplicate and confirmation checks", flush=True)
@@ -133,7 +135,9 @@ def run(root, qb, config):
     wait_for(lambda: qb.find(value)["progress"] == 1, "movie recheck failed")
     qb.start(value)
     wait_for(lambda: qb.find(value)["state"] in ("stalledUP", "uploading"), "movie not seeding")
-    check_submission(submit(3, alternate, allow_another=True), 3, alternate)
+    check_submission(submit(3, alternate, allow_another=True), 3, alternate / "合成电影 (2026)")
+    assert (alternate / "Other.mkv").read_bytes() == b"unrelated"
+    assert not (alternate / "Alternative.mkv").exists()
     assert site.issued == [2, 3]
     app.notifications.observe()
     app.notifications.observe()

@@ -41,6 +41,54 @@ class SourceTests(unittest.TestCase):
     def run_search(self, **kw):
         return self.action(**{**self.data, **kw})
 
+    def test_catalog_discovery_all_kinds_no_seed_gate_or_secrets(self):
+        kinds = ["tv", "anime", "movie", "music", "documentary", "variety", "unknown", ""]
+        rows = [Candidate(str(i), "演示 2026 1080p 中字", 0, kind=k, link="SECRET", digest="SECRET")
+                for i, k in enumerate(kinds, 1)]
+        rows += [rows[0], Candidate("99", "无关", 8), Candidate("100", "演示 720p", 4)]
+        self.clients.search = Mock(return_value=(rows, True))
+        result = self.action("search", query="演示", site="lemon", year="2026", resolution="1080p", subtitle="zh")
+        self.assertEqual(kinds, [r["kind"] for r in result["items"]])
+        self.assertTrue(result["more"])
+        self.assertNotIn("SECRET", json.dumps(result))
+        seeded = self.action("search", query="演示", site="lemon", seeded=True)
+        self.assertEqual(["100"], [r["id"] for r in seeded["items"]])
+
+    def test_discovery_uses_unrestricted_cola_and_digitalcore_empty_response(self):
+        self.store.save_config(dict(api_key="offline"))
+        self.cola.return_value.page.return_value = dict(items=[
+            dict(media=dict(category=k, title="演示"), versions=[dict(id=i, release_name="Test")])
+            for i,k in enumerate(["tv","anime","movie"], 1)], total_pages=1)
+        result = self.action("search", query="演示", site="cola")
+        self.assertEqual(["tv", "anime", "movie"], [r["kind"] for r in result["items"]])
+        self.assertNotIn("category", self.cola.return_value.page.call_args.args[0])
+        self.clients.get = Mock(return_value=b"")
+        self.assertEqual(dict(items=[], more=False), self.action("search", query="演示", site="dc"))
+        with self.assertRaises(Problem):
+            self.action("search", query="演示", site="bp")
+
+    def test_catalog_selection_pins_page_site_and_id_without_fallback(self):
+        self.clients.search = Mock(return_value=([Candidate("1", "PRED-375", 9, kind="private"),
+                                                 Candidate("2", "PRED-375", 2, kind="private")], True))
+        data = dict(kind="private", query="PRED-375", order=["bp"], selection=dict(id="2",page=5))
+        result = self.action(**data)
+        self.assertEqual(["2"], [r["id"] for r in result["choices"]])
+        self.assertEqual(5, self.clients.search.call_args.args[-1])
+        self.clients.search.return_value = ([Candidate("1","PRED-375",9,kind="private")], True)
+        self.assertFalse(self.action(**data)["choices"])
+        self.assertEqual(2, self.clients.search.call_count)
+        with self.assertRaises(Problem):
+            self.action(**{**data, "order":["cola"]})
+
+    def test_catalog_search_validates_activation_token_and_page(self):
+        self.clients.search = Mock()
+        self.store.write("INSERT INTO settings VALUES('source_plan',?)", (json.dumps(dict(
+            enabled=["cola"], profiles={}, order=PUBLIC, revision=1)),))
+        for site, page in [("bp", 1), ("cola", 1), ("unknown", 1), ("bp", False), ("bp", -1)]:
+            with self.assertRaises(Problem):
+                self.action("search", query="演示", site=site, page=page)
+        self.clients.search.assert_not_called()
+
     @staticmethod
     def row(ep="01-04", seeds=2, res="2160p", **kw):
         return Candidate("42", "演示 2026 S01E" + ep + " " + res, seeds, **kw)

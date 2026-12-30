@@ -34,7 +34,7 @@ if (op === 'init') {
   assert(app.origin === origin && app.hostname===url.hostname && ['http:', 'https:'].includes(app.protocol))
   manifest.content_scripts = [{matches:[app.protocol+'//'+app.hostname+'/*'],js:['launcher.js']}]
   fs.writeFileSync(path.join(out,'launcher.js'), 'const colaOrigin='+JSON.stringify(origin)+';\n'+fs.readFileSync(path.join(src,'launcher.js'),'utf8'))
-  for (const file of ['schedule.js','sites.js', 'weekly.js', 'worker.js','transport.js','report.html','report.js','report.css']) {
+  for (const file of ['schedule.js','stations.json','worker.js','transport.js','report.html','report.js','report.css']) {
     fs.copyFileSync(path.join(src, file),path.join(out,file))
   }
   fs.writeFileSync(path.join(out,'pair.json'),JSON.stringify(cfg),{mode:0o600})

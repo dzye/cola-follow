@@ -12,7 +12,7 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
   const slot = () => subId() || group();
   const global = () => el("scope").value === "global";
   const title = k => config.sites.find(s => s.id === k)?.label || k;
-  let config, plan, generation = 0, previewId = 0;
+  let config, plan, selection, generation = 0, previewId = 0;
   const stallFields = el("admin").querySelectorAll(".src-stall wa-input[name]");
   function applyPlan(saved) {
     config = saved;
@@ -66,7 +66,7 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     box.replaceChildren();
     el("more").replaceChildren();
     el("revert").hidden = global() || !plan.profiles[slot()];
-    el("priority").textContent = global() ? "影响未单独排序的类型。独立分组不参与全局搜索。" :
+    el("priority").textContent = global() ? "影响未单独排序的类型。独立分组单独排序，手动全站搜索仍会查询。" :
       (plan.profiles[slot()] ? "已自定义" : subId() ? "继承类型方案" : "按类型筛选") + " · 拖拽或用箭头排序，上方站点优先";
     let dragging;
     seq.forEach((k, i) => {
@@ -141,6 +141,16 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     el("episodes").required = !!sub;
     el("follow").hidden = !sub;
     el("tracking").hidden = !series;
+    el("selected").hidden = !selection;
+    el("sub").disabled = el("order-panel").hidden = el("new-watch").hidden = !!selection;
+    el("compare").hidden = !!selection;
+    if (selection) {
+      el("query").disabled = true;
+      el("kind").disabled = !!selection.kind;
+      el("tracking").hidden = true;
+      el("selected").querySelector("strong").textContent = title(selection.site) + " · #" + selection.id;
+      el("selected").querySelector("p").textContent = selection.title;
+    }
     el("start-fields").hidden = !!sub;
     el("track-error").textContent = "";
     el("track").textContent = !sub ? "创建多站订阅" : sub.multi ? "更新追更条件" : "开启多站追更";
@@ -161,7 +171,8 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     }
     updatePath();
     el("quality").hidden = group() === "music";
-    el("help").textContent = sub ? "请输入目标集号。沿用订阅的画质条件，排除已有记录及起点前的集数。" :
+    el("help").textContent = selection ? "只核验所选站点和编号。" + (series ? "请核对季号并填写目标集号。" : "请核对资源类型和统一片名。") :
+      sub ? "请输入目标集号。沿用订阅的画质条件，排除已有记录及起点前的集数。" :
       group() === "private" ? "仅查询独立站。已保存的初始 RSS 使用 test 过滤条件。" :
       "按作品名筛选。限定年份可减少同名误选，版本搜索可留空集号。";
     el("scope").value = "current";
@@ -359,19 +370,32 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
   function downloadCard(card,pick,sub,series) {
     const footer = node("div",null,"src-delivery");
     let path, browse;
+    const destination = value => {
+      const parent = value.trim().replace(/\/+$/, "");
+      if (!pick.folder || !parent || parent.endsWith("/" + pick.folder)) return value.trim();
+      return seriesFolderPath(parent, pick.folder);
+    };
     if (sub) footer.append(node("p","保存目录　" + sub.save_path));
     else {
       path = node("wa-input");
-      path.setAttribute("label","最终保存目录");
+      path.setAttribute("label",pick.folder ? "保存到父目录" : "最终保存目录");
       path.setAttribute("maxlength","1024");
       path.required = true;
       const dir = series ? folderName() : seriesFolderName(canonical()) + "/" + pick.site + "-" + pick.id;
-      path.value = series && el("path").value || seriesFolderPath(config.save_path,dir);
+      path.value = pick.folder ? config.save_path : (series && el("path").value || seriesFolderPath(config.save_path,dir));
       browse = makeButton("浏览 NAS","src-delivery-browse");
-      browse.onclick = () => openFolders(path);
+      browse.onclick = () => openFolders(path, undefined, pick.folder ? destination : undefined);
       const field = node("div",null,"folder-field");
       field.append(path,browse);
       footer.append(field);
+      if (pick.folder) {
+        const preview = node("p", "", "hint src-destination");
+        path.oninput = () => {
+          preview.textContent = path.value?.trim() ? "单文件自动建目录　" + destination(path.value) : "";
+        };
+        path.oninput();
+        footer.append(preview);
+      }
     }
     const notice = [
       !sub && series && "会创建暂停的同季订阅，仅登记所选集。恢复订阅后才会自动追更。",
@@ -384,7 +408,7 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     const id = previewId;
     submit.onclick = async () => {
       if (id !== previewId || submit.disabled || path && !path.reportValidity()) return;
-      const data = {ticket:pick.ticket,save_path:sub ? sub.save_path : path.value.trim()};
+      const data = {ticket:pick.ticket,save_path:sub ? sub.save_path : destination(path.value)};
       const details = [
         title(pick.site) + " · " + pick.title,version(pick),data.save_path,pick.names.join("\n"),notice,
         pick.audit.protection.rule, "提交后可能产生下载流量和保种义务。"
@@ -418,7 +442,9 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
   function criteria() {
     const series = ["anime","tv"].includes(group());
     const q = el("quality").value;
-    return {subscription:subId(), kind:group(), order:searchOrder(), canonical:subId() ? "" : (el("canonical").value || "").trim(),
+    return {subscription:subId(), kind:group(), order:selection ? [selection.site] : searchOrder(),
+        selection:selection ? {id:selection.id, page:selection.page} : undefined,
+        canonical:subId() ? "" : (el("canonical").value || "").trim(),
         query:el("query").value || "", season:series ? Number(el("season").value) : 1,
         episodes:series ? el("episodes").value || "" : "", year:el("year").value || "",
         quality:q === "any" || group() === "music" || subId() ? "" : q,
@@ -456,9 +482,14 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     drawForm();
   };
   el("kind").onchange = drawForm;
+  el("selected").querySelector("wa-button").onclick = () => {
+    selection = null;
+    el("verify").checked = false;
+    drawForm();
+  };
   el("attendance").onclick = () => {
     if (!el("attendance").hasAttribute("data-connected")) {
-      message("请在已登录站点的 Chrome 中打开「扩展程序 → Cola 签到」，按站启用并保存时间。需使用 0.2.0 或以上版本。");
+      message("请在已登录站点的 Chrome 中打开「扩展程序 → Cola 签到」，保存计划到飞牛并同步登录状态。请使用 0.3.0 或以上版本和配套的 NAS 签到服务。");
     }
   };
   el("scope").onchange = drawOrder;
@@ -495,7 +526,9 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
     admin.reset();
     ++generation;
     clear();
-    config = plan = null;
+    config = plan = selection = null;
+    el("selected").querySelector("p").textContent = "";
+    el("selected").querySelector("strong").textContent = "";
     el("work").hidden = el("admin").hidden = el("save").disabled = true;
     el("toggle").textContent = "站点管理";
     el("sites").replaceChildren();
@@ -522,6 +555,7 @@ export function initSources({byId, node, makeButton, api, notify, confirmAction,
       if (id !== generation) return;
       if (config?.save_path !== saved.save_path) el("parent").replaceChildren();
       applyPlan(saved);
+      if (target) selection = target.selection || null;
       const current = target ? target.subscription || "" : subId();
       if (target) {
         el("admin").hidden = el("watches").hidden = true;

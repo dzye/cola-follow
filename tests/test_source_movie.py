@@ -1,4 +1,5 @@
 """Multi-site movie requests use local test doubles. Never connect to a downloader."""
+import json
 import tempfile
 import time
 import unittest
@@ -11,9 +12,9 @@ from app.source_movie import movie_names
 from app.state import Store
 
 if __package__:
-    from .test_pack_meta import file, hashes, torrent
+    from .test_pack_meta import encode, file, hashes, torrent
 else:
-    from test_pack_meta import file, hashes, torrent
+    from test_pack_meta import encode, file, hashes, torrent
 
 
 def selection(*paths, kind="movie", site="bao", title="例片", year="2026"):
@@ -23,6 +24,13 @@ def selection(*paths, kind="movie", site="bao", title="例片", year="2026"):
     pick = dict(site=site, id="13", title="Test release", quality="1080p", audit=audit, canonical=title,
                 year=year, kind=kind, names=movie_names(title, year, kind, audit))
     return pick, raw
+
+
+def single(name, title="IPX-534", kind="private"):
+    raw = encode({b"info": {b"name": name.encode(), b"length": 4, b"private": 1, **hashes(b"data", 4)}})
+    audit = read_manifest(raw, 1)
+    return dict(site="luna" if kind == "music" else "bp", id="13", title="Demo", quality="", audit=audit,
+                canonical=title, year="", kind=kind, names=movie_names(title, "", kind, audit)), raw
 
 
 class OfflineQB:
@@ -70,6 +78,43 @@ class MultiSiteMovieTests(unittest.TestCase):
     def submit(self, selection, path="/movie/test", **kw):
         return self.service.submit_source(self.config, *selection, path, **kw)
 
+    def test_single_file_uses_final_stem_and_never_checks_parent_as_empty(self):
+        pick, raw = single("original.mp4")
+        pick["folder"] = "../forged"
+        with patch.object(self.qb, "directory_entries", side_effect=lambda path: ["IPX-580-C.mp4"] if path == "/番剧" else []):
+            result = self.submit((pick, raw), "/番剧")
+        self.assertEqual("sent", result["state"])
+        self.assertEqual([("add", "/番剧/IPX-534", True), ("rename", "original.mp4", "IPX-534.mp4")], self.qb.events)
+        job, = self.store.rows("SELECT save_path,actual_path FROM manual_downloads")
+        self.assertEqual(dict(save_path="/番剧/IPX-534", actual_path="/番剧/IPX-534"), job)
+
+    def test_existing_single_folder_and_rooted_file_are_not_nested_twice(self):
+        self.submit(single("IPX-534.mp4"), "/番剧/IPX-534/")
+        self.submit(selection("one.mp4"), "/电影/目录种子")
+        self.assertEqual(["/番剧/IPX-534", "/电影/目录种子"],
+                         [e[1] for e in self.qb.events if e[0] == "add"])
+
+    def test_single_music_track_keeps_selected_destination(self):
+        self.submit(single("作品.flac", kind="music"), "/音乐/专辑")
+        self.assertEqual([("add", "/音乐/专辑", True)], self.qb.events)
+
+    def test_two_standalone_videos_are_isolated_before_first_write(self):
+        self.submit(single("PRED-375.restored.mp4", title="PRED-375"), "/番剧")
+        self.submit(single("IPX-580-C.mp4", title="IPX-580-C"), "/番剧")
+        self.assertEqual(["/番剧/PRED-375", "/番剧/IPX-580-C"],
+                         [e[1] for e in self.qb.events if e[0] == "add"])
+        self.assertEqual([], self.store.rows("SELECT * FROM subscriptions"))
+
+    def test_single_folder_collision_and_overlong_paths_do_not_fall_back_to_root(self):
+        with patch.object(self.qb, "directory_entries", return_value=["old.nfo"]) as listing:
+            with self.assertRaisesRegex(Problem, "已有文件"):
+                self.submit(single("IPX-534.mp4"), "/番剧")
+            listing.assert_called_once_with("/番剧/IPX-534")
+        with self.assertRaises(Problem):
+            self.submit(single("IPX-534.mp4"), ("/" + "a"*254)*4)
+        self.assertFalse(self.qb.events)
+        self.assertFalse(self.store.rows("SELECT * FROM manual_downloads"))
+
     def test_verified_movie_rename_preserves_original_and_sidecars(self):
         pick = selection("folder/movie.MKV", "cover.jpg", "sample.mp4", title="片:名?")
         result = self.submit(pick)
@@ -78,6 +123,8 @@ class MultiSiteMovieTests(unittest.TestCase):
                          self.qb.events)
         row, = self.store.rows("SELECT * FROM manual_downloads")
         self.assertEqual(("bao", "movie", 13), (row["source_site"], row["source_kind"], row["torrent_id"]))
+        meta, = self.store.rows("SELECT * FROM subtitle_meta")
+        self.assertEqual("folder/movie.MKV", json.loads(meta["originals"])["2"])
         for table in ("subscriptions", "jobs", "episodes", "cleanup_files"):
             self.assertFalse(self.store.rows("SELECT 1 FROM " + table))
 
@@ -145,11 +192,12 @@ class MultiSiteMovieTests(unittest.TestCase):
             with self.subTest(files=files), self.assertRaises(Problem):
                 selection(*files)
 
-    def test_albums_and_private_never_enable_notices(self):
+    def test_albums_and_private_never_enable_notices_or_subtitles(self):
         album = selection("CD1/01.flac", "cover.jpg", "CD1/02.flac", kind="music", site="luna")
         self.assertEqual(["CD1/01.flac", "CD1/02.flac"], album[0]["names"])
-        self.submit(album, "/album", notify=True)
+        self.submit(album, "/album", notify=True, subtitle=True)
         self.assertEqual([("add", "/album", True)], self.qb.events)
-        self.submit(selection("test.mp4", kind="private", site="bp", year=""), "/private", notify=True)
+        self.submit(selection("test.mp4", kind="private", site="bp", year=""), "/private", notify=True, subtitle=True)
         self.assertEqual(("rename", "test.mp4", "例片.mp4"), self.qb.events[-1])
         self.assertEqual([], self.store.rows("SELECT * FROM manual_downloads WHERE notify IS NOT 0"))
+        self.assertEqual([], self.store.rows("SELECT * FROM subtitle_meta WHERE enabled IS NOT 0"))

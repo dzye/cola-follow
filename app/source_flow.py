@@ -234,6 +234,7 @@ class SourceFlow:
                     _, p["names"] = source_delivery.layout(p)
                 else:
                     p["names"] = source_movie.movie_names(p["canonical"], p["year"], p["kind"], p["audit"])
+                    p["folder"] = source_movie.single_folder(p["kind"], p["audit"], p["names"])
             except Problem as exc:
                 p["blocked"] = str(exc)
         return result
@@ -248,7 +249,8 @@ class SourceFlow:
             if pick.get("blocked"):
                 continue
             ticket = secrets.token_urlsafe(24)
-            criteria = {k:data[k] for k in ("query", "canonical", "kind", "year", "season", "quality", "free", "subscription") if k in data}
+            criteria = {k:data[k] for k in ("query", "canonical", "kind", "year", "season", "quality",
+                                             "free", "subscription", "selection") if k in data}
             criteria.update(order=[pick["site"]], episodes=format_episodes(pick["episodes"]) if pick["episodes"] else "")
             if pick["episodes"]:
                 criteria["first_target"] = min(n for p in result["choices"] for n in p["episodes"])

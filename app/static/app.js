@@ -3,6 +3,7 @@
 import {initSources} from "./sources.js";
 import {initScraper} from "./scraper.js";
 import {initSeeding} from "./seeding.js";
+import {initSubtitles} from "./subtitles.js";
 import {initMovies} from "./movies.js";
 
 const byId = (id) => document.getElementById(id);
@@ -178,6 +179,7 @@ function showLogin() {
   if (detailsDialog.open) detailsDialog.open = false;
   movies.reset();
   sources.reset();
+  subtitles.reset();
   seeding.reset();
   selectSource("all");
   for (const list of Object.values(lists)) list.reset();
@@ -279,6 +281,7 @@ async function setupSettingsTabs(list) {
       panels[index].hidden = tab !== active;
     }
     if (active.id === "tab-notifications") loadNotifications();
+    if (active.id.startsWith("tab-sub-")) subtitles.settings(active.getAttribute("aria-controls"));
   }
   for (const [index, tab] of tabs.entries()) {
     // Give the single focusable control the tab role, not a tab wrapping a second button.
@@ -1292,10 +1295,15 @@ function downloadView(id) {
   const transfer = node("div", null, "record-transfer");
   const status = node("p", null, "meta");
   transfer.append(line, status);
+  const subtitle = makeButton("字幕", "sub-link", "plain");
+  subtitle.onclick = () => subtitles.open(String(id));
+  transfer.append(subtitle);
   row.append(top, transfer, detailButton("history", id));
 
   function update(job) {
     const {terminal, issue, pending, percent, speed, state} = downloadStatus(job);
+    subtitle.hidden = terminal || job.state !== "sent" || job.other_downloader;
+    subtitle.textContent = job.subtitle_status ? "字幕 · " + job.subtitle_status : "搜索字幕";
     const stateClass = issue ? "state issue" : job.download_stale ? "state muted" : pending ? "state pending" : "state";
     row.classList.toggle("stale", Boolean(job.download_stale));
     if (badge.textContent !== state || badge.className !== stateClass) {
@@ -1587,14 +1595,16 @@ for (const button of sourceButtons) button.onclick = () => {
   selectSource(button.dataset.source);
   lists.history.load(1);
 };
+const subtitles = initSubtitles({byId, node, makeButton, api, notify, confirmAction, history: () => dashboard.history});
 const sources = initSources({
   byId, node, makeButton, api, notify, confirmAction, openFolders, setupDirectoryPicker,
   seriesFolderName, seriesFolderPath, refreshAfterSave
 });
 byId("movie-sources").onclick = () => {
-  const title = byId("movie-mode").value === "title";
+  const mode = byId("movie-mode").value;
+  const title = ["title", "all"].includes(mode);
   const quality = byId("movie-resolution").value;
-  switchView("sources", {kind:"movie", query:title ? byId("movie-query").value : "",
+  switchView("sources", {kind:mode === "all" ? "tv" : "movie", query:title ? byId("movie-query").value : "",
     year:byId("movie-year").value, quality:quality === "all" ? "any" : quality});
   if (!title) notify("多站搜索使用片名，请填写作品名。");
 };
@@ -1606,6 +1616,7 @@ const seeding = initSeeding({byId, node, api, confirmAction});
 byId("seed-notice").onclick = () => switchView("seeding");
 const movies = initMovies({
   byId, node, makeButton, api, notify, formMessage, fileSize, confirmAction,
+  openSource: target => switchView("sources", target),
   openFolder: input => openFolders(input), getDashboard: () => dashboard,
   showDownloads: () => {
     lists.history.reset(true);
@@ -1743,7 +1754,7 @@ function drawFolderStart() {
   byId("folder-start-edit").textContent = enabled ? "更改起点" : "配置说明";
 }
 
-async function openFolders(input, start = dashboard.folder_start) {
+async function openFolders(input, start = dashboard.folder_start, previewPathFor) {
   const settingStart = input === null;
   const movie = input === byId("movie-path") && input?.dataset.folder;
   const picker = input === movePath ? byId("move-picker") :
@@ -1777,8 +1788,8 @@ async function openFolders(input, start = dashboard.folder_start) {
   folderObserver.disconnect();
   folderList.replaceChildren(tree);
   folderList.scrollTop = 0;
-  byId("folder-refresh").onclick = () => openFolders(input, start);
-  folderUp.onclick = () => openFolders(input, start.split("/").slice(0, -1).join("/"));
+  byId("folder-refresh").onclick = () => openFolders(input, start, previewPathFor);
+  folderUp.onclick = () => openFolders(input, start.split("/").slice(0, -1).join("/"), previewPathFor);
   let selected = null, root, savingStart = false;
   const parentPath = () => folderPath(root, selected.dataset.path);
   const savePath = () => (picker || movie) && folderAppend.checked ?
@@ -1790,7 +1801,7 @@ async function openFolders(input, start = dashboard.folder_start) {
       byId("folder-path").textContent = "请选择文件夹";
       return;
     }
-    const path = savePath();
+    const path = previewPathFor ? previewPathFor(savePath()) : savePath();
     const tooLong = Array.from(path).length > 1024;
     const previewPath = byId("folder-path");
     previewPath.textContent = path;
@@ -1844,7 +1855,7 @@ async function openFolders(input, start = dashboard.folder_start) {
       return;
     }
     input.value = savePath();
-    if (movie) input.dispatchEvent(new Event("input", {bubbles: true}));
+    if (movie || previewPathFor) input.dispatchEvent(new Event("input", {bubbles: true}));
     if (input === settingsForm.elements.save_path) settingsDirty = true;
     if (input === movePath) movePathChanged();
     if (input === subForm.elements.save_path) newCleanup.update();

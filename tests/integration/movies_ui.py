@@ -11,6 +11,10 @@ from unittest.mock import patch
 from playwright.sync_api import expect, sync_playwright
 
 from app.server import Application, ColaServer, Handler
+from app.clients import Problem
+from app.source_clients import Candidate
+from app.source_audit import protection, read_manifest
+from app.source_config import save_private
 from app.state import Store
 from cleanup_qb import make_torrent
 from cleanup_ui import Downloads
@@ -76,6 +80,7 @@ def check(browser, width, output):
         store.add_directory("影库", "/media/影库")
         store.add_directory("电影", "/downloads/电影")
         app = server.application = Application(store, "only-for-tests", lambda _: site, lambda _: qb)
+        app.sources.settings.baseline = root / "test-sites.json"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         page = browser.new_page(viewport={"width": width, "height": 844 if mobile else 930},
                                 is_mobile=mobile, has_touch=mobile, locale="zh-CN")
@@ -122,6 +127,60 @@ def check(browser, width, output):
             navigate("movies")
             tap("#movie-search")
             expect(query).to_be_focused()
+
+            # All-site search uses only the local fixtures, including the independent group.
+            kinds = dict(bao="tv", nova="anime", lemon="movie", dc="", luna="music", retro="anime", bp="private")
+            save_private(app.sources.settings.baseline, {key:dict(credential="offline", feeds={}) for key in kinds})
+            calls = []
+            def catalog(key, token, term, kind, season, number):
+                calls.append((key, term, number))
+                if key == "nova" and calls.count((key, term, number)) == 1:
+                    raise Problem("连接失败或超时")
+                if key == "cola":
+                    return [], False
+                if key == "bp" and number == 1:
+                    return [], True
+                return [Candidate(str(80 + number), term + " S01E03 1080p", 0 if key=="dc" else 4,
+                                  kind=kinds[key], size=1024)], False
+            with patch.object(app.sources.catalogs, "search", catalog):
+                expect(loc("#movie-mode")).to_have_js_property("value", "all")
+                query.fill("PRED-375")
+                tap("#movie-search")
+                expect(loc("#movie-search-msg")).to_contain_text("已查询 8 站 · 5 条结果 · 1 站失败")
+                assert sorted(key for key, _, _ in calls) == sorted([*kinds, "cola"])
+                expect(loc("#movie-results")).to_contain_text("暂无可用做种")
+                tap('.catalog-more:has-text("重试")')
+                expect(loc("#movie-search-msg")).to_contain_text("6 条结果")
+                tap('.catalog-more:visible:has-text("加载更多")')
+                expect(loc("#movie-search-msg")).to_have_text("已查询 8 站 · 7 条结果")
+                layout("all")
+                tap('.catalog-group:has-text("BitPorn") .catalog-result wa-button')
+                expect(loc("#src-selected")).to_contain_text("BitPorn · #82")
+                expect(loc("#src-kind")).to_have_js_property("value", "private")
+                expect(loc("#src-verify")).to_have_js_property("checked", False)
+                tap("#src-run")
+                expect(loc("#src-output")).to_contain_text("选中 1 个候选")
+                assert calls[-1] == ("bp", "PRED-375", 2) and not qb.tasks
+                audit = read_manifest(make_torrent("PRED-375.restored.mp4", b"offline")[0], 1)
+                audit.update(protection=protection("bp"), matched=True, checked=1, hr=None)
+                with patch("app.source_flow.Fresh.inspect", return_value=audit):
+                    tap(".src-inspect")
+                    expect(loc(".src-destination")).to_contain_text("/downloads/PRED-375")
+                tap(".src-delivery-browse")
+                tap('#folder-list wa-tree-item[data-path="影库"] > span')
+                expect(loc("#folder-path")).to_have_text("/media/影库/PRED-375")
+                tap("#folder-accept")
+                expect(loc(".src-destination")).to_contain_text("/media/影库/PRED-375")
+                loc(".src-delivery wa-input input").fill("/media/影库/PRED-375/")
+                tap(".src-download-choice")
+                expect(loc("#confirm-message")).to_contain_text("/media/影库/PRED-375")
+                expect(loc("#confirm-message")).not_to_contain_text("/PRED-375/PRED-375")
+                tap("#confirm-cancel")
+                assert not qb.tasks
+                tap("#src-selected wa-button")
+                expect(loc("#src-order-panel")).to_be_visible()
+                navigate("movies")
+                select("#movie-mode", "title")
 
             # Finish an obsolete request last. Old results must not replace the new search.
             delayed = []

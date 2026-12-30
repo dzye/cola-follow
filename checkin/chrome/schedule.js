@@ -23,4 +23,11 @@ function schedule(value={}) {
 function due(plan, history, clock) {
   return sites.filter(site=>plan[site].enabled && plan[site].time<=clock.time && (history[site]?.day!==clock.day || history[site].audit===true))
 }
-if (typeof module!=='undefined') module.exports={schedule,chinaTime,due,period}
+// A missing receipt is never permission to repeat a submission.
+function recoveryMode(row,day) {
+  if (!row || row.day!==day) return null
+  if (['pending','uncertain','locked','error'].includes(row.status)) return 'verify'
+  if (['unknown','login','challenge'].includes(row.status)) return 'retry'
+  return null
+}
+if (typeof module!=='undefined') module.exports={schedule,chinaTime,due,period,recoveryMode}

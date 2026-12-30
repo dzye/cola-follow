@@ -221,9 +221,42 @@ class Flow(unittest.TestCase):
         self.c.search.return_value = [Candidate("77", "Film 2026 1080p", 3, kind="movie", free=True)], False
         pick = self.act("inspect", kind="movie", query="Film", canonical="片名", year="2026", order=["bao"])["choices"][0]
         self.assertEqual(["片名 (2026).mkv"], pick["names"])
+        self.assertFalse(pick["folder"])  # one video inside a torrent root
         r = self.act("download", ticket=pick["ticket"], save_path="/film")
         self.assertEqual("sent", r["state"])
         self.assertIn(("rename", "Film.mkv", "片名 (2026).mkv"), self.qb.calls)
+
+    def test_rootless_single_episode_stays_in_series_directory(self):
+        for kind, n in (("tv", 1), ("anime", 2)):
+            name = f"Show.S01E{n:02d}.mp4"
+            self.raw["bao"] = encode({
+                b"announce": ("https://" + SITES["bao"][1] + "/announce/SECRET").encode(),
+                b"info": {b"name": name.encode(), b"length": 4, b"private": 1, **hashes(b"data", 4)},
+            })
+            self.c.search.side_effect = None
+            self.c.search.return_value = [Candidate("77", f"Show 2026 S01E{n:02d} 2160p", 5,
+                                                    kind=kind, free=True)], False
+            spec = dict(self.data, kind=kind, canonical=f"示例{kind}", episodes=str(n), order=["bao"])
+            pick, = self.act("inspect", **spec)["choices"]
+            self.assertTrue(pick["audit"]["single_file"])
+            self.assertFalse(pick.get("folder"))
+            directory = f"/剧集/{kind}"
+            result = self.act("download", ticket=pick["ticket"], save_path=directory)
+            self.assertEqual(directory, self.store.current(result["subscription"])["save_path"])
+            self.assertEqual(directory, self.qb.find(pick["audit"]["hash"])["save_path"])
+
+    def test_catalog_ticket_stays_on_chosen_page_and_release(self):
+        self.raw["bao"] = torrent("bao", [1], movie=True)
+        self.c.search.side_effect = None
+        self.c.search.return_value = [Candidate("80", "Film 1080p", 20, kind="movie"),
+                                      Candidate("77", "Film 720p", 1, kind="movie")], True
+        result = self.act("inspect", kind="movie", query="Film", order=["bao"], selection=dict(id="77", page=4))
+        pick, = result["choices"]
+        self.assertEqual("77", pick["id"])
+        verified, _ = self.app.flow.materialize(self.app.flow.tickets[pick["ticket"]])
+        self.assertEqual("77", verified["id"])
+        self.assertEqual([4, 4], [call.args[-1] for call in self.c.search.call_args_list])
+        self.assertFalse(self.qb.calls)
 
     def test_movie_fallback_and_exact_ticket_recheck(self):
         self.raw["bao"] = torrent("bao", [1, 2])

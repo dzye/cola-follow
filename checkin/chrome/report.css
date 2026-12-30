@@ -23,11 +23,11 @@ wa-input::part(base) {border-radius:4px}
 ul {background:white;border:1px solid #e6e6e6;border-radius:12px;padding:0 20px;margin:16px 0}
 li {display:grid;grid-template-columns:155px 145px 145px 1fr;gap:12px;padding:6px 0}
 li:last-child {border-bottom:none}
-small {font-weight:400;color:#615d59}
 @media(max-width:840px) {
   li {grid-template-columns:minmax(0,1fr) 136px;padding:14px 0;gap:6px}
   li wa-input {grid-row:1;grid-column:2}
-  li small,li span {grid-column:1/-1;text-align:left}
+  li small,li span {grid-column:1/-1;text-align:left;justify-content:flex-start}
+  li span {text-align:left}
   ul {padding:0 12px}
 }
 @media(max-width:380px) {

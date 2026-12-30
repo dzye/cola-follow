@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/vendor/webawesome/styles/themes/default.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/movies.css">
+  <link rel="stylesheet" href="/subtitles.css">
   <link rel="stylesheet" href="/sources.css">
   <link rel="stylesheet" href="/seeding.css">
   <link rel="stylesheet" href="/scraper.css">
@@ -226,6 +227,10 @@
           <div id="src-layout">
             <div class="panel">
               <div class="section-head"><h2>查找资源</h2><span class="count">先预演</span></div>
+              <div id="src-selected" class="src-pick" hidden>
+                <strong></strong><p class="hint"></p>
+                <wa-button type="button" appearance="outlined">取消限定</wa-button>
+              </div>
               <form id="src-form">
                 <wa-select id="src-sub" label="目标" value="new"><wa-option value="new" selected>自定义搜索</wa-option></wa-select>
                 <wa-select id="src-kind" label="资源类型" value="tv">
@@ -275,7 +280,7 @@
                 <p id="src-watch-error" class="src-error" role="alert"></p>
               </details>
             </div>
-            <div class="panel">
+            <div class="panel" id="src-order-panel">
               <div class="section-head"><h2>搜索顺序</h2><wa-button id="src-revert" appearance="plain">恢复继承</wa-button></div>
               <wa-select id="src-scope" aria-label="编辑范围" value="current"><wa-option selected value="current">当前方案</wa-option><wa-option value="global">全局顺序</wa-option></wa-select>
               <p class="hint" id="src-priority"></p>
@@ -290,22 +295,23 @@
       </section>
       <section id="movies" hidden>
         <header class="page-head">
-          <div><h1>搜索下载</h1><p class="subtitle">从 COLAPT 选片，或按站点优先级搜索并统一命名。</p></div>
+          <div><h1>搜索下载</h1><p class="subtitle" id="movie-scope">全站搜索会将关键词发给所有已启用且已配置凭据的站点，包括独立分组。</p></div>
           <wa-button id="movie-history" appearance="outlined" type="button">手动下载记录</wa-button>
         </header>
         <div class="panel">
-          <form id="movie-search-form" role="search" aria-label="电影搜索">
-            <wa-select id="movie-mode" value="title" aria-label="搜索方式">
-              <wa-option value="title" selected>片名</wa-option>
+          <form id="movie-search-form" role="search" aria-label="资源搜索">
+            <wa-select id="movie-mode" value="all" aria-label="搜索方式">
+              <wa-option value="all" selected>全站</wa-option>
+              <wa-option value="title">可乐电影</wa-option>
               <wa-option value="douban">豆瓣 ID</wa-option>
               <wa-option value="imdb">IMDb ID</wa-option>
             </wa-select>
-            <wa-input id="movie-query" aria-label="电影关键词" placeholder="中文名或原名" autocomplete="off" enterkeyhint="search" maxlength="160" required></wa-input>
+            <wa-input id="movie-query" aria-label="资源关键词" placeholder="作品名、编号或关键词" autocomplete="off" enterkeyhint="search" maxlength="160" required></wa-input>
             <wa-button id="movie-search" class="primary" appearance="filled" variant="brand" type="submit">
               <svg slot="start" class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>搜索
             </wa-button>
             <div class="movie-filters">
-              <wa-input id="movie-year" aria-label="上映年份" placeholder="上映年份" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></wa-input>
+              <wa-input id="movie-year" aria-label="年份" placeholder="年份" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="off"></wa-input>
               <wa-select id="movie-resolution" value="all" aria-label="清晰度">
                 <wa-option value="all" selected>全部清晰度</wa-option>
                 <wa-option value="2160p">2160p（4K）</wa-option>
@@ -323,8 +329,8 @@
             <wa-button id="movie-clear" appearance="plain" type="button">重置筛选</wa-button>
           </form>
           <div class="actions" id="movie-multi">
-            <wa-button id="movie-sources" appearance="outlined" type="button">多站搜索</wa-button>
-            <span class="hint">带入片名、年份和清晰度，预演后可逐项确认下载。</span>
+            <wa-button id="movie-sources" appearance="outlined" type="button">高级选源</wa-button>
+            <span class="hint">按类型、季集和站点优先级预演。</span>
           </div>
           <p id="movie-search-msg" class="hint" role="status"></p>
           <div id="movie-results"></div>
@@ -342,6 +348,10 @@
           <wa-button id="history-subscription" appearance="plain" type="button" data-source="subscription" aria-pressed="false">订阅下载</wa-button>
           <wa-button id="history-manual" appearance="plain" type="button" data-source="manual" aria-pressed="false">手动下载</wa-button>
         </div>
+        <div class="subtitle-actions sub-tools">
+          <wa-button type="button" id="sub-tasks">字幕任务</wa-button>
+          <wa-button type="button" id="sub-batch">补全本页字幕</wa-button>
+        </div>
         <p id="downloads-error" class="error" role="status"></p>
         <section class="panel list-panel">
           <div class="section-head"><h2>下载任务</h2><span id="history-count" class="count"></span></div>
@@ -352,8 +362,10 @@
         <header class="page-head"><h1>参数设置</h1></header>
         <div class="settings-tabs" role="tablist" aria-label="参数设置">
           <wa-button id="tab-directories" aria-controls="parameter-download-directories" appearance="plain" type="button">下载目录</wa-button>
+          <wa-button id="tab-sub-options" aria-controls="sub-options" appearance="plain" type="button">字幕设置</wa-button>
           <wa-button id="tab-folder-start" aria-controls="parameter-folder-start" appearance="plain" type="button">NAS 浏览起点</wa-button>
         </div>
+        <section class="panel sub-panel" id="sub-options" role="tabpanel" aria-labelledby="tab-sub-options" hidden></section>
         <section id="parameter-download-directories" class="panel parameter-module" role="tabpanel" aria-labelledby="tab-directories">
           <div class="directory-layout">
             <form id="directory-form" class="settings-form">
@@ -391,10 +403,12 @@
         <div class="settings-tabs" role="tablist" aria-label="连接设置">
           <wa-button id="tab-connection" aria-controls="settings-form" appearance="plain" type="button">站点与下载器</wa-button>
           <wa-button id="tab-notifications" aria-controls="notifications-panel" appearance="plain" type="button">微信通知</wa-button>
+          <wa-button id="tab-sub-connections" aria-controls="sub-connections" appearance="plain" type="button">字幕服务</wa-button>
           <wa-button id="tab-password" aria-controls="password-form" appearance="plain" type="button">管理密码</wa-button>
           <wa-button id="tab-agent" aria-controls="agent-panel" appearance="plain" type="button">Agent 接入</wa-button>
         </div>
         <div class="settings-layout">
+          <section id="sub-connections" role="tabpanel" aria-labelledby="tab-sub-connections" class="panel sub-panel" hidden></section>
           <form id="settings-form" class="settings-form panel" role="tabpanel" aria-labelledby="tab-connection">
             <fieldset class="site-config"><legend>COLAPT</legend>
               <wa-input name="api_key" label="API Key（可选）" type="password" autocomplete="off" maxlength="2048"></wa-input>
@@ -555,12 +569,31 @@
       </div>
       <p id="movie-path-preview" class="path"></p>
       <p class="hint">选择预设会追加片名和版本。请使用 qBittorrent 可写的独立空目录。</p>
+      <wa-checkbox id="movie-subtitle" hidden>完成后自动补全中文字幕</wa-checkbox>
       <wa-checkbox id="movie-notify">下载完成时发送微信通知</wa-checkbox>
       <p class="hint" id="movie-notify-hint">在「连接设置 → 微信通知」中启用通知并勾选「下载完成」后可选。</p>
       <p id="movie-submit-msg" class="hint" role="status"></p>
     </form>
     <wa-button id="movie-back" slot="footer" appearance="outlined" type="button" hidden>返回版本</wa-button>
     <wa-button id="movie-submit" slot="footer" class="primary" appearance="filled" variant="brand" type="button" hidden>确认下载</wa-button>
+  </wa-dialog>
+  <wa-dialog id="sub-dialog" label="字幕任务">
+    <div id="sub-search" class="subtitle-actions" hidden>
+      <wa-input id="sub-keyword" label="搜索关键词" maxlength="160" placeholder="默认使用资源名称"></wa-input>
+      <wa-select id="sub-site" label="字幕来源" value="all">
+        <wa-option value="all">已启用的来源</wa-option>
+        <wa-option value="assrt">射手网</wa-option>
+        <wa-option value="subdl">SubDL</wa-option>
+      </wa-select>
+    </div>
+    <p id="sub-info" role="status" class="hint"></p>
+    <div id="sub-results"></div>
+    <div slot="footer" class="subtitle-actions">
+      <wa-button id="sub-prev" type="button">上一页</wa-button>
+      <wa-button id="sub-next" type="button">下一页</wa-button>
+      <wa-button id="sub-refresh" type="button">刷新</wa-button>
+      <wa-button id="sub-close" type="button" class="primary">关闭</wa-button>
+    </div>
   </wa-dialog>
   <wa-dialog id="details-dialog" label="详情">
     <h3 id="details-title"></h3>

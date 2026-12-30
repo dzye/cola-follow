@@ -8,6 +8,7 @@ from . import move_guard, pack_meta, replacement
 from .cleanup import fingerprint
 from .clients import Problem
 from .source_audit import read_manifest
+from .subtitles.config import remember
 
 
 def movie_names(canonical, year, kind, audit):
@@ -40,6 +41,13 @@ def movie_names(canonical, year, kind, audit):
     return [name]
 
 
+def single_folder(kind, audit, names):
+    """Only standalone videos need a wrapper. A one-entry files list still has a root."""
+    if kind not in ("movie", "private") or not audit.get("single_file"):
+        return ""
+    return pack_meta._component(PurePosixPath(names[0]).stem)
+
+
 def prepare(pick, raw):
     """Bind the preview's names to the exact freshly retrieved payload."""
     audit = read_manifest(raw, 1)
@@ -62,7 +70,7 @@ def prepare(pick, raw):
     paths = [f["path"] for f in audit["files"] if f["role"] != "填充"]
     if layout:
         paths.append(names[0])
-    return movie, version, layout, paths
+    return movie, version, layout, paths, single_folder(kind, audit, names)
 
 
 def check_destination(qb, path, value, paths):
@@ -99,6 +107,7 @@ def rename(store, qb, job, task):
     move_guard.check_rename_conflicts(qb, task, {old, target})
     for root in {job["save_path"], task.get("download_path")} - {"", None}:
         move_guard.check_dest(qb, root, [[target, 0, True]], {})
+    remember(store, qb, dict(hash=value, id=f"movie-{job['id']}"))
     replacement.verify_task(claim, owner, qb.find(value))
     if move_guard.files(qb, value) != files:
         raise Problem("文件清单已变化，已保留原名称")

@@ -13,6 +13,12 @@
 :is(#movies, #movie-dialog) [role="status"]:not(:empty) { margin-top: var(--space-sm); }
 :is(#movies, #movie-dialog) [role="status"].failed { color: var(--color-accent-orange-deep); }
 #movie-results:not(:empty) { margin-top: var(--space-md); }
+.catalog-group { border-top: 1px solid var(--line); padding-block: var(--space-sm); overflow-wrap: anywhere; }
+.catalog-group h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-xs); font-size: 1rem; }
+.catalog-group h2 span { font-size: .875rem; font-weight: 400; }
+.catalog-group .catalog-result:first-child { border: none; }
+.catalog-more { margin-top: var(--space-sm); }
+.catalog-group wa-button::part(button) { min-height: 44px; }
 .movie-result, .movie-version {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-md); align-items: center;
   padding-block: var(--space-md); border-top: 1px solid var(--line);

@@ -9,14 +9,17 @@ import unittest
 from unittest.mock import patch
 
 from app.clients import Problem
+from app.metainfo import torrent_digest
 from app.posters import load_poster
 from app.server import Application
 from app.state import Store
 
 if __package__:
+    from .test_pack_meta import file, hashes, torrent
     from .test_tracker import WORK, PATH, ReplacementDownloader, sample_torrent
     from .test_movies import group
 else:
+    from test_pack_meta import file, hashes, torrent
     from test_tracker import WORK, PATH, ReplacementDownloader, sample_torrent
     from test_movies import group
 
@@ -92,6 +95,35 @@ class MovieSubmissionTests(unittest.TestCase):
                 self.submit()
         self.assertEqual(self.site.issued, [])
         self.assertFalse(self.qb.added)
+
+    def test_custom_single_file_directory_and_shared_preset(self):
+        self.store.add_directory("我的影库", "/媒体/电影")
+        with patch.object(self.qb, "directory_entries", side_effect=lambda path: ["旧片"] if path == "/媒体/电影" else []):
+            self.assertEqual("sent", self.submit(save_path="/媒体/电影")["state"])
+        with patch.object(self.qb, "directory_entries", side_effect=lambda path: ["旧片"] if path == "/其他/新片" else []) as listing:
+            self.assertEqual("sent", self.submit(torrent_id=2, save_path="/其他/新片", allow_another=True)["state"])
+            listing.assert_called_once_with("/其他/新片/合成海岸 (2026)")
+        self.assertEqual(["/媒体/电影/合成海岸 (2026)", "/其他/新片/合成海岸 (2026)"],
+                         [path for _, path in self.qb.added])
+
+    def test_occupied_single_movie_child_never_falls_back_to_parent(self):
+        with patch.object(self.qb, "directory_entries", return_value=["existing.nfo"]) as listing:
+            with self.assertRaisesRegex(Problem, "已有文件"):
+                self.submit(save_path="/其他")
+            listing.assert_called_once_with("/其他/合成海岸 (2026)")
+        self.assertFalse(self.qb.added)
+        self.assertFalse(self.history())
+
+    def test_rooted_movie_checks_custom_directory_itself(self):
+        raw = torrent(file("Feature.mkv", 4), root=b"Movie", extra=hashes(b"data", 4))
+        self.site.changes["info_hash"] = torrent_digest(raw)
+        with patch.object(self.site, "torrent", return_value=raw):
+            with patch.object(self.qb, "directory_entries", return_value=["other.mkv"]) as listing:
+                with self.assertRaisesRegex(Problem, "已有文件"):
+                    self.submit(save_path="/电影/自定义")
+                listing.assert_called_once_with("/电影/自定义")
+            self.assertEqual("sent", self.submit(save_path="/电影/自定义")["state"])
+        self.assertEqual([(torrent_digest(raw), "/电影/自定义")], self.qb.added)
 
     def test_reject_tampering_invalid_directory_and_offline_notification(self):
         for change in ({"torrent_id": True}, {"revision": 1}, {"media_id": "wrong"}, {"notify": True},

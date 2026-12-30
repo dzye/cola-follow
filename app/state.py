@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .clients import Problem, valid_path
+from .subtitles.config import SCHEMA as SUBTITLE_SCHEMA
 
 
 SCHEMA = """
@@ -242,7 +243,7 @@ class Store:
         self.file = self.root / "cola.sqlite3"
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + SUBTITLE_SCHEMA)
             for table, additions in {
                 "source_health": {"streak": "INTEGER NOT NULL DEFAULT 0", "switched_at": "REAL",
                                   "limit_handled": "INTEGER NOT NULL DEFAULT 0"},

@@ -7,6 +7,7 @@ import time
 from pathlib import PurePosixPath
 
 from . import replacement as guard
+from .subtitles.config import remember as remember_names
 from . import pack_download, pack_meta
 from .clients import Cola, ConnectionStatus, Problem, QB, info_hash
 from .cleanup import Cleanup
@@ -811,6 +812,7 @@ class Tracker:
                 self.store.write("UPDATE jobs SET speed_json=? WHERE id=?", (json.dumps(health), job["id"]))
         layout_warning = ""
         if was_tried and hasattr(qb, "standardize_video"):
+            remember_names(self.store, qb, job)
             layout_warning = qb.standardize_video(job["hash"], job["title"], job["season"], job["label"],
                                                   verify=lambda row: guard.verify_task(job, proof, row))
         if job.get("prepare_new") and was_tried:
@@ -1261,6 +1263,7 @@ class Tracker:
                         and hasattr(qb, "standardize_video")):
                     proof = guard.ownership(self.store, job, sub, qb, speed_history(job))
                     guard.verify_task(job, proof, current)
+                    remember_names(self.store, qb, job)
                     warning = qb.standardize_video(job["hash"], job["title"], job["season"], job["label"],
                                                    verify=lambda row: guard.verify_task(job, proof, row))
                     self.store.write("UPDATE jobs SET name_checked=1,layout_warning=? WHERE id=?", (warning, job["id"]))

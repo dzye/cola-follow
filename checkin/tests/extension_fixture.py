@@ -11,7 +11,7 @@ from urllib.parse import urljoin
 from checkin import probe
 from checkin.tests.browser_fixture import AMOUNTS, NEXUS, RT_BUTTON, RT_FIELD, homepage, retro_page
 
-CHROME = Path(__file__).resolve().parents[1] / "chrome"
+CHROME = Path(__file__).resolve().parents[1] / "runner"
 FIELDS = {"amount", "balance", "streak", "daily", "weeklyAt"}
 CAPTCHA = '<input name="captcha">'
 
@@ -36,6 +36,7 @@ def invalid_home(site, html):
         yield html.replace("nova-userbar-links" if site == "novahd" else "medium", "advertisement")
         if site == "novahd":
             yield html+'<div class="nova-home-panel-head"><a href="attendance.php">今日已签到</a></div>'
+            yield html+'<div class="nova-home-calendar"><a class="is-today is-done">30 +7</a></div>'
     else:
         yield html.replace("daily-bonus-status-item", "other")
         yield html.replace('title="Day 3', 'title="Day 4')

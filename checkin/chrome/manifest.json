@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Cola 签到",
-  "version": "0.2.0",
+  "version": "0.3.2",
   "minimum_chrome_version": "122",
-  "description": "按站设置时间，使用本机已登录的 Chrome 核对并领取免费奖励。",
-  "permissions": ["scripting", "storage", "alarms"],
+  "description": "仅为已配对的飞牛 Cola 同步所选站点登录状态。签到由 NAS 执行。",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms"
+  ],
   "host_permissions": [
     "https://www.colapt.com/*",
     "https://ptsbao.club/*",
@@ -15,7 +19,11 @@
     "https://www.lunacd.cc/*",
     "https://lemonhd.net/*"
   ],
-  "background": {"service_worker": "worker.js"},
+  "background": {
+    "service_worker": "worker.js"
+  },
   "options_page": "report.html",
-  "action": {"default_title": "管理 Cola 自动签到"}
+  "action": {
+    "default_title": "管理 Cola 自动签到"
+  }
 }

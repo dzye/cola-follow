@@ -27,6 +27,7 @@ from .replacement import downloader
 from . import retrack
 from .state import Store
 from .scraper.service import Scraper
+from .subtitles.service import Subtitles
 from .source_preview import Preview
 from .source_watch import Watches
 from .source_flow import SourceFlow
@@ -45,6 +46,8 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/source-monitor.js": ("source-monitor.js", "text/javascript; charset=utf-8"),
           "/sources.js": ("sources.js", "text/javascript; charset=utf-8"),
           "/sources.css": ("sources.css", "text/css; charset=utf-8"),
+          "/subtitles.js": ("subtitles.js", "text/javascript; charset=utf-8"),
+          "/subtitles.css": ("subtitles.css", "text/css; charset=utf-8"),
           "/movies.js": ("movies.js", "text/javascript; charset=utf-8"),
           "/movies.css": ("movies.css", "text/css; charset=utf-8"),
           "/web-components.js": ("web-components.js", "text/javascript; charset=utf-8"),
@@ -160,6 +163,7 @@ class Application:
         self.refill = Refill(self.seeding, self.sources)
         self.moves = Moves(self.tracker)
         self.scraper = Scraper(store, self.cleanup.lock)
+        self.subtitles = Subtitles(store, qb_factory, self.cleanup.lock)
         self.site_factory, self.qb_factory = site_factory, qb_factory
         self.results = {}
         self.lock = threading.Lock()
@@ -222,6 +226,7 @@ class Application:
                         "has_pass": bool(config.get("qb_pass"))})
         result = self.store.dashboard(pages, with_sources=True)
         self.cleanup.dashboard(result)
+        self.subtitles.dashboard(result["history"])
         current = None
         for job in result["history"]:
             job["source_label"] = self.sources.settings.registry.sites.get(job["source_site"], (job["source_site"],))[0]
@@ -365,6 +370,8 @@ class Application:
     def action(self, route, data):
         if route.startswith("/api/scraper/"):
             return self.scraper.action(route.removeprefix("/api/scraper/"), data)
+        if route.startswith("/api/subtitles/"):
+            return self.subtitles.action(route.removeprefix("/api/subtitles/"), data)
         if route == "/api/seeding":
             return {**self.seeding.refresh(), **self.refill.status()}
         if route == "/api/seeding/abandon":
@@ -584,6 +591,7 @@ def serve(app, host, port):
     server.application = app
     threading.Thread(target=app.scraper.run_forever, daemon=True, name="cola-scraper").start()
     threading.Thread(target=app.watches.run_forever, daemon=True, name="source-watches").start()
+    threading.Thread(target=app.subtitles.run_forever, daemon=True, name="cola-subtitles").start()
     app.notifications.start()
     threading.Thread(target=app.refill.run_forever, daemon=True, name="cola-seeding").start()
     threading.Thread(target=app.tracker.run_forever, daemon=True, name="cola-poller").start()

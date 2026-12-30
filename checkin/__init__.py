@@ -1,1 +1,1 @@
-"""Isolated, opt-in browser checks. No scheduler or production database access."""
+"""NAS HTTPS attendance, paired session sync and isolated development checks."""

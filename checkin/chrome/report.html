@@ -11,17 +11,17 @@
 </head>
 <body>
   <main>
-    <header><strong>Cola</strong><span>本机 Chrome · 北京时间</span></header>
+    <header><strong>Cola</strong><span>飞牛 NAS · 北京时间</span></header>
     <h1>自动签到</h1>
-    <p>仅按已保存的计划运行。错过时间后，当天打开 Chrome 会补查一次。已领、需要验证或状态不明时不点击。</p>
+    <p>签到由飞牛运行，关闭本机 Chrome 后仍会按时执行。仅向已配对的 NAS 同步勾选站点的登录会话。</p>
     <div class="actions">
-      <wa-button id="save" appearance="filled" variant="brand" disabled>保存计划</wa-button>
-      <wa-button id="audit" disabled>仅核对八站</wa-button>
-      <wa-button id="manual" disabled>立即签到已开启站点</wa-button>
+      <wa-button id="save" appearance="filled" variant="brand" disabled>保存到飞牛并同步</wa-button>
+      <wa-button id="sync" disabled>同步登录状态</wa-button>
+      <wa-button id="refresh">刷新记录</wa-button>
     </div>
-    <p id="phase" role="status">正在读取计划…</p>
+    <p id="phase" role="status">正在连接飞牛…</p>
     <ul id="results"></ul>
-    <footer>请保持站点已登录，Chrome 能连接配对的飞牛。仅核对也会打开首页，部分站点会自动记为当天登录。COLAPT 每日核对登录，每周只领一次。DigitalCore 只读取登录天数。结果待核对时请查看站内记录，不会重复提交。</footer>
+    <footer>首次保存后，每 6 小时同步一次。关闭站点并保存将停止签到并移除飞牛上的该站会话。登录过期时请在 Chrome 重新登录后同步。LunaCD 由飞牛本地识别，识别不确定时不提交。</footer>
   </main>
 </body>
 </html>

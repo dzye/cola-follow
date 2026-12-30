@@ -93,6 +93,13 @@ def run(root, qb, seed, config, seed_port):
         assert pick["names"] == [n for n in expected if not n.endswith(".jpg")]
         assert not qb.find(key) and not dest.exists()
         request = dict(ticket=pick["ticket"], save_path=str(dest))
+        if kind == "movie":
+            assert pick["folder"] == "测试电影 (2026)"
+            dest.mkdir()
+            (dest / "existing.nfo").write_text("unchanged")
+            dest = dest / pick["folder"]
+        else:
+            assert not pick["folder"]
         submitted = app.action("/api/sources/download", request)
         assert submitted["state"] in ("sent", "pending"), submitted
 
@@ -105,7 +112,7 @@ def run(root, qb, seed, config, seed_port):
         wait_for(lambda: qb.find(key)["state"] == "stalledDL", "manual download not ready")
         task = qb.find(key)
         assert task["downloaded"] == 0 and task["tags"] == job["tag"]
-        assert task["save_path"] == job["actual_path"] == str(dest)
+        assert task["save_path"] == job["actual_path"] == job["save_path"] == str(dest)
         assert {f["name"].removesuffix(".!qB") for f in qb.files(key)} == set(expected), job["message"]
         post(qb, "torrents/addPeers", hashes=key, peers=f"127.0.0.1:{seed_port}")
         wait_for(lambda: qb.find(key)["state"] in ("stalledUP", "uploading"), "manual transfer incomplete")
@@ -113,6 +120,9 @@ def run(root, qb, seed, config, seed_port):
                  "manual transfer byte counters did not settle")
         assert all(f["priority"] and f["progress"] == 1 for f in qb.files(key))
         assert {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()} == expected
+        if kind == "movie":
+            assert (dest.parent / "existing.nfo").read_text() == "unchanged"
+            assert not list(dest.parent.glob("*.mkv"))
         assert all((source / n).read_bytes() == data for n, data in release.files.items())
         try:
             app.action("/api/sources/download", request)

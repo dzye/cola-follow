@@ -51,8 +51,18 @@ def text(data, key):
     return value.strip()
 
 
+def valid_release(row):
+    return bool(row.title and re.fullmatch(r"[1-9][0-9]{0,18}", row.rid) and int(row.rid) < 2**63)
+
+
+def catalog_page(value):
+    if type(value) is not int or not 1 <= value <= 9999:
+        raise Problem("搜索页码无效")
+    return value
+
+
 def evaluate(row, kind, query, year, qualities, free):
-    if not re.fullmatch(r"[1-9][0-9]{0,18}", row.rid) or int(row.rid) >= 2**63 or not row.title:
+    if not valid_release(row):
         return "缺少有效编号或标题"
     if not any(query in normalized(value) for value in (row.title, row.extra)):
         return "关键词未命中"
@@ -169,10 +179,47 @@ class Preview:
     def action(self, route, data):
         actions = {"config": lambda _: self.settings.public(), "save": self.settings.configure,
                    "define": self.settings.define, "credentials": self.settings.credentials, "check": self.check, "preview": self.preview,
-                   "inspect": lambda d: self.preview(d, verify=True)}
+                   "search": self.search, "inspect": lambda d: self.preview(d, verify=True)}
         if route not in actions:
             raise Problem("未知的选源操作", status=404)
         return actions[route](data)
+
+    def search(self, data):
+        """One page of one enabled catalog. Discovery never inspects or signs a torrent."""
+        site, query = text(data, "site"), text(data, "query")
+        page = catalog_page(data.get("page", 1))
+        year, res, subtitle = (text(data, k) for k in ("year", "resolution", "subtitle"))
+        keyword = normalized(query)
+        if not keyword:
+            raise Problem("请输入作品名或编号")
+        if (res not in RESOLUTIONS or subtitle not in ("", "zh") or
+                (year and not re.fullmatch(r"[0-9]{4}", year))):
+            raise Problem("请检查年份、清晰度和字幕筛选条件")
+        plan, secrets = self.settings.snapshot()
+        token = secrets.get(site, {}).get("credential")
+        if site not in plan["enabled"] or not token:
+            raise Problem("站点未启用或未配置凭据")
+        rows, more = self.catalogs.search(site, token, query, "", None, page)
+        items = {}
+        for row in rows:
+            if not valid_release(row) or row.rid in items:
+                continue
+            if not any(keyword in normalized(s) for s in (row.title, row.extra)):
+                continue
+            description = row.title + " " + row.extra
+            if year and year not in ([row.year] if row.year else re.findall(r"(?<!\d)\d{4}(?!\d)", description)):
+                continue
+            if (res and quality(row) != res) or (data.get("seeded") is True and not row.seeds):
+                continue
+            if subtitle and not row.chinese_subtitles and not re.search(
+                    r"中字|中英双语|简繁|简体字幕|繁体字幕|中文字幕|\bCH[ST]\b", description, re.I):
+                continue
+            # Unmapped categories remain visible. Only the existing verification flow may offer a download.
+            kind = row.kind if row.kind in (*GROUPS, "documentary", "variety", "") else "unknown"
+            items[row.rid] = dict(id=row.rid, title=row.title, extra=row.extra, kind=kind,
+                                  quality=quality(row), seeds=row.seeds, size=row.size, allowed=row.allowed,
+                                  free=row.free, cost=row.cost)
+        return dict(items=list(items.values()), more=bool(more and page < 9999))
 
     def check(self, data):
         site = data.get("site")
@@ -184,7 +231,7 @@ class Preview:
         if mode not in ("all", "api", "rss", "torrent", "checkin"):
             raise Problem("请选择验证项目")
         if mode == "checkin":
-            return {"checkin": {"message": CHECKIN[site] + " · 在 Chrome 的「Cola 签到」设置时间和核对状态" if site in CHECKIN else "未适配签到"}}
+            return {"checkin": {"message": CHECKIN[site] + " · 在「Cola 签到」同步登录状态，由飞牛定时执行" if site in CHECKIN else "未适配签到"}}
         report = {}
         if mode in ("all", "api", "torrent"):
             key = "torrent" if mode == "torrent" else "api"
@@ -255,6 +302,19 @@ class Preview:
                 replacing=None):
         plan, secrets = self.settings.snapshot()
         kind, query, year, season, targets, excluded, qualities, order = self.prepare(data, plan)
+        # A manual search result is bound to one site and ID, including on the final recheck.
+        selected = data.get("selection")
+        if selected is not None:
+            if (not isinstance(selected, dict) or len(order) != 1 or data.get("subscription")
+                    or not re.fullmatch(r"[1-9][0-9]{0,18}", text(selected, "id"))):
+                raise Problem("请重新选择搜索结果")
+            selection = (order[0], text(selected, "id"))
+            if expected and expected != selection:
+                raise Problem("所选资源已变化")
+            expected = selection
+            pages = [catalog_page(selected.get("page"))]
+        else:
+            pages = range(1, PAGE_LIMIT + 1)
         # Internal-only override. An HTTP preview cannot release any episode reservations.
         if replacing is not None:
             if not targets or targets != excluded or targets != replacing:
@@ -290,8 +350,8 @@ class Preview:
             wanted = (targets - excluded if targets else {0}) if compare else pending.copy()
             seen, eligible, rejected = set(), [], Counter()
             try:
-                for page in range(1, PAGE_LIMIT + 1):
-                    rows, more = self.catalogs.search(site, token, query, kind, season, page)
+                for page in pages:
+                    rows, more = self.catalogs.search(site, token, query, "" if selected else kind, season, page)
                     step["pages"] += 1
                     before = len(seen)
                     for row in rows:
@@ -318,7 +378,7 @@ class Preview:
                             continue
                         eligible.append((row, numbers))
                     step["count"] = len(seen)
-                    if not more or len(seen) == before or wanted.issubset(
+                    if selected or not more or len(seen) == before or wanted.issubset(
                             {next(iter(ns)) for _, ns in eligible if len(ns) == 1}):
                         break
                 else:
@@ -330,7 +390,8 @@ class Preview:
             eligible.sort(key=lambda pair: (len(pair[1]) > 1, RESOLUTIONS.index(quality(pair[0])) or 99,
                                              -pair[0].seeds, -len(pair[1])))
             if not eligible:
-                step["state"] = "没有合格候选" if seen else "没有搜索结果"
+                step["state"] = ("所选资源已变化，请重新搜索" if selected and expected[1] not in seen else
+                                 "没有合格候选" if seen else "没有搜索结果")
                 continue
             waiting.append((step, eligible, wanted, rejected))
             if targets and not lock:

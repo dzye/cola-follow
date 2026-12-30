@@ -2,88 +2,77 @@ import './icons/register.js'
 import './vendor/webawesome/components/button/button.js'
 import './vendor/webawesome/components/checkbox/checkbox.js'
 import './vendor/webawesome/components/input/input.js'
-const words={claimed:'已领取，跳过',confirmed:'本次领取成功',challenge:'需要手动验证',login:'需要登录',
-  unknown:'状态不明，未领取',uncertain:'结果待核对，不重试',locked:'本期已有记录，跳过',
-  pending:'已锁定，等待核对',available:'可领取，未操作',error:'未同步，请核对站点',visit:'已访问'}
 const get=id=>document.getElementById(id)
+const words={claimed:'已领取',confirmed:'领取成功',visit:'连续登录',login:'需要重新登录',challenge:'需要验证',
+  unclear:'图片不清，未提交',unknown:'状态不明',uncertain:'待核对，不再提交',pending:'已锁定',locked:'已跳过',error:'检查异常',available:'待签到'}
 const fields={}
-let dirty=false, timer
 function edit() {
-  dirty=true
   get('save').disabled=false
-  get('manual').disabled=true
-  get('phase').textContent='计划尚未保存。已过设定时间的站点将在保存后本日内检查。'
+  get('sync').disabled=get('refresh').disabled=true
+  get('phase').textContent='尚未保存。已过计划时间且今天没有记录的站点会在飞牛上执行。'
 }
-function build(plan) {
-  for (const k of sites) {
-    const row=document.createElement('li')
-    const enabled=document.createElement('wa-checkbox')
-    enabled.textContent=labels[k]
-    enabled.checked=plan[k].enabled
-    enabled.addEventListener('change',edit)
-    const time=document.createElement('wa-input')
-    time.type='time'
-    time.setAttribute('aria-label',labels[k]+' 签到时间')
-    time.value=plan[k].time
-    time.addEventListener('input',edit)
-    const detail=document.createElement('span')
-    const hint=document.createElement('small')
-    hint.textContent={colapt:'每日登录 · 每周签到',digitalcore:'连续登录',retrotoon:'每日礼物',bitporn:'免费 BON'}[k] || '每日签到'
-    row.append(enabled,hint,time,detail)
-    fields[k]={row,enabled,time,detail}
-    get('results').append(row)
+function render(state) {
+  for (const site of sites) {
+    if (!fields[site]) {
+      const row=document.createElement('li')
+      const enabled=document.createElement('wa-checkbox')
+      enabled.textContent=labels[site]
+      enabled.addEventListener('change',edit)
+      const time=document.createElement('wa-input')
+      time.type='time'
+      time.setAttribute('aria-label',labels[site]+' 签到时间')
+      time.addEventListener('input',edit)
+      const status=document.createElement('small')
+      const result=document.createElement('span')
+      row.append(enabled,status,time,result)
+      get('results').append(row)
+      fields[site]={row,enabled,time,status,result}
+    }
+    const {row,enabled,time,status,result}=fields[site]
+    enabled.checked=state.plan[site].enabled
+    time.value=state.plan[site].time
+    const synced=state.synced[site], audit=state.checks[site], entry=state.history[site]
+    const failed=state.failed.includes(site)
+    const checked=audit && audit.checked>=synced
+    const errors={empty:'需要登录',unmatched:'未匹配登录会话',conflict:'登录会话有冲突',error:'未能同步'}
+    status.textContent=failed?errors[state.reasons[site]]:!synced?'未同步':checked && ['login','error','unknown','challenge','unclear'].includes(audit.status)?
+      words[audit.status]:'已同步 '+chinaTime(synced*1000).time
+    const clock=entry && chinaTime(entry.checked*1000)
+    const unit={colapt:' 可乐',bitporn:' BON',retrotoon:' 积分'}[site]||' 魔力'
+    row.dataset.result=failed?'warn':!entry?'none':['confirmed','claimed','visit'].includes(entry.status)?'good':'warn'
+    result.textContent=entry ? (clock.day===chinaTime().day?'今天':clock.day)+' '+clock.time+' · '+(words[entry.status]||'待核对')+
+      (entry.amount?' +'+entry.amount+unit:'')+(entry.daily?' · 登录 +'+entry.daily:'')+(entry.streak?' · '+entry.streak+' 天':''):'暂无记录'
   }
 }
-function present(k,rec) {
-  if (!rec) return '尚未核对'
-  const clock=chinaTime(rec.checked*1000)
-  const when=(clock.day===chinaTime().day?'今天':clock.day)+' '+clock.time
-  let text=words[rec.status] || '待核对'
-  if (rec.status==='visit') text='连续登录第 '+rec.streak+' 天'
-  if (['claimed','confirmed'].includes(rec.status)) {
-    if (rec.amount) text+=' · +'+rec.amount+({bitporn:' BON',colapt:' 可乐',retrotoon:' 积分'}[k]||' 魔力')
-    if (rec.daily) text+=' · 登录 +'+rec.daily
+async function update(op='status') {
+  const msg={op}
+  if (op==='save') {
+    msg.plan={}
+    for (const [site,{enabled,time}] of Object.entries(fields)) {
+      if (!time.value) { time.focus();return }
+      msg.plan[site]={enabled:enabled.checked,time:time.value}
+    }
   }
-  return when+' · '+text
-}
-async function update(request='status') {
-  clearTimeout(timer)
+  get('phase').textContent='正在连接飞牛…'
+  get('save').disabled=get('sync').disabled=get('refresh').disabled=true
+  for (const f of Object.values(fields)) f.enabled.disabled=f.time.disabled=true
   try {
-    const state=await chrome.runtime.sendMessage(request)
+    const state=await chrome.runtime.sendMessage(msg)
     if (!state || state.error) throw Error()
-    if (!fields.colapt) build(state.plan)
-    if (request.op==='save') dirty=false
-    const busy=state.running
-    for (const k of sites) {
-      const {row,detail}=fields[k]
-      const rec=state.history[k]
-      row.dataset.result=busy && state.current===k?'wait':!rec?'none':
-        ['confirmed','claimed','visit'].includes(rec.status)?'good':'warn'
-      detail.textContent=row.dataset.result==='wait'?'正在核对…':present(k,rec)
-    }
-    get('audit').disabled=busy
-    get('manual').disabled=dirty || busy || !Object.values(state.plan).some(p=>p.enabled)
-    get('save').disabled=!dirty
-    if (!dirty) get('phase').textContent=busy ? '正在核对'+(labels[state.current]||'飞牛连接')+'…' :
-      request.op==='save'?'计划已保存。':state.phase==='offline'?'未连接配对的飞牛，请检查局域网和配对。':
-      state.phase==='finished'?'本轮结束 · 已检查 '+Object.keys(state.observations).length+' 个站点':
-      '已开启 '+Object.values(state.plan).filter(p=>p.enabled).length+' / '+sites.length+' 站'
-    if (busy) timer=setTimeout(()=>update(),800)
+    render(state)
+    get('sync').disabled=!state.linked
+    get('phase').textContent=!state.linked?'请核对原计划并保存到飞牛。本机签到已停止。':
+      '飞牛定时 · 已开启 '+sites.filter(s=>state.plan[s].enabled).length+' / 8 站'+
+      (state.failed.length?' · 未同步 '+state.failed.map(s=>labels[s]).join('、'):'')
   } catch {
-    get('phase').textContent='无法同步计划，请重新打开扩展核对。'
+    get('phase').textContent='无法核实飞牛状态，请检查配对和网络后刷新。'
+  } finally {
+    get('refresh').disabled=false
+    get('save').disabled=!fields.colapt
+    for (const f of Object.values(fields)) f.enabled.disabled=f.time.disabled=false
   }
 }
-get('save').onclick=()=>{
-  const plan={}
-  for (const [k,{time,enabled}] of Object.entries(fields)) {
-    if (!time.value) {
-      time.focus()
-      get('phase').textContent='请设置'+labels[k]+'的签到时间。'
-      return
-    }
-    plan[k]={time:time.value,enabled:enabled.checked}
-  }
-  update({op:'save',plan})
-}
-for (const action of ['audit','manual']) get(action).onclick=()=>update(action)
+get('save').onclick=()=>update('save')
+get('sync').onclick=()=>update('sync')
+get('refresh').onclick=()=>update()
 update()

@@ -1,0 +1,17 @@
+**
+!requirements.txt
+!checkin/
+!checkin/__init__.py
+!checkin/bridge.py
+!checkin/bridge_server.py
+!checkin/nas.py
+!checkin/admin.py
+!checkin/direct.py
+!checkin/http_api.py
+!checkin/http_retro.py
+!checkin/recognize.py
+!checkin/core.py
+!checkin/nexus.py
+!checkin/retrotoon.py
+!checkin/chrome/
+!checkin/chrome/stations.json

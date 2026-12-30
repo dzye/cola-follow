@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 // Exercise the serialized function alone, like chrome.scripting.executeScript.
-const source = fs.readFileSync(path.join(__dirname, '../chrome/sites.js'), 'utf8')
+const source = fs.readFileSync(path.join(__dirname, '../runner/sites.js'), 'utf8')
 const injected = vm.runInNewContext(source + '\ninspectFour.toString()')
 const run = new vm.Script('(' + injected + ')(site, act)')
 
@@ -22,6 +22,8 @@ function element(innerText, attrs = {}) {
       if (selector === ':disabled') return this.disabled
       if (selector === 'button[type="button"]') return this.attrs.type === 'button'
       if (selector === '#info_block span.medium > a') return !!this.header
+      if (selector === '.nova-userbar-top .nova-userbar-links > a') return !!this.header
+      if (selector === '.is-done') return !!this.done
       return selector.split(', ').some(part => this.hasAttribute(part.slice(1, -1)))
     },
   }
@@ -31,6 +33,7 @@ function page(site, href, selectors) {
   const window = {}
   window.top = window
   const document = {
+    get readyState() { return selectors.readyState || 'complete' },
     querySelectorAll(selector) {
       if (selector.includes('captcha')) return selectors.challenge || []
       return selectors[selector] || []
@@ -41,6 +44,44 @@ function page(site, href, selectors) {
     getComputedStyle: node => ({ pointerEvents: node.pointerEvents || 'auto' }),
   }) })
 }
+
+test('NovaHD interactive home needs a matching header, panel and unsigned day', () => {
+  const origin='https://pt.novahd.top'
+  const href=origin+'/attendance.php'
+  const header=Object.assign(element('[签到得魔力]'),{header:true,href})
+  const panel=Object.assign(element('去签到'),{href})
+  const date=element('30\n今天')
+  const selectors={
+    readyState:'loading',
+    '.nova-userbar-top .nova-userbar-welcome a[href*="logout.php"]':[Object.assign(element('退出'),{origin,pathname:'/logout.php'})],
+    '.nova-userbar-top .nova-userbar-links > a[href*="attendance.php"]':[header],
+    '.nova-home-panel-head a':[panel],
+    '.nova-home-calendar .is-today':[date],
+  }
+  const inspect=page('novahd',origin+'/',selectors)
+  assert.equal(inspect(true).status,'unknown')
+  selectors.readyState='interactive'
+  assert.equal(inspect().status,'available')
+  panel.href=href+'?repair=1'
+  assert.equal(inspect(true).status,'unknown')
+  panel.href=href
+  date.hidden=true
+  assert.equal(inspect(true).status,'unknown')
+  date.hidden=false
+  date.done=true
+  assert.equal(inspect(true).status,'unknown')
+  selectors.readyState='complete'
+  assert.equal(inspect(true).status,'unknown')
+  date.done=false
+  panel.innerText='今日已签到'
+  assert.equal(inspect(true).status,'unknown')
+  assert.equal(header.clicks,0)
+  panel.innerText='去签到'
+  selectors.readyState='interactive'
+  assert.equal(inspect(true).status,'sent')
+  assert.equal(header.clicks,1)
+  assert.equal(panel.clicks+date.clicks,0)
+})
 
 function bitporn(action = 'Claim: +50 BON', done = false, url = 'https://bitporn.eu/') {
   const wallet = element(done ? '50' : '0', { 'aria-label': done ? 'BON: 50' : 'BON: 0' })

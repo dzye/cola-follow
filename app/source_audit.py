@@ -87,7 +87,7 @@ def read_manifest(raw, season):
         raise Problem("总大小异常或文件路径冲突")
     pack_meta._add_proofs(info, [], total, True)
     return dict(hash=torrent_digest(raw), root=root, size=total, pieces=len(info[b"pieces"]) // 20,
-                files=files, count=len(files))
+                files=files, count=len(files), single_file=b"length" in info)
 
 
 def authorized_link(site, rid, link, registry=DEFAULT):

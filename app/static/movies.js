@@ -1,16 +1,3 @@
-function safeName(value, fallback) {
-  const name = String(value || "").replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, "_")
-    .replace(/\s+/g, " ").trim().replace(/^\.+|\.+$/g, "");
-  // Leave room in the filename component for the release year, including for 4-byte characters.
-  return Array.from(name).slice(0, 60).join("").trim() || fallback;
-}
-
-function movieFolder(movie, version) {
-  const name = safeName(movie.title, "电影");
-  const year = /^\d{4}$/.test(movie.year) ? " (" + movie.year + ")" : "";
-  return name + year + "/" + safeName(version.resolution, "未标注") + "-" + version.id;
-}
-
 function published(value) {
   const date = new Date(value);
   return value && Number.isFinite(date.getTime()) ? date.toLocaleDateString("zh-CN") : "";
@@ -87,19 +74,125 @@ export function initMovies(ui) {
     };
   }
 
+  const kinds = {movie:"电影", tv:"电视剧", anime:"动画", music:"音乐", private:"独立分组",
+    documentary:"纪录片", variety:"综艺"};
+
+  function catalogRow(item, site, page, params) {
+    const row = node("article", null, "movie-version catalog-result");
+    const info = node("div", null, "movie-release-info");
+    const seeds = item.seeds == null ? "做种未知" : item.seeds + " 人做种";
+    const fee = item.cost || (item.free == null ? "" : item.free ? "免费" : "非免费");
+    const meta = [kinds[item.kind] || "类型未知", "#" + item.id, item.quality,
+      item.size > 0 && fileSize(item.size), seeds, fee];
+    info.append(node("strong", item.title));
+    if (item.extra && item.extra !== item.title) info.append(node("p", item.extra, "meta"));
+    info.append(node("p", meta.filter(Boolean).join(" · "), "meta"));
+    row.append(info);
+    const reason = !item.allowed ? "站点限制下载" : !item.seeds ? "暂无可用做种" :
+      ["documentary", "variety", "unknown"].includes(item.kind) ? "暂不支持此类型下载" : "";
+    if (reason) row.append(node("span", reason, "hint"));
+    else {
+      const button = makeButton("选择资源", "sub-action");
+      button.onclick = () => ui.openSource({
+        kind:item.kind || (/\bS\d{1,3}E\d/i.test(item.title) ? "tv" : "movie"),
+        query:params.query, year:params.year, quality:params.resolution || "any",
+        selection:{site:site.id, page, id:item.id, title:item.title, kind:item.kind}
+      });
+      row.append(button);
+    }
+    return row;
+  }
+
+  async function searchAll(params, generation) {
+    formMessage("movie-search-msg", "正在读取站点…");
+    const config = await api("sources/config", {});
+    if (generation !== searchGeneration) return;
+    const {plan, sites, groups} = config;
+    const order = [...new Set([...plan.order, ...(plan.profiles.private || []), ...groups.private])];
+    const active = order.map(id => sites.find(s => s.id === id))
+      .filter(s => s?.configured && plan.enabled.includes(s.id));
+    if (!active.length) {
+      formMessage("movie-search-msg", "请在「多站选源 → 站点管理」配置凭据并启用站点。", true);
+      return;
+    }
+    let pending = active.length, count = 0;
+    const failed = new Set();
+    function progress() {
+      const status = pending ? "正在查询 " + (active.length - pending) + " / " + active.length + " 站" :
+        "已查询 " + active.length + " 站";
+      const hits = !pending && !count && failed.size < active.length ? "当前页没有匹配的资源" : count + " 条结果";
+      formMessage("movie-search-msg", [status, hits, failed.size && failed.size + " 站失败"].filter(Boolean).join(" · "),
+        failed.size === active.length);
+    }
+    progress();
+    const queue = active.map(site => {
+      const section = node("section", null, "catalog-group");
+      const heading = node("h2", site.label), status = node("span", "等待查询", "meta");
+      const list = node("div"), more = makeButton("加载更多", "catalog-more");
+      const seen = new Set();
+      heading.append(status);
+      more.hidden = true;
+      section.append(heading, list, more);
+      results.append(section);
+      async function load(page) {
+        status.textContent = "查询中…";
+        more.disabled = true;
+        try {
+          const data = await api("sources/search", {...params, site:site.id, page});
+          if (generation !== searchGeneration) return;
+          failed.delete(site.id);
+          for (const item of data.items) {
+            if (seen.has(item.id)) continue;
+            list.append(catalogRow(item, site, page, params));
+            seen.add(item.id);
+            ++count;
+          }
+          status.textContent = seen.size + " 条" + (data.more ? " · 还有下一页" : "");
+          more.hidden = !data.more;
+          more.textContent = "加载更多";
+          more.onclick = () => load(page + 1);
+        } catch (e) {
+          if (generation !== searchGeneration) return;
+          failed.add(site.id);
+          status.textContent = e.message;
+          more.hidden = false;
+          more.textContent = "重试";
+          more.onclick = () => load(page);
+        } finally {
+          if (generation === searchGeneration) {
+            more.disabled = false;
+            progress();
+          }
+        }
+      }
+      return () => load(1);
+    });
+    // Bound outstanding requests and stop dispatching an obsolete search.
+    async function worker() {
+      while (generation === searchGeneration && queue.length) {
+        await queue.shift()();
+        if (generation !== searchGeneration) return;
+        --pending;
+        progress();
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4, queue.length)}, worker));
+  }
+
   async function search(page) {
     clearResults();
     const generation = searchGeneration;
     const term = (query.value || "").trim();
     if (!term) { query.focus(); return; }
-    if (!getDashboard()?.configured) {
+    if (mode.value !== "all" && !getDashboard()?.configured) {
       formMessage("movie-search-msg", "请先在「连接设置」中配置站点与下载器。", true);
       return;
     }
     const criteria = filters();
     const params = {query: term, mode: mode.value, year: byId("movie-year").value || "", ...criteria, page};
-    formMessage("movie-search-msg", "正在搜索电影…");
     try {
+      if (mode.value === "all") return await searchAll(params, generation);
+      formMessage("movie-search-msg", "正在搜索电影…");
       const data = await api("movies/search", params);
       if (generation !== searchGeneration) return;
       const empty = data.pages > 1 ? "本页没有匹配的电影，可继续翻页。" : "没有匹配的电影，请更换关键词或调整筛选条件。";
@@ -200,7 +293,16 @@ export function initMovies(ui) {
   function showPath() {
     requestAnimationFrame(() => {
       const input = path.shadowRoot.querySelector("input");
-      byId("movie-path-preview").textContent = input?.clientWidth && input.scrollWidth > input.clientWidth ? path.value : "";
+      const version = selection?.version;
+      const current = (path.value || "").trim().replace(/\/+$/, "");
+      const preview = byId("movie-path-preview");
+      if (version && current && ![version.folder, version.version_folder].includes(current.split("/").pop())) {
+        const dashboard = getDashboard();
+        const shared = current === dashboard.settings.save_path || dashboard.directories.some(d => d.path === current);
+        preview.textContent = (shared ? "作品目录　" : "若为无目录单文件，将保存到　") + current + "/" + version.folder;
+      } else {
+        preview.textContent = input?.clientWidth && input.scrollWidth > input.clientWidth ? path.value : "";
+      }
     });
   }
   new ResizeObserver(showPath).observe(path);
@@ -246,7 +348,9 @@ export function initMovies(ui) {
     if (version.seeders === 0) warnings.push("当前没有做种，提交后可能需要等待。");
     byId("movie-warning").textContent = warnings.join(" ");
     byId("movie-warning").hidden = !warnings.length;
-    directories(movieFolder(movie, version));
+    directories(version.folder + "/" + version.version_folder);
+    byId("movie-subtitle").hidden = !data.subtitle_available;
+    byId("movie-subtitle").checked = !!data.subtitle_default;
     reminder.checked = !!data.notify_available;
     reminder.disabled = !data.notify_available;
     byId("movie-notify-hint").hidden = !!data.notify_available;
@@ -265,7 +369,8 @@ export function initMovies(ui) {
     const {movie, version} = selection;
     const current = selection;
     const data = {media_id: movie.media_id, torrent_id: version.id, revision: version.revision,
-      save_path: (path.value || "").trim(), notify: !reminder.disabled && reminder.checked, allow_another: false};
+      save_path: (path.value || "").trim(), subtitle: byId("movie-subtitle").hidden ? undefined : byId("movie-subtitle").checked,
+      notify: !reminder.disabled && reminder.checked, allow_another: false};
     setBusy(true);
     formMessage("movie-submit-msg", "正在核对下载任务…");
     try {
@@ -314,8 +419,13 @@ export function initMovies(ui) {
   form.onsubmit = submit.onclick = download;
   searchForm.onsubmit = (e) => { e.preventDefault(); search(1); };
   query.oninput = byId("movie-year").oninput = clearResults;
+  const allHint = byId("movie-scope").textContent;
+  function showMode(value) {
+    query.placeholder = {all: "作品名、编号或关键词", title: "中文名或原名", douban: "豆瓣 ID 或链接", imdb: "IMDb ID 或链接"}[value];
+    byId("movie-scope").textContent = value === "all" ? allHint : "仅查询 COLAPT 电影目录，选片后可查看各个版本。";
+  }
   mode.onchange = () => {
-    query.placeholder = {title: "中文名或原名", douban: "豆瓣 ID 或链接", imdb: "IMDb ID 或链接"}[mode.value];
+    showMode(mode.value);
     clearResults();
   };
   for (const id of ["movie-resolution", "movie-zh", "movie-seeded"]) byId(id).onchange = clearResults;
@@ -334,7 +444,7 @@ export function initMovies(ui) {
     dialog.open = false;
     clearResults();
     searchForm.reset();
-    query.placeholder = "中文名或原名";
+    showMode("all");
     form.reset();
     versions.replaceChildren();
     byId("movie-info").replaceChildren();

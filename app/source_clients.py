@@ -52,6 +52,7 @@ class Candidate:
     count: int = 0
     hr: int | None = None
     link: str = field(default="", repr=False)
+    chinese_subtitles: bool = False
 
 
 def category(site, x, registry=DEFAULT):
@@ -106,7 +107,9 @@ def nexus(site, rows, registry=DEFAULT):
 
 
 def colapt(client, query, kind, season, page):
-    params = {"view": "torrents", "category": kind, "q": query, "sort": "latest"}
+    params = {"view": "torrents", "q": query, "sort": "latest"}
+    if kind:
+        params["category"] = kind
     result = client.page(params, page, 50)
     rows = []
     for item in result["items"]:
@@ -120,7 +123,9 @@ def colapt(client, query, kind, season, page):
                                            and v.get("status") in (None, "approved")
                                            and v.get("publication_stage") in (None, "published")
                                            and v.get("media_id") in (None, media.get("media_id"))),
-                                  scope=scope, digest=v.get("info_hash") or "", size=int(v.get("size_bytes") or 0)))
+                                  scope=scope, digest=v.get("info_hash") or "", size=int(v.get("size_bytes") or 0),
+                                  chinese_subtitles=any(s in ("zh", "zh-Hans", "zh-Hant")
+                                                        for s in v.get("subtitles") or [])))
     return rows, page < result["total_pages"]
 
 
@@ -224,6 +229,8 @@ class Catalogs:
         for row in rows:
             if token and token in row.title:
                 row.title = ""
+            if token and token in row.extra:
+                row.extra = ""
         return rows, more
 
     def _search(self, site, token, query, kind, season, page):
@@ -251,7 +258,11 @@ class Catalogs:
             path, params = "/api/torrents/filter", dict(name=query, page=page)
         else:
             path, params = "/api/v1/torrents", {"filter[title]": query, "page": page}
-        data = json.loads(self.get(site, base + path + "?" + parse.urlencode(params), headers))
+        raw = self.get(site, base + path + "?" + parse.urlencode(params), headers)
+        # DigitalCore returns HTTP 200 with an empty body for an empty result set.
+        if site == "dc" and raw == b"":
+            return [], False
+        data = json.loads(raw)
         if adapter == "nexusphp":
             if data.get("ret") != 0:
                 raise Problem("站点拒绝查询，请检查令牌权限")

@@ -1,6 +1,18 @@
 const {test} = require('node:test')
 const assert = require('node:assert/strict')
-const {schedule,chinaTime,due,period} = require('../chrome/schedule.js')
+const {schedule,chinaTime,due,period,recoveryMode} = require('../chrome/schedule.js')
+
+test('recovery is scoped to today, and any ambiguous attempt is read-only',()=>{
+  const day='2026-12-30'
+  assert.equal(recoveryMode(undefined,day),null)
+  assert.equal(recoveryMode({day:'2026-12-29',status:'unknown'},day),null)
+  for (const status of ['confirmed','claimed','visit','available','untrusted'])
+    assert.equal(recoveryMode({day,status},day),null)
+  for (const status of ['pending','uncertain','locked','error'])
+    assert.equal(recoveryMode({day,status},day),'verify')
+  for (const status of ['unknown','challenge','login'])
+    assert.equal(recoveryMode({day,status},day),'retry')
+})
 
 test('independent site clocks, no default visits and no replay after restart',()=>{
   const plan=schedule()

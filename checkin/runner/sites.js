@@ -79,7 +79,15 @@ function inspectFour(site, act = false) {
     let label = text(link).normalize('NFKC').toLowerCase()
     if (label.startsWith('[') && label.endsWith(']')) label = label.slice(1, -1).trim()
     if (['attend get bonus', '签到得魔力', '簽到得魔力'].includes(label)) {
-      if (nova && visible('.nova-home-panel-head a').some(a => /今日已[签簽]/.test(text(a)))) return unknown
+      if (nova) {
+        const panels = visible('.nova-home-panel-head a')
+        const today = visible('.nova-home-calendar .is-today')
+        if (panels.some(a => /今日已[签簽]/.test(text(a))) ||
+            today.some(a => a.matches('.is-done') || /\+\d|已[签簽]/.test(text(a)))) return unknown
+        if (document.readyState !== 'complete' && (document.readyState !== 'interactive' ||
+            today.length !== 1 || !/^\d{1,2}\s*今天$/.test(text(today[0])) ||
+            !panels.some(a => text(a)==='去签到' && a.href===link.href))) return unknown
+      }
       target = link
       return { status: 'available' }
     }
@@ -97,6 +105,7 @@ function inspectFour(site, act = false) {
     if (['/login', '/login.php', '/takelogin.php'].includes(url.pathname) ||
         visible('input[type="password"]').length) return { status: 'login' }
     if (url.href !== home) return unknown
+    if (site==='novahd' && document.readyState==='loading') return unknown
     if (site === 'digitalcore') return digitalcore()
     const state = site === 'bitporn' ? bitporn() : nexus(url.origin)
     if (state.status === 'available' && (target.closest('[aria-disabled="true"]') ||

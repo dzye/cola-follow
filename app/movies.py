@@ -77,6 +77,11 @@ def _count(value):
     return value if type(value) is int and value >= 0 else None
 
 
+def _folder_name(value, fallback):
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]', "_", value or "")
+    return " ".join(name.split()).strip(" .")[:60].rstrip(" .") or fallback
+
+
 def _movie(group):
     media = group.get("media") if isinstance(group, dict) else None
     if not isinstance(media, dict) or media.get("category") != "movie":
@@ -126,6 +131,9 @@ def _versions(groups, movie, params):
                            size_bytes=size if re.fullmatch(r"[0-9]{1,24}", size) else None,
                            download_allowed=(item.get("download_allowed") is True and revision is not None
                                              and bool(release["release_name"])))
+            year = f" ({movie['year']})" if re.fullmatch(r"\d{4}", str(movie["year"])) else ""
+            release["folder"] = _folder_name(movie["title"], "电影") + year
+            release["version_folder"] = _folder_name(release["resolution"], "未标注") + "-" + str(item["id"])
             yield release
 
 

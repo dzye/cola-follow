@@ -1,15 +1,17 @@
 """One confirmed version per request. No episode reservations or automatic POST retries."""
+import json
 import re
 import secrets
 import threading
 import time
 from pathlib import PurePosixPath
 
-from . import source_delivery, source_movie
+from . import pack_meta, source_delivery, source_movie
 from .clients import Problem, info_hash, valid_path
 from .metainfo import verify_torrent
 from .notifications import settings
 from .replacement import downloader
+from .subtitles.config import load as subtitle_settings
 
 PENDING = "正在核对 qBittorrent 是否已接收任务，请勿重复提交。"
 DUPLICATE = "相同资源已在下载记录中，请查看原任务。"
@@ -49,6 +51,20 @@ def _notify_available(db):
     return cfg["enabled"] and "complete" in cfg["events"]
 
 
+def _with_folder(path, folder):
+    if not folder or PurePosixPath(path).name == folder:
+        return path
+    return _destination(path + "/" + folder)
+
+
+def _check_empty(qb, path, *, required):
+    entries = qb.directory_entries(path)
+    if entries is None and required:
+        raise Problem("无法确认空目录，多站下载需要 qBittorrent 5 或更高版本")
+    if entries:
+        raise Problem("保存目录已有文件，请为此版本选择空目录。")
+
+
 class MovieDownloads:
     def __init__(self, store, qb_factory, catalog):
         self.store, self.qb_factory, self.catalog = store, qb_factory, catalog
@@ -63,7 +79,8 @@ class MovieDownloads:
             ids = {r[0] for r in db.execute("""SELECT torrent_id FROM manual_downloads
                     WHERE downloader=? AND media_id=? AND state!='failed'""", (key, data["media_id"]))}
             enabled = _notify_available(db)
-        return {**result, "items": [dict(v, downloaded=v["id"] in ids) for v in result["items"]],
+        subs = subtitle_settings(self.store)
+        return {**result, "subtitle_available": subs["enabled"], "subtitle_default": subs["movie"], "items": [dict(v, downloaded=v["id"] in ids) for v in result["items"]],
                 "other_versions": bool(ids), "notify_available": enabled}
 
     @staticmethod
@@ -101,31 +118,38 @@ class MovieDownloads:
                 raise Problem("这部电影正在提交，请在下载记录中核对。", status=409)
             self.submitting.add(mid)
         try:
-            return self._submit(site, config, movie, version, path, notify, another)
+            choice = data.get("subtitle")
+            if choice is not None and type(choice) is not bool:
+                raise Problem("字幕选项无效")
+            return self._submit(site, config, movie, version, path, notify, another, choice)
         finally:
             with self.lock:
                 self.submitting.remove(mid)
 
-    def submit_source(self, config, pick, raw, path, *, notify=False, another=False):
-        if (type(notify) is not bool or type(another) is not bool
+    def submit_source(self, config, pick, raw, path, *, notify=False, subtitle=None, another=False):
+        if (type(notify) is not bool or type(another) is not bool or (subtitle is not None and type(subtitle) is not bool)
                 or not re.fullmatch(r"[1-9][0-9]{0,18}", str(pick.get("id", "")))
                 or int(pick["id"]) >= 2**63):
             raise Problem("多站下载选项或资源编号无效")
         kind = pick["kind"]
         if kind != "movie":
-            notify = False
+            notify = subtitle = False
         path = _destination(path)
-        movie, version, layout, paths = source_movie.prepare(pick, raw)
+        movie, version, layout, paths, folder = source_movie.prepare(pick, raw)
+        path = _with_folder(path, folder)
         audit = pick["audit"]
-        return self._queue(config, movie, version, path, notify, another, audit["hash"], audit["size"],
+        return self._queue(config, movie, version, path, notify, another, subtitle, audit["hash"], audit["size"],
                            lambda: raw, source_site=pick["site"], kind=kind, layout=layout, paths=paths)
 
-    def _submit(self, site, config, movie, version, path, notify, another):
+    def _submit(self, site, config, movie, version, path, notify, another, choice=None):
         mid, tid = movie["media_id"], version["id"]
         value, size = _check_detail(site.detail(tid), mid, version)
-        return self._queue(config, movie, version, path, notify, another, value, size, lambda: site.torrent(tid))
+        # A saved library root is never an exclusive movie destination.
+        if path in {config.get("save_path"), *(item["path"] for item in self.store.directories())}:
+            path = _with_folder(path, version["folder"])
+        return self._queue(config, movie, version, path, notify, another, choice, value, size, lambda: site.torrent(tid))
 
-    def _queue(self, config, movie, version, path, notify, another, value, size, fetch, *,
+    def _queue(self, config, movie, version, path, notify, another, choice, value, size, fetch, *,
                source_site="cola", kind="", layout="", paths=()):
         mid, tid = movie["media_id"], version["id"]
         qb = self.qb_factory(config)
@@ -136,15 +160,23 @@ class MovieDownloads:
                 return {"confirm": True, "message": ANOTHER}
         if qb.find(value) is not None:
             raise Problem("qBittorrent 中已有相同资源，原任务保持不变。", status=409)
-        entries = qb.directory_entries(path)
-        if kind and entries is None:
-            raise Problem("无法确认空目录，多站下载需要 qBittorrent 5 或更高版本")
-        if entries:
-            raise Problem("保存目录已有文件，请为此版本选择空目录。")
+        # A custom COLAPT path may be a populated parent. Only the signed
+        # torrent tells us whether the user-selected path is the final one.
+        resolve_folder = not kind and PurePosixPath(path).name not in (version["folder"], version["version_folder"])
+        if not resolve_folder:
+            _check_empty(qb, path, required=bool(kind))
         if kind:
             source_movie.check_destination(qb, path, value, paths)
         torrent = fetch()
         verify_torrent(torrent, value)
+        if resolve_folder:
+            info = pack_meta._decode(torrent)[b"info"]
+            if b"length" in info and b"files" in info:
+                raise Problem("种子文件结构冲突，无法确定作品目录。")
+            if b"length" in info:
+                path = _with_folder(path, version["folder"])
+                args = key, mid, value, path, another, notify
+            _check_empty(qb, path, required=False)
         # Recheck after network I/O. Only the winner of this transaction may POST.
         if qb.find(value) is not None:
             raise Problem("qBittorrent 中已有相同资源，原任务保持不变。", status=409)
@@ -163,6 +195,9 @@ class MovieDownloads:
                 (mid, movie["title"], str(movie.get("year") or ""), tid, version["release_name"],
                  version["resolution"], version["source"], size, value, path, key, tag, notify, PENDING, now, now,
                  source_site, kind, layout)).lastrowid
+            meta = {k: movie.get(k) for k in ("imdb_id", "original_title", "year", "tmdb_id")}
+            db.execute("INSERT OR REPLACE INTO subtitle_meta(job,hash,media,enabled) VALUES(?,?,?,?)",
+                       (f"movie-{row_id}", value, json.dumps(meta), choice))
         job = dict(id=row_id, tag=tag, created=now, hash=value, save_path=path, source_layout=layout)
         try:
             if kind:

@@ -175,6 +175,9 @@ def reconcile(store, qb, sub, value, *, just_added=False, switch=None):
                 db.execute("UPDATE source_pending SET manifest=? WHERE hash=?", (json.dumps(entries), value))
                 db.execute("UPDATE jobs SET speed_json=? WHERE hash=? AND multi=1 AND state='pending'",
                            (json.dumps(dict(owner=proof)), value))
+                originals = json.dumps({str(e["index"]): e["name"] for e in entries})
+                db.executemany("INSERT OR IGNORE INTO subtitle_meta(job,hash,originals) VALUES(?,?,?)",
+                               [(str(j["id"]), value, originals) for j in jobs])
         skip, enable, rename = _state(entries, files)
         if not (skip or enable or rename):
             break
