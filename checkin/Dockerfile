@@ -5,7 +5,10 @@ COPY requirements.txt ./
 RUN grep -E '^(cryptography|Pillow|cffi|pycparser)==' requirements.txt > receiver.txt \
     && pip install --no-cache-dir --only-binary=:all: -r receiver.txt \
     && mkdir -p /probe /report && chown 1000:1000 /report && chmod 700 /report
-COPY checkin/*.py ./checkin/
+COPY checkin/__init__.py checkin/bridge.py checkin/bridge_server.py \
+     checkin/nas.py checkin/admin.py checkin/direct.py \
+     checkin/http_api.py checkin/http_retro.py checkin/recognize.py \
+     checkin/core.py checkin/nexus.py checkin/retrotoon.py ./checkin/
 COPY checkin/chrome/stations.json ./checkin/chrome/
 USER 1000:1000
 EXPOSE 8799

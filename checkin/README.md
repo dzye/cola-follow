@@ -17,14 +17,14 @@
 
 ### 使用独立接收器镜像
 
-主程序与签到接收器分别升级。使用 `mikey9302/cola-follow:checkin-0.3.2` 时，容器已包含 NAS 签到代码，无需安装浏览器或复制 Python 源码。首次配对按下方步骤 1 生成公钥。将 `client.pub` 放在当前目录的 `code/`，预先建立仅 UID 1000 可读写的 `state/`，启动后继续步骤 4 和 5。
+主程序与签到接收器分别升级。使用 `mikey9302/cola-follow:checkin-0.3.2-r1` 时，容器已包含 NAS 签到代码，无需安装浏览器或复制 Python 源码。首次配对按下方步骤 1 生成公钥。将 `client.pub` 放在当前目录的 `code/`，预先建立仅 UID 1000 可读写的 `state/`，启动后继续步骤 4 和 5。
 
 ```sh
 docker run -d --name cola-checkin-bridge --restart always \
   -p 39877:8799 \
   --mount type=bind,src="$PWD/code/client.pub",dst=/probe/client.pub,readonly \
   --mount type=bind,src="$PWD/state",dst=/report \
-  mikey9302/cola-follow:checkin-0.3.2
+  mikey9302/cola-follow:checkin-0.3.2-r1
 ```
 
 端口仅供受信局域网访问。升级前先停止旧接收器并备份，沿用原配对公钥、状态目录和端口，避免两个实例同时调度。源码构建在仓库根目录执行 `docker build -f checkin/Dockerfile .`。
