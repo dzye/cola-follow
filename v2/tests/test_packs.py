@@ -312,7 +312,7 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
-    async def follow(self, minimum=0):
+    async def follow(self, minimum=0, **scope):
         self.ts = int(time.time())
         res = await self.c.patch(
             "admin/protection",
@@ -324,7 +324,13 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 200, res.text)
         self.first = self.release("blue", 8, [1])
         await self.submit(
-            [1], sub=True, multi=True, automatic=True, switch=True, interval=15
+            [1],
+            sub=True,
+            multi=not scope,
+            automatic=True,
+            switch=True,
+            interval=15,
+            **scope,
         )
         sub = (await self.c.get("me/subscriptions")).json()["items"][0]
         self.path = "me/subscriptions/" + sub["id"]
@@ -339,6 +345,65 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fake.tasks), 2)
         self.new = self.release("green", 9, [2, 3])
         await self.check(0)
+
+    async def test_global_named_handoff(self):
+        await self.follow(sourceMode="global")
+        await self.check(58)
+        result = await self.check(61)
+        self.assertIn("已跨站换源", result["summary"])
+        self.assertEqual(self.fake.files(self.first)[0]["name"], "Harbor - S01E01.mkv")
+        for key in (self.old, self.new):
+            self.assertEqual(
+                sorted(f["name"] for f in self.fake.files(key)),
+                ["Harbor - S01E02.mkv", "Harbor - S01E03.mkv"],
+            )
+
+    async def test_global_priority_and_custom_scope(self):
+        first = self.release("blue", 8, [1])
+        await self.submit([1], sub=True, sourceMode="global")
+        self.ts = int(time.time())
+
+        async def current():
+            return (await self.c.get("me/subscriptions")).json()["items"][0]
+
+        sub = await current()
+        self.path = "me/subscriptions/" + sub["id"]
+        self.assertEqual(sub["sourceMode"], "global")
+        self.assertEqual(sub["sources"], ["blue", "green"])
+        r = await self.c.patch(
+            "admin/sites/blue",
+            json=dict(label="Blue", priority=4),
+            headers={"If-Match": "1"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((await current())["sources"], ["green", "blue"])
+        self.release("blue", 9, [2, 3])
+        green = self.release("green", 9, [2])
+        self.assertEqual((await self.check(0))["added"], 2)
+        self.assertEqual(
+            {x["episode"]: x["site"] for x in await self.records()},
+            {1: "Blue", 2: "Green", 3: "Blue"},
+        )
+        self.assertEqual(self.fake.files(first)[0]["name"], "Harbor - S01E01.mkv")
+        self.assertEqual(self.fake.files(green)[0]["name"], "Harbor - S01E02.mkv")
+        self.assertEqual((await self.check(65))["added"], 0)
+        r = await self.c.patch(
+            self.path,
+            json=dict(
+                sourceMode="custom", sources={"blue": 2}, start=1, automatic=False
+            ),
+            headers={"If-Match": "1"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((await current())["sources"], ["blue"])
+        self.assertEqual((await current())["sourceMode"], "custom")
+        r = await self.c.patch(
+            self.path,
+            json=dict(sourceMode="global", start=1, automatic=False),
+            headers={"If-Match": "2"},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((await current())["sources"], ["green", "blue"])
 
     async def test_scheduled_pack_and_handoff(self):
         await self.follow()

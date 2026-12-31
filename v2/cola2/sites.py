@@ -1,6 +1,6 @@
 """Site definitions never include credentials. Each site has one immutable protocol identity."""
 
-from typing import Literal
+from typing import Literal, get_args
 
 from fastapi import APIRouter, Request
 from pydantic import Field
@@ -9,6 +9,7 @@ from . import attendance, site_login
 from .common import Body, Store, fail
 from .identity import actor, audit, revision
 from .legacy.clients import Problem
+from .legacy.source_clients import CATEGORIES
 from .legacy.source_registry import ADAPTER, GROUPS, SITES, Registry
 
 router = APIRouter()
@@ -95,11 +96,39 @@ def snapshot(db):
 
 def supports(site, kind):
     return site["kind"] == kind or (
-        site["id"] == "cola"
-        and site["adapter"] == "colapt"
+        (
+            (site["id"] == "cola" and site["adapter"] == "colapt")
+            or (
+                site["adapter"] == "nexusphp"
+                and not site.get("category")
+                and not site.get("extra_categories")
+                and kind in CATEGORIES.get(site["id"], {}).values()
+            )
+        )
         and site["kind"] in ("tv", "anime")
         and kind in ("tv", "anime")
     )
+
+
+def source_mode(policy):
+    # Restored subscriptions predate the selector. Keep other explicit scopes.
+    return policy.get("sourceMode") or (
+        "global" if policy.get("restored") else "custom"
+    )
+
+
+def follow_sources(rows, user, hub, kind, sample):
+    if kind not in ("tv", "anime"):
+        return {}
+    return {
+        s["id"]: s["revision"]
+        for s in rows
+        if permit(s, user, True)
+        and supports(s, kind)
+        and (s["adapter"] == "sample") == sample
+        and s["adapter"] in ("nexusphp", "colapt", "sample")
+        and (sample or hub.secret(s))
+    }
 
 
 def permit(site, user, follow=False):
@@ -122,6 +151,7 @@ def capabilities(s, hub):
         "id": s["id"],
         "label": s["label"],
         "kind": s["kind"],
+        "supportedKinds": [k for k in get_args(Kind) if supports(s, k)],
         "sample": sample,
         "ready": ready,
         "packs": s["packs"],

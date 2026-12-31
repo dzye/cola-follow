@@ -26,6 +26,7 @@ export type Site = {
   delivery: boolean;
   sample: boolean;
   kind: string;
+  supportedKinds?: string[];
   revision: number;
 };
 type Definitions = { items: Site[]; templates: Site[] };
@@ -68,6 +69,10 @@ function Edit({
   const [handoff, permitSwitch] = useState(flag(!!site?.handoff));
   const [packs, changePacks] = useState(site?.packs ?? "off");
   const special = ["music", "private"].includes(current?.kind ?? kind);
+  const canFollow =
+    !special &&
+    (current?.kind ?? kind) !== "movie" &&
+    ["nexusphp", "colapt", "sample"].includes(current?.adapter ?? protocol);
   const eligible =
     !special &&
     (current?.adapter ?? protocol) === "nexusphp" &&
@@ -97,9 +102,13 @@ function Edit({
                 : {}),
               members: members === "on",
               enabled: enabled === "on",
-              follow: !special && follow === "on",
+              follow: canFollow && follow === "on",
               handoff: eligible && follow === "on" && handoff === "on",
-              packs: eligible ? packs : "off",
+              packs:
+                eligible ||
+                (canFollow && (current?.adapter ?? protocol) === "colapt")
+                  ? packs
+                  : "off",
             };
             if (site)
               await api("/admin/sites/" + site.id, "PATCH", policy, {
@@ -264,8 +273,8 @@ function Edit({
             items={toggle}
           />
         </div>
-        {special ? (
-          <small>该分组仅支持独立搜索和关键词监听。</small>
+        {!canFollow ? (
+          <small>该类型或协议不支持自动追更。</small>
         ) : (
           <div className="field">
             允许追更
@@ -275,9 +284,13 @@ function Edit({
               onChange={auto}
               items={toggle}
             />
+            <small>
+              开启后，匹配类型的全局订阅会向此站发送搜索词。优先级数字越小越优先。
+            </small>
           </div>
         )}
-        {eligible && (
+        {(eligible ||
+          (canFollow && (current?.adapter ?? protocol) === "colapt")) && (
           <div className="field">
             整季合集
             <Picker
@@ -375,8 +388,10 @@ export function Sites() {
                         : "仅搜索"}
               </Badge>
               <small>
-                {kinds[s.kind]} · 优先级 {s.priority} ·{" "}
-                {s.members ? "全体成员" : "仅管理员"} ·{" "}
+                {(s.supportedKinds ?? [s.kind])
+                  .map((k) => kinds[k])
+                  .join(" / ")}{" "}
+                · 优先级 {s.priority} · {s.members ? "全体成员" : "仅管理员"} ·{" "}
                 {s.follow ? "可追更" : "禁用追更"}
               </small>
               {!s.sample && (

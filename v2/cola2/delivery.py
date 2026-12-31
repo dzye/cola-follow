@@ -4,7 +4,7 @@ import json
 import secrets
 import sqlite3
 from contextlib import closing
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Query, Request
 from pydantic import Field
@@ -15,7 +15,7 @@ from .common import Body, Store, digest, fail, now, page, station_key, token
 from .connectors import CATALOG, SAMPLE
 from .identity import actor
 from .legacy.clients import Problem
-from .sites import find_site, permit, snapshot
+from .sites import find_site, follow_sources, permit, snapshot, source_mode
 
 router = APIRouter()
 
@@ -285,7 +285,7 @@ def dispatch(store, sink, oid, hub, raw=None):
                 return
             if op["client"] != SAMPLE and (not raw or op["client"] != hub.client):
                 return
-            stopped = bool(proof.get("layout"))
+            stopped = bool(proof.get("layout") or proof.get("originalFile"))
             if proof:
                 proof["sent"] = now()
             db.execute(
@@ -331,6 +331,7 @@ def recover(store, sink, hub):
 
 
 class Schedule(Body):
+    sourceMode: Literal["global", "custom"] | None = None
     preferredGroup: str | None = Field(
         default=None, max_length=48, pattern=r"^[A-Za-z0-9_.-]*$"
     )
@@ -350,6 +351,7 @@ class Choice(Schedule):
     episode: int = Field(ge=0, le=9999)
     episodes: list[int] | None = Field(default=None, min_length=1, max_length=1000)
     multi: bool = False
+    sources: dict[str, int] | None = Field(default=None, min_length=1, max_length=32)
     notify: bool = False
 
 
@@ -389,6 +391,18 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
     suffix = (json.loads(sub["policy"]) if sub else item).get("folder", "")
     if not sample:
         validate_path(hub.path + suffix, hub.path)
+    original = None
+    if sub and not sample:
+        naming = json.loads(sub["policy"])
+        if naming.get("sourceMode") or naming.get("restored"):
+            label = naming.get("fileTitle") or sub["title"]
+            if layout:
+                layout = packs.named_layout(layout, label, season)
+            elif item.get("file") and len(numbers) == 1:
+                original = item["file"]
+                item = dict(
+                    item, file=packs.destination(label, season, numbers[0], original)
+                )
     chosen = {f["episode"]: f["size"] for f in layout if f["episode"] in numbers}
     if layout and sorted(chosen) != numbers:
         fail(409, "LAYOUT", "选集与文件不匹配")
@@ -404,6 +418,7 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
         year=item["spec"].get("year", ""),
         tag="cola-" + secrets.token_hex(16),
         file=item.get("file"),
+        originalFile=original,
         size=sum(chosen.values()) if layout else item["size"],
         path="" if sample else hub.path + suffix + "/" + oid,
         folder=suffix,
@@ -546,7 +561,7 @@ def attach(db, u, item, numbers, kind, key, payload, hub, sub=None):
                 now(),
                 key if not ids else "part:" + digest(key + ":" + str(ep)),
                 payload,
-                item["title"],
+                sub["title"] if sub else item["title"],
                 item["release"],
                 item["label"],
                 int(ep not in missing),
@@ -564,14 +579,28 @@ def allow_switch(rows, sources):
     return sum(bool(s["handoff"]) for s in rows if s["id"] in sources) >= 2
 
 
-def subscribe_rule(db, u, item, body):
+def subscribe_rule(db, u, item, body, hub=None):
     if item["spec"]["kind"] == "movie":
         fail(422, "MOVIE", "电影只支持单次下载")
     if item["client"] != SAMPLE and item["hr"] != 0:
         fail(409, "PROTECTION", "保种状态不明确，无法自动追更")
     spec = item["spec"]
     sources = {item["site"]: item["revision"]}
-    if body.multi:
+    if body.sourceMode:
+        available = follow_sources(
+            snapshot(db), u, hub, spec["kind"], item["client"] == SAMPLE
+        )
+        if body.sourceMode == "custom":
+            requested = body.sources or sources
+            if any(available.get(k) != v for k, v in requested.items()):
+                fail(409, "SOURCE", "追更站点不可用或授权已变化，请刷新")
+            sources = {k: v for k, v in available.items() if k in requested}
+        else:
+            sources = available
+        if item["site"] not in sources:
+            fail(422, "SOURCE", "首次下载站点必须包含在追更来源中")
+        spec = dict(spec, sites=list(sources), revisions=sources)
+    elif body.multi:
         for s in snapshot(db):
             if (
                 s["id"] in spec["sites"]
@@ -588,7 +617,10 @@ def subscribe_rule(db, u, item, body):
     ):
         fail(422, "SWITCH", "自动换源需开启自动检查，原站和至少一个备用站需授权换源")
     policy = {
+        "sourceMode": body.sourceMode,
         "generation": token(),
+        "fileTitle": (item["title"] if item.get("mediaId") else spec.get("query"))
+        or item["title"],
         "folder": item.get("folder", ""),
         "interval": body.interval,
         "switch": body.switch,
@@ -641,7 +673,9 @@ def submit(store, req, kind, body, key):
     ):
         fail(422, "SELECTION", "起始集必须是选集的第一集，且不能重复")
     if (
-        body.destination is None
+        body.sourceMode is None
+        and body.sources is None
+        and body.destination is None
         and not body.notify
         and body.episodes is None
         and not body.switch
@@ -659,7 +693,13 @@ def submit(store, req, kind, body, key):
             )
         )
     else:
-        payload = digest(body.model_dump_json())
+        payload = digest(
+            body.model_dump_json(
+                exclude={"sourceMode", "sources"}
+                if body.sourceMode is None and body.sources is None
+                else set()
+            )
+        )
     raw = None
     new = False
     ticket = digest(body.verificationId)
@@ -720,7 +760,11 @@ def submit(store, req, kind, body, key):
                 if item["client"] == SAMPLE:
                     fail(422, "SAMPLE", "样本不使用实际目录")
                 item["folder"] = resolve(db, u, hub, body.destination.model_dump())
-            sub = subscribe_rule(db, u, item, body) if kind == "subscription" else None
+            sub = (
+                subscribe_rule(db, u, item, body, hub)
+                if kind == "subscription"
+                else None
+            )
             rid, oid, new = attach(db, u, item, numbers, kind, key, payload, hub, sub)
             if body.notify:
                 db.execute(
@@ -803,6 +847,7 @@ def present(row):
         out["sample"] = out["work"] in CATALOG
         if policy.get("legacy"):
             out.update(legacy=True, startMode=policy["startMode"])
+        out["sourceMode"] = source_mode(policy)
         out["sources"] = list(policy.get("sources", {}))
         out["category"] = policy.get("spec", {}).get("kind", "tv")
         out["query"] = policy.get("spec", {}).get("query", "")
@@ -1038,6 +1083,15 @@ def listing(
             pageSize,
         )
         data["items"] = [present(r) for r in data["items"]]
+        if query != READ:
+            rows = snapshot(db)
+            for sub in data["items"]:
+                if sub["sourceMode"] == "global":
+                    sub["sources"] = list(
+                        follow_sources(
+                            rows, u, req.app.state.hub, sub["category"], sub["sample"]
+                        )
+                    )
         library_details(db, u["id"], data["items"], query != READ)
         return data
 

@@ -213,6 +213,16 @@ class Lab(unittest.IsolatedAsyncioTestCase):
 
                     self.assertTrue(ops, checks)
                     proof = json.loads(ops[0]["proof"])
+                    from cola2.legacy.clients import standard_video_name
+
+                    names = (
+                        [f["dest"] for f in proof["layout"] if f["episode"] == last]
+                        if proof["layout"]
+                        else [proof["file"]]
+                    )
+                    self.assertEqual(
+                        names, [standard_video_name(r["title"], season, last, ".mkv")]
+                    )
                     assert (
                         proof["selected"] == [last]
                         and len(ops) == 1

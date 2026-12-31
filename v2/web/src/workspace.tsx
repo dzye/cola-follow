@@ -30,6 +30,9 @@ type Work = {
   size: number;
   site: string;
 };
+function supports(site: Site, kind: string) {
+  return (site.supportedKinds ?? [site.kind]).includes(kind);
+}
 type Preview = Work & {
   verificationId: string;
   season: number;
@@ -57,6 +60,7 @@ type Row = DownloadEvidence & {
     revision: number;
   };
   sources: string[];
+  sourceMode?: SourceMode;
   interval: number;
   switch: boolean;
   due: number | null;
@@ -199,6 +203,65 @@ function volume(n: number) {
       ? (n / 1024 ** 2).toFixed(1) + " MiB"
       : (n / 1024 ** 3).toFixed(2) + " GiB";
 }
+type SourceMode = "global" | "custom";
+function followOptions(sites: Site[], kind: string, sample: boolean) {
+  return sites.filter(
+    (s) => supports(s, kind) && s.follow && s.ready && s.sample === sample,
+  );
+}
+function FollowScope({
+  mode,
+  change,
+  options,
+  selected,
+  select,
+  first,
+}: {
+  mode: SourceMode;
+  change: (v: SourceMode) => void;
+  options: Site[];
+  selected: string[];
+  select: (v: string[]) => void;
+  first?: string;
+}) {
+  return (
+    <>
+      <div className="field">
+        追更来源
+        <Picker
+          label="追更来源"
+          value={mode}
+          onChange={(v) => change(v as SourceMode)}
+          items={{ global: "跟随全局站点优先级", custom: "自定义追更站点" }}
+        />
+      </div>
+      {mode === "global" ? (
+        options.length > 0 && (
+          <small className="source-order">
+            优先补缺 · {options.map((s) => s.label).join(" → ")}
+          </small>
+        )
+      ) : (
+        <div className="field">
+          追更站点（按站点优先级）
+          <MultiSelect
+            aria-label="追更站点"
+            disabled={!options.length}
+            value={selected}
+            options={options.map((s) => ({ value: s.id, label: s.label }))}
+            onValueChange={(v) =>
+              select(first && !v.includes(first) ? [first, ...v] : v)
+            }
+            placeholder="选择追更站点"
+            searchPlaceholder="查找站点"
+            emptyText="没有匹配的追更站点"
+          />
+          {first && <small>首次下载站点需保留，订阅后可调整。</small>}
+        </div>
+      )}
+    </>
+  );
+}
 export function Find() {
   const { data, error } = useRead<{ items: Site[] }>("/sources");
   const [kind, changeKind] = useState("tv"),
@@ -221,10 +284,11 @@ export function Find() {
     [pending, hold] = useState(""),
     [result, show] = useState<Row>();
   const [mode, schedule] = useState("manual"),
-    [range, expand] = useState("single"),
+    [range, expand] = useState<SourceMode>("global"),
+    [custom, setCustom] = useState<string[]>([]),
     [page, number] = useState(1);
   const job = useJob();
-  const sites = data?.items.filter((s) => s.kind === kind) ?? [];
+  const sites = data?.items.filter((s) => supports(s, kind)) ?? [];
   const selected =
     scope ??
     sites
@@ -240,7 +304,7 @@ export function Find() {
     show(undefined);
     hold("");
     schedule("manual");
-    expand("single");
+    expand("global");
     job.setError("");
   }
   function search(p = 1, only?: string) {
@@ -277,7 +341,8 @@ export function Find() {
       plan.reset(info.sample ? 30 : destinations?.interval);
       selectDirectory("default");
       schedule("manual");
-      expand("single");
+      expand("global");
+      setCustom([info.site]);
       key(crypto.randomUUID());
     });
   }
@@ -301,7 +366,18 @@ export function Find() {
             canSwitch,
           ),
           automatic: action === "subscriptions" && mode === "auto",
-          multi: action === "subscriptions" && range === "multi",
+          ...(action === "subscriptions"
+            ? {
+                sourceMode: range,
+                ...(range === "custom"
+                  ? {
+                      sources: Object.fromEntries(
+                        multi.map((s) => [s.id, s.revision]),
+                      ),
+                    }
+                  : {}),
+              }
+            : {}),
         },
         { "Idempotency-Key": requestKey },
       );
@@ -310,14 +386,12 @@ export function Find() {
       hold("");
     });
   }
-  const multi = targets.filter(
-    (s) =>
-      s.sample === choice?.sample &&
-      s.follow &&
-      results?.sources.some((r) => r.site === s.id),
-  );
+  const eligible = followOptions(sites, kind, !!choice?.sample);
+  const multi =
+    range === "global"
+      ? eligible
+      : eligible.filter((s) => custom.includes(s.id));
   const canSwitch =
-    range === "multi" &&
     multi.some((s) => s.id === choice?.site && s.handoff) &&
     multi.filter((s) => s.handoff).length >= 2;
   return (
@@ -456,21 +530,14 @@ export function Find() {
                   onChange={schedule}
                 />
               </div>
-              {multi.length > 1 && (
-                <div className="field top">
-                  追更来源
-                  <Picker
-                    label="追更来源"
-                    items={{
-                      single: "仅 " + choice.label,
-                      multi:
-                        "按优先级 · " + multi.map((s) => s.label).join("、"),
-                    }}
-                    value={range}
-                    onChange={expand}
-                  />
-                </div>
-              )}
+              <FollowScope
+                mode={range}
+                change={expand}
+                options={eligible}
+                selected={custom}
+                select={setCustom}
+                first={choice.site}
+              />
               {mode === "auto" && plan.controls(canSwitch)}
               <small>
                 订阅会从所选最早一集开始补齐同画质免费资源，包括本次跳过的集数。如只下载所选集数，请用单次下载。
@@ -605,8 +672,10 @@ export function Find() {
           />
         </div>
         <div className="field top">
-          接收关键词的站点
+          {kinds[kind]}搜索站点{data && "（" + sites.length + " 个）"}
           <MultiSelect
+            key={kind}
+            disabled={!sites.length}
             aria-label="站点"
             value={selected}
             onValueChange={(v) => {
@@ -715,17 +784,17 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
   const [mode, set] = useState(row.automatic ? "auto" : "manual");
   const plan = useSchedule(row);
   const [selection, select] = useState<string[]>();
-  const options =
-    data?.items.filter(
-      (s) =>
-        s.kind === row.category &&
-        s.follow &&
-        s.ready &&
-        s.sample === !!row.sample,
-    ) ?? [];
+  const [scope, setScope] = useState<SourceMode>(row.sourceMode ?? "custom");
+  const options = followOptions(data?.items ?? [], row.category, !!row.sample);
   const selected =
-    selection ??
-    options.filter((s) => row.sources.includes(s.id)).map((s) => s.id);
+    scope === "global"
+      ? options.map((s) => s.id)
+      : (selection ??
+        options.filter((s) => row.sources.includes(s.id)).map((s) => s.id));
+  const unavailable =
+    scope === "custom" &&
+    data &&
+    row.sources.some((id) => !options.some((s) => s.id === id));
   const job = useJob();
   return (
     <EditorDialog
@@ -749,11 +818,15 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
                     .length >= 2,
                 ),
                 automatic: mode === "auto",
-                sources: Object.fromEntries(
-                  options
-                    .filter((s) => selected.includes(s.id))
-                    .map((s) => [s.id, s.revision]),
-                ),
+                sourceMode: scope,
+                sources:
+                  scope === "global"
+                    ? undefined
+                    : Object.fromEntries(
+                        options
+                          .filter((s) => selected.includes(s.id))
+                          .map((s) => [s.id, s.revision]),
+                      ),
               },
               { "If-Match": String(row.revision) },
             );
@@ -770,18 +843,23 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
           max={row.sample ? 12 : 9999}
           required
         />
-        <div className="field">
-          按优先级接收“{row.query}”的站点
-          <MultiSelect
-            aria-label="追更站点"
-            value={selected}
-            options={options.map((s) => ({ value: s.id, label: s.label }))}
-            onValueChange={select}
-            placeholder="选择站点"
-            searchPlaceholder="添加站点"
-            emptyText="没有可选来源"
-          />
-        </div>
+        <FollowScope
+          mode={scope}
+          change={setScope}
+          options={options}
+          selected={selected}
+          select={select}
+        />
+        {unavailable && options.length > 0 && (
+          <small>部分原站点已不可用，保存后仅保留当前所选站点。</small>
+        )}
+        {!data && !error && <small>正在读取站点…</small>}
+        {data && !options.length && (
+          <small>
+            暂无可用的{kinds[row.category]}
+            追更站点，请核对站点类型、凭据和追更授权。
+          </small>
+        )}
         <Picker
           label="检查频率"
           value={mode}
@@ -814,7 +892,7 @@ function Cover({ row }: { row: Row }) {
     : "";
   const [failed, fail] = useState("");
   return (
-    <span className="cover" aria-hidden="true">
+    <span className="cover">
       {src && failed !== src ? (
         <img
           src={src}
@@ -826,12 +904,23 @@ function Cover({ row }: { row: Row }) {
           onError={() => fail(src)}
         />
       ) : (
-        <span>
+        <span aria-hidden="true">
           {Array.from(m?.title || row.title)
             .slice(0, 2)
             .join("")}
         </span>
       )}
+      {m?.rating && m.rating > 0 ? (
+        <Badge
+          variant="ghost"
+          size="sm"
+          className="cover-rating"
+          title="TMDB 评分"
+        >
+          <span className="sr-only">TMDB 评分 </span>
+          {m.rating.toFixed(1)}
+        </Badge>
+      ) : null}
     </span>
   );
 }
@@ -841,14 +930,9 @@ function title(row: Row) {
     (row.season ? " · 第 " + row.season + " 季" : " · 电影")
   );
 }
-function facts(row: Row, compact = false) {
+function facts(row: Row) {
   const m = row.metadata;
-  return [
-    m?.year,
-    compact ? "" : m?.genres?.join(" / "),
-    m?.rating ? "TMDB " + m.rating.toFixed(1) : "",
-    compact && m?.rating ? "" : row.quality,
-  ]
+  return [m?.year, m?.genres?.join(" / "), row.quality]
     .filter(Boolean)
     .join(" · ");
 }
@@ -876,8 +960,8 @@ function Shelf() {
             <a href={"/metadata?id=" + (row.metadata?.object || row.id)}>
               <Cover row={row} />
               <strong>{title(row)}</strong>
-              {facts(row, true) && <small>{facts(row, true)}</small>}
               <small>
+                {row.metadata?.year ? row.metadata.year + " · " : ""}
                 {row.status === "paused" ? (
                   <Badge variant="secondary">已暂停</Badge>
                 ) : row.recordedEpisodes ? (
@@ -1160,7 +1244,7 @@ function Entry({
           )}
           {subscription ? (
             <>
-              {row.sources?.length > 0 && (
+              {(row.sourceMode === "global" || row.sources?.length > 0) && (
                 <Button
                   variant="ghost"
                   disabled={job.busy}

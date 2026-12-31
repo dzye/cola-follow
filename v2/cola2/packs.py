@@ -20,6 +20,29 @@ ERRORS = (
 )
 
 
+def destination(title, season, episode, name):
+    return pack_meta._component(
+        standard_video_name(title, season, episode, PurePosixPath(name).suffix)
+    )
+
+
+def named_layout(entries, title, season):
+    paths = {entry["name"].split("/")[0].casefold() for entry in entries}
+    result = []
+    for entry in entries:
+        name = entry["name"]
+        dest = (
+            destination(title, season, entry["episode"], name)
+            if entry["episode"]
+            else name
+        )
+        if dest != name and dest.casefold() in paths:
+            raise Problem("统一文件名存在冲突")
+        paths.add(dest.casefold())
+        result.append(dict(entry, dest=dest))
+    return result
+
+
 def shape(report, item, site, season):
     files = report["files"]
     if len(files) > 2000 or any(
@@ -44,19 +67,11 @@ def shape(report, item, site, season):
     if len(numbers) > 1000:
         raise Problem("单份合集最多核验 1000 集")
     label = item["work"].partition(":")[2]
-    layout = []
-    reserved = {f["path"].split("/")[0].casefold() for f in files}
-    for f in files:
-        n = f["episode"]
-        dest = f["path"]
-        if n:
-            dest = pack_meta._component(
-                standard_video_name(label, season, n, PurePosixPath(f["path"]).suffix)
-            )
-            if dest != f["path"] and dest.casefold() in reserved:
-                raise Problem("统一文件名存在冲突")
-            reserved.add(dest.casefold())
-        layout.append(dict(name=f["path"], size=f["size"], episode=n, dest=dest))
+    layout = named_layout(
+        [dict(name=f["path"], size=f["size"], episode=f["episode"]) for f in files],
+        label,
+        season,
+    )
     return dict(layout=layout, partial=partial, episodes=numbers)
 
 
@@ -161,6 +176,33 @@ def configure(store, hub, op, proof):
                     (f["index"], op["id"], f["episode"]),
                 )
     if not proof.get("layout"):
+        if proof.get("originalFile"):
+
+            def single():
+                _, actual = read()
+                if (
+                    len(actual) != 1
+                    or actual[0].get("index") != 0
+                    or actual[0].get("size") != proof["size"]
+                    or actual[0].get("priority") not in (1, 4, 6, 7)
+                    or actual[0].get("progress") != 0
+                ):
+                    raise Problem("单集文件状态变化")
+                return actual[0]["name"]
+
+            name = single()
+            if name != proof["file"]:
+                if name != proof["originalFile"]:
+                    raise Problem("单集原始文件名不符")
+                hub.qb.rename_file(op["hash"], name, proof["file"])
+
+                def confirmed():
+                    if single() != proof["file"]:
+                        raise Problem("单集统一命名未确认")
+                    return True
+
+                wait_for(confirmed)
+            return
         if (
             len(files) != 1
             or files[0]["name"] != proof["file"]
@@ -196,4 +238,8 @@ def inspect(hub, op, proof):
         row.get("state") in ("pausedUP", "stoppedUP") and row.get("progress") == 1
     ):
         raise Problem("下载器未启动或已暂停")
+    if not proof.get("layout"):
+        if not hub.transfer_info(op):
+            raise Problem("单集启动后文件归属已变化")
+        return {}
     return mapped(proof, hub.qb.files(op["hash"]))[0]

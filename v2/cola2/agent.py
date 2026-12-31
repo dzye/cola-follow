@@ -302,7 +302,11 @@ def owned(db, u, site):
         (u["id"],),
     ):
         policy = json.loads(sub["policy"])
-        if not policy or set(policy.get("sources", {})) != {site["id"]}:
+        if (
+            not policy
+            or sites.source_mode(policy) == "global"
+            or set(policy.get("sources", {})) != {site["id"]}
+        ):
             continue
         yield sub, policy
 

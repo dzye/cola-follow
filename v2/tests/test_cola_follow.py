@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from cola2 import subscriptions
+from cola2 import sites, subscriptions
 from cola2.connectors import Hub, check_cola
 from cola2.legacy.clients import Cola, Problem
 from cola2.legacy.cola_terms import free_status, protection_flag
@@ -12,6 +12,31 @@ PROMO = dict(download=dict(num=0, den=1), ends_at="2099-01-01T00:00:00Z")
 
 
 class Native(unittest.TestCase):
+    def test_source_kinds_match_permissions(self):
+        hub = Hub()
+        site = dict(
+            id="cola",
+            adapter="colapt",
+            kind="tv",
+            label="demo",
+            packs="off",
+            handoff=False,
+            follow=True,
+            revision=1,
+        )
+        with patch.object(hub, "secret", return_value="configured"):
+            data = sites.capabilities(site, hub)
+            self.assertEqual(data["supportedKinds"], ["tv", "anime"])
+            self.assertTrue(data["follow"])
+            other = dict(site, id="other", adapter="nexusphp", follow=False)
+            data = sites.capabilities(other, hub)
+            self.assertEqual(data["supportedKinds"], ["tv"])
+            self.assertFalse(data["follow"])
+            self.assertEqual(
+                sites.capabilities(dict(other, kind="private"), hub)["supportedKinds"],
+                ["private"],
+            )
+
     def test_cost_and_obligations(self):
         for promo in [
             None,

@@ -499,7 +499,27 @@ button.account,
   min-width: 0;
   text-decoration: none;
 }
+.cover .cover-rating {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  background: rgb(0 0 0 / 78%);
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.recent .cover .cover-rating {
+  top: 2px;
+  right: 2px;
+  font-size: 11px;
+  padding: 0 3px;
+}
 .cover {
+  position: relative;
   display: grid;
   place-items: center;
   aspect-ratio: 2/3;

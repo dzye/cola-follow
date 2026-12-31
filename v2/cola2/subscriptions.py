@@ -14,7 +14,7 @@ from .connectors import CATALOG, SAMPLE
 from .delivery import Schedule, allow_switch, attach, dispatch, reconcile
 from .identity import actor, revision
 from .legacy.clients import Problem
-from .sites import find_site, permit, snapshot, supports
+from .sites import find_site, follow_sources, permit, snapshot, source_mode, supports
 
 router = APIRouter()
 
@@ -233,13 +233,21 @@ def scan(store, hub, sink, sub, run_id):
         } - existing
     if hub.qb:
         reconcile_pending(store, hub, sink, sub)
+    if source_mode(policy) == "global":
+        policy["sources"] = follow_sources(
+            rows, u, hub, policy["spec"]["kind"], sub["work"] in CATALOG
+        )
+        policy["spec"].update(
+            sites=list(policy["sources"]), revisions=policy["sources"]
+        )
     sources = [s for s in rows if s["id"] in policy["sources"]]
-    if policy.get("restored"):
-        sources.sort(key=lambda s: policy["spec"]["sites"].index(s["id"]))
     added = linked = failed = 0
     notes = []
     if policy.get("switch") and policy.get("automatic"):
         notes = monitor(store, hub, sink, sub, policy, rows, sources)
+    if not sources:
+        failed += 1
+        notes.append("没有可用追更站点，请核对站点授权和凭据")
     if blocked:
         notes.append(
             "历史或外部记录待核对，已保护集号 "
@@ -442,7 +450,7 @@ def manual(sid: str, req: Request, store: Store):
 class EditRule(Schedule):
     start: int = Field(ge=1, le=9999)
     automatic: bool
-    sources: dict[str, int] = Field(min_length=1, max_length=32)
+    sources: dict[str, int] = Field(default_factory=dict, max_length=32)
 
 
 @router.patch("/me/subscriptions/{sid}")
@@ -457,6 +465,12 @@ def update(sid: str, body: EditRule, req: Request, store: Store):
             fail(409, "LEGACY", "来源身份已变化，请移除后重新核验并订阅")
         rows = snapshot(db)
         local = sub["work"] in CATALOG
+        if body.sourceMode == "global":
+            body.sources = follow_sources(
+                rows, user, hub, policy["spec"]["kind"], local
+            )
+        if not body.sources:
+            fail(422, "SOURCE", "请至少选择一个可用追更站点")
         for key, rev in body.sources.items():
             site = find_site(rows, key)
             if not permit(site, user, True) or not supports(
@@ -480,6 +494,7 @@ def update(sid: str, body: EditRule, req: Request, store: Store):
         if body.preferredGroup is not None:
             policy["preferredGroup"] = body.preferredGroup
         policy.update(
+            sourceMode=body.sourceMode or "custom",
             sources=body.sources,
             automatic=body.automatic,
             interval=body.interval,
