@@ -1,0 +1,62 @@
+{
+  "button.tsx": {
+    "url": "https://seraui.com/registry/button.json",
+    "upstreamSha256": "c1bb991cdf18612abff7312669f197071df7091a22e1c0d6ff4e3ef50c8890e8"
+  },
+  "badge.tsx": {
+    "url": "https://seraui.com/registry/badge.json",
+    "upstreamSha256": "3f28a439be06bbd070bc0d31ab69e73f28cc7ba2b4ee4335fa64743b0ac71a3b"
+  },
+  "login.tsx": {
+    "url": "https://seraui.com/registry/login.json",
+    "upstreamSha256": "a5ef126cbae155051f5ede7406e85002249cc39c7382ca7d44b0d8e636d1d057"
+  },
+  "login-icons.tsx": {
+    "url": "https://seraui.com/registry/login.json",
+    "upstreamSha256": "3a78dbfcf1359718c3064e4b6539614bf4fac3bf96a818e31e18012b1b6f56d7"
+  },
+  "password.tsx": {
+    "url": "https://seraui.com/registry/password.json",
+    "upstreamSha256": "26e8c1ed7da71ed7d83ccd2a2f7773d9614b808f19cfae5425ec90b8e0f34b61"
+  },
+  "search.tsx": {
+    "url": "https://seraui.com/registry/search.json",
+    "upstreamSha256": "1f13a3839a761d2001ef653557ff4edaa4f209063f66de33e849c500d4fdb3be"
+  },
+  "card.tsx": {
+    "url": "https://seraui.com/registry/card.json",
+    "upstreamSha256": "df0bd1aec0319ebcffadac6d767be6493517f45a659cde2fd2cba74f7face8c0"
+  },
+  "divider.tsx": {
+    "url": "https://seraui.com/registry/divider.json",
+    "upstreamSha256": "7dbb63a19d4ee52f3f37fce5fbad0501c8e9a8ffc8a9fce36c4f217d6a28f341"
+  },
+  "navbar.tsx": {
+    "url": "https://seraui.com/registry/navbar.json",
+    "upstreamSha256": "5ee60532892b1e0af75f34210ed1f2941222011deb4025c322521c2098469c6c"
+  },
+  "dropdown.tsx": {
+    "url": "https://seraui.com/registry/dropdown.json",
+    "upstreamSha256": "b97804964d83c9f4ba6fe14ddd67cc77b6f94ac0ab7e917804439e73b63d9518"
+  },
+  "dock.tsx": {
+    "url": "https://seraui.com/registry/dock.json",
+    "upstreamSha256": "c3d63d0a9fbfed34e4821d677e174516c31ae6cf952b1ecb909988cbaa7e9840"
+  },
+  "combo-box.tsx": {
+    "url": "https://seraui.com/registry/combo-box.json",
+    "upstreamSha256": "ddbd336f8cfceffeef7e24cb6e2cace3ddcd1670d6060fa04b32e2677190a307"
+  },
+  "multiselector.tsx": {
+    "url": "https://seraui.com/registry/multiselector.json",
+    "upstreamSha256": "c32fc3a747724c06af087abddc0129bbad08b15e59b06edea8c8cc020d37fba7"
+  },
+  "tabs.tsx": {
+    "url": "https://seraui.com/registry/tabs.json",
+    "upstreamSha256": "c27631134af65f4847da94344b285c2ea9193996eaa0f525a525f4de15e44396"
+  },
+  "modal.tsx": {
+    "url": "https://seraui.com/registry/modal.json",
+    "upstreamSha256": "f78eb5c93e331b2920a679b6cf50ef84b2de85639cf7b55ffc85502e02c3b543"
+  }
+}

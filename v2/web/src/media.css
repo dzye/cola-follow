@@ -1,0 +1,42 @@
+.media-page .media-summary {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.media-summary img {
+  width: 88px;
+  border-radius: 4px;
+}
+.media-page fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.media-page .mgrid {
+  margin-bottom: 16px;
+}
+.media-page pre {
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 14px;
+}
+.media-page summary {
+  cursor: pointer;
+  line-height: 44px;
+}
+.media-page .mwarn {
+  margin: 12px 0;
+}
+.media-page .subtle {
+  margin: 12px 0;
+}
+.media-page section h2 {
+  margin-top: 18px;
+}
+.media-page .tc-tabs [role="tab"] {
+  white-space: nowrap;
+}
+.media-page button {
+  min-height: var(--control-height);
+}

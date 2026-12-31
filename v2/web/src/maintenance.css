@@ -1,0 +1,53 @@
+.maintenance {
+  overflow-wrap: anywhere;
+}
+.maintenance .mgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.maintenance .mgrid > * {
+  min-width: 0;
+}
+.maintenance .row > div:first-child {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+.maintenance .row .line {
+  gap: 5px;
+}
+.maintenance form {
+  margin: 18px 0 26px;
+}
+.maintenance [role="tab"] {
+  min-height: 44px;
+  padding-inline: 10px;
+}
+.maintenance .mwarn {
+  color: #a34314;
+  font-size: 14px;
+}
+.maintenance .row small {
+  overflow-wrap: anywhere;
+}
+.maintenance [data-slot="combo-box"] {
+  width: 100%;
+}
+.maintenance .field > span {
+  font-weight: 550;
+}
+.maintenance .mwide {
+  grid-column: span 2;
+}
+@media (max-width: 600px) {
+  .maintenance .mwide {
+    grid-column: auto;
+  }
+  .maintenance .row .line {
+    justify-content: start;
+  }
+  .maintenance [role="tab"] {
+    padding-inline: 7px;
+  }
+}

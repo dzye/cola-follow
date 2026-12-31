@@ -1,4 +1,15 @@
-# 可乐追剧 · Cola Follow
+# Cola Follow 2.0 · RC4
+
+新版源码和部署配置位于 [v2](v2/)。本次更新包含顶部系统管理菜单、紧凑多选、分页列表及弹窗编辑。
+
+```sh
+docker pull mikey9302/cola-follow:2.0.0-rc4
+```
+
+镜像平台为 linux/amd64。生产部署请先核对 [环境变量](v2/production.env.example) 和 [容器配置](v2/compose.production.yaml)，保持单实例写入。旧版用户请勿直接替换镜像或共用生产数据卷。升级前请备份数据库、配置和写入锁，保留原容器及镜像。
+
+## 旧版 1.x 使用说明
+
 
 [**Docker Hub · mikey9302/cola-follow**](https://hub.docker.com/r/mikey9302/cola-follow) · [镜像版本](https://hub.docker.com/r/mikey9302/cola-follow/tags) · [下载 Compose 配置](https://raw.githubusercontent.com/dzye/cola-follow/main/compose.hub.yaml) · [反馈问题](https://github.com/dzye/cola-follow/issues)
 

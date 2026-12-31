@@ -1,0 +1,17 @@
+# Overlay on v2 compose. Fail if either pre-provisioned directory is absent.
+services:
+  preview:
+    restart: "no"
+    environment:
+      COLA2_WRITER_DIR: /gate
+    volumes:
+      - type: bind
+        source: ${COLA_WRITER_GATE:?shared writer directory required}
+        target: /gate
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COLA_HANDOVER_VOLUME:?activated volume required}
+        target: /service/.runtime
+        bind:
+          create_host_path: false

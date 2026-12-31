@@ -1,0 +1,14 @@
+name: cola2-sandbox
+services:
+  preview:
+    build: .
+    ports:
+      - "127.0.0.1:18779:18779"
+    read_only: true
+    volumes:
+      - sandbox:/service/.runtime
+    tmpfs:
+      - /tmp
+volumes:
+  sandbox:
+

@@ -1,0 +1,550 @@
+"""Only V2-specific, operator-bound connectors. No V1 settings or credentials."""
+
+import json
+import os
+import re
+import threading
+from collections import OrderedDict
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import packs
+from .common import digest, now
+from .legacy.clients import QB, Cola, Problem, valid_path
+from .legacy.cola_terms import free_status
+from .legacy.source_audit import (
+    check_files,
+    fetch_manifest,
+    protection,
+    verify_trackers,
+)
+from .legacy.source_clients import Catalogs, nexus_cost
+from .legacy.source_preview import (
+    CHINESE,
+    RANGE,
+    SEASON,
+    declared,
+    evaluate,
+    normalized,
+    quality,
+)
+from .site_login import binding
+from .sites import registry
+
+CATALOG = {"coast": "远岸", "forest": "森林来信", "night": "夜航"}
+SAMPLE = "sandbox-v1"
+
+
+def feed_binding(site):
+    """Accept the legacy reader/bt or default slots, without logging their URLs."""
+    if not isinstance(site, dict):
+        raise ValueError("invalid binding")
+    result = dict(site)
+    feeds = result.pop("feeds", {})
+    slots = (
+        {"reader": "rss", "bt": "rss_bt"}
+        if site.get("adapter") == "nexusphp"
+        else {"default": "rss"}
+    )
+    if not isinstance(feeds, dict) or feeds.keys() - slots.keys():
+        raise ValueError("unknown feed")
+    for slot, url in feeds.items():
+        result.setdefault(slots[slot], url)
+    if result.get("rss_bt") and (
+        "bt" not in slots or result["rss_bt"] == result.get("rss")
+    ):
+        raise ValueError("invalid BT channel")
+    return result
+
+
+def configuration():
+    name = os.environ.get("COLA2_CONNECTORS_FILE")
+    if not name:
+        return {}
+    file = Path(name)
+    if not file.is_absolute() or file.is_symlink() or file.stat().st_mode & 0o077:
+        raise ValueError("invalid connector permissions")
+    config = json.loads(file.read_text())
+    if config.get("sites"):
+        config["sites"] = {k: feed_binding(v) for k, v in config["sites"].items()}
+    return config
+
+
+def load():
+    return Hub(**configuration())
+
+
+def check_cola(detail, item):
+    # Details can omit hit_and_run. The fresh list must explicitly clear both flags.
+    if (
+        str(detail.get("id")) != item["rid"]
+        or not item.get("mediaId")
+        or detail.get("media_id") != item["mediaId"]
+        or detail.get("download_allowed") is not True
+        or detail.get("status") not in (None, "approved")
+        or detail.get("publication_stage") not in (None, "published")
+        or free_status(detail) is not True
+        or detail.get("seed_guard") is not False
+        or detail.get("hit_and_run", False) is not False
+        or item["hr"] != 0
+        or not re.fullmatch("[a-f0-9]{40}", str(detail.get("info_hash", "")).lower())
+        or (item.get("hash") and detail["info_hash"].lower() != item["hash"].lower())
+    ):
+        raise Problem("COLAPT 作品、授权、Hash、免费或保种条件未通过复核")
+
+
+class Hub:
+    def __init__(self, sites=None, downloader=None, maintenance=None, media=None):
+        self.site_observer = None
+        self.media = media or {}
+        if not isinstance(self.media, dict):
+            raise ValueError("invalid media config")
+        for key in (
+            "tmdb",
+            "subdl",
+            "assrt",
+            "host",
+            "external_root",
+            "external_owner",
+            "volume",
+            "scraper_root",
+            "import_folder",
+        ):
+            if not isinstance(self.media.get(key, ""), str):
+                raise ValueError("invalid media field")
+        ids = self.media.get("tmdb_ids", {})
+        if not isinstance(ids, dict) or any(
+            type(i) is not int or not 0 < i < 10**12 for i in ids.values()
+        ):
+            raise ValueError("invalid TMDB mapping")
+        channels = self.media.get("wxpush", {})
+        if not isinstance(channels, dict) or any(
+            not isinstance(ch, dict)
+            or not isinstance(ch.get("token"), str)
+            or not isinstance(ch.get("url"), str)
+            for ch in channels.values()
+        ):
+            raise ValueError("invalid WXPush binding")
+        self.maintenance = maintenance or {}
+        if not isinstance(self.maintenance, dict):
+            raise ValueError("invalid maintenance settings")
+        self.sites = sites or {}
+        if not isinstance(self.sites, dict):
+            raise ValueError("invalid site bindings")
+        self.sites = {k: feed_binding(v) for k, v in self.sites.items()}
+        for site in self.sites.values():
+            if (
+                not isinstance(site, dict)
+                or not isinstance(site.get("token"), str)
+                or not site["token"].isprintable()
+            ):
+                raise ValueError("invalid connector")
+            media = site.get("media", {})
+            if not isinstance(media, dict) or not all(
+                site.get("adapter") == "colapt"
+                and isinstance(k, str)
+                and re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", k)
+                and isinstance(v, str)
+                and re.fullmatch(r"(tv|anime):[A-Za-z0-9_.-]{1,80}", v)
+                for k, v in media.items()
+            ):
+                raise ValueError("invalid COLAPT media identity")
+            for field in ("works", "series"):
+                mapping = site.get(field, {})
+                if not isinstance(mapping, dict) or not all(
+                    isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", v)
+                    for v in mapping.values()
+                ):
+                    raise ValueError("invalid work mapping")
+            if any(
+                x.count("{episode}") != 1 or len(x) > 300 or len(x) < 14
+                for x in site.get("series", {})
+            ):
+                raise ValueError("invalid episode template")
+        self.qb = None
+        self.client = None
+        self.instance = (downloader or {}).get("instance")
+        self.lock = threading.Lock()
+        self.jobs = threading.Lock()
+        self.scanner = threading.Lock()
+        self.cache = OrderedDict()
+        self.locks = {}
+        self.cooldown = {}
+        if downloader and downloader.get("allow_add") is True:
+            self.qb = QB(downloader)
+            self.path = valid_path(downloader["directory"])
+            if self.path == "/":
+                raise ValueError("separate directory required")
+            self.client = "qb-" + digest(
+                json.dumps([downloader["instance"], self.qb.base, self.path])
+            )
+        # RSS and explicit cleanup clearance must not invalidate existing subscription bindings.
+        bindings = {
+            k: {f: x for f, x in site.items() if f not in ("rss", "rss_bt", "clear_hr")}
+            for k, site in self.sites.items()
+        }
+        if any(
+            not isinstance(site.get(k, ""), str)
+            for site in self.sites.values()
+            for k in ("rss", "rss_bt")
+        ):
+            raise ValueError("invalid RSS binding")
+        self.version = digest(json.dumps(bindings, sort_keys=True) + str(self.client))
+
+    def secret(self, s):
+        return binding(self.sites, s).get("token")
+
+    def catalog(self, rows):
+        c = Catalogs(Cola, SimpleNamespace(registry=registry(rows)))
+        c.locks = self.locks
+        c.cooldown = self.cooldown
+        return c
+
+    def remember(self, k, raw):
+        with self.lock:
+            self.cache[k] = (now() + 300, raw)
+            while (
+                len(self.cache) > 32
+                or sum(len(x[1]) for x in self.cache.values()) > 32 * 1024 * 1024
+            ):
+                self.cache.popitem(last=False)
+
+    def take(self, k):
+        with self.lock:
+            expires, raw = self.cache.pop(k, (0, None))
+            return raw if expires > now() else None
+
+    def lookup(self, rows, spec, site):
+        if site["adapter"] == "sample":
+            if (
+                spec["season"] != 1
+                or spec["quality"] not in ("", "1080p")
+                or spec["page"] != 1
+            ):
+                return [], False
+            items = []
+            for work, title in CATALOG.items():
+                if normalized(spec["query"]) in normalized(title):
+                    items.append(
+                        (
+                            dict(
+                                work=work,
+                                title=title,
+                                release=title + " S01 · 1080p",
+                                episodes=list(range(1, 13)),
+                                free=True,
+                                cost="免费",
+                                quality="1080p",
+                                seeds=24,
+                                rid=work,
+                                hr=0,
+                                size=0,
+                                reason="",
+                                hash="",
+                            ),
+                            None,
+                        )
+                    )
+            return items, False
+        key = site["id"]
+        secret = self.secret(site)
+        if not secret:
+            raise Problem("未配置匹配的站点凭据")
+        client = self.catalog(rows)
+        season = spec["season"]
+        kind = spec["kind"]
+        try:
+            releases, more = client.search(
+                key, secret, spec["query"], kind, season, spec["page"]
+            )
+        except Problem as e:
+            if self.site_observer:
+                self.site_observer(key, e)
+            raise
+        if self.site_observer:
+            self.site_observer(key)
+        items = []
+        for row in releases[:100]:
+            if evaluate(
+                row,
+                kind,
+                normalized(spec["query"]),
+                spec.get("year", ""),
+                [spec["quality"]] if spec["quality"] else [],
+                spec["freeOnly"],
+            ):
+                continue
+            # Only explicit, operator-approved identities. Never fuzzy title matching.
+            rules = self.sites[key]
+            bindings = (
+                {rules["works"][row.rid]}
+                if row.rid in rules.get("works", {})
+                else set()
+            )
+            if kind in ("tv", "anime"):
+                for template, canonical in rules.get("series", {}).items():
+                    prefix, suffix = template.split("{episode}")
+                    match = re.fullmatch(
+                        re.escape(prefix) + r"([0-9]{1,4})" + re.escape(suffix),
+                        row.title,
+                    )
+                    if match and declared(row, season) == {int(match[1])}:
+                        bindings.add(canonical)
+            if key == "cola" and kind in ("tv", "anime"):
+                canonical = rules.get("media", {}).get(row.media_id, "")
+                if row.media_id and canonical.startswith(kind + ":"):
+                    bindings.add(canonical.split(":", 1)[1])
+                else:
+                    bindings.clear()
+            binding = next(iter(bindings)) if len(bindings) == 1 else ""
+            if not isinstance(binding, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]{1,80}", binding
+            ):
+                binding = ""
+            eps = sorted(declared(row, season)) if kind in ("tv", "anime") else [0]
+            if key == "cola" and kind in ("tv", "anime"):
+                stated = {int(a or b) for a, b in SEASON.findall(row.title)}
+                if stated and stated != {season}:
+                    continue
+            # Bare season releases are eligible only with an explicit identity,
+            # a unique season and a complete, inspectable listing.
+            season_pack = (
+                not eps
+                and site["packs"] != "off"
+                and row.count > 1
+                and {
+                    int(a or b) for a, b in SEASON.findall(row.title + " " + row.extra)
+                }
+                == {season}
+                and not RANGE.search(row.title)
+                and not CHINESE.search(row.title + " " + row.extra)
+            )
+            reason = ""
+            if kind in ("music", "private"):
+                reason = "此分组仅支持搜索与监听"
+            elif not self.qb:
+                reason = "未授权下载器"
+            elif not binding:
+                reason = "缺少可信作品映射"
+            elif not eps and not season_pack:
+                reason = "季集不明确"
+            elif len(eps) > 1 and site["packs"] == "off":
+                reason = "本站未开放合集"
+            elif not quality(row):
+                reason = "画质未知"
+            elif row.kind != kind:
+                reason = "资源类型待核对"
+            elif row.warnings and key == "dc":
+                reason = "分卷待核对"
+            elif row.free is not True:
+                reason = "目前仅允许已确认免费的版本"
+            if not re.fullmatch("[a-fA-F0-9]{40}", str(row.digest or "")):
+                row.digest = ""
+            if not 0 <= row.size < 2**63:
+                continue
+            items.append(
+                (
+                    dict(
+                        work=kind + ":" + binding,
+                        title=row.extra or row.title,
+                        release=row.title,
+                        episodes=eps,
+                        free=row.free is True,
+                        cost=row.cost or ("免费" if row.free is True else "计费或未知"),
+                        quality=quality(row),
+                        seeds=row.seeds,
+                        rid=row.rid,
+                        hr=row.hr if type(row.hr) is int else None,
+                        size=row.size,
+                        reason=reason,
+                        hash=row.digest,
+                        **(
+                            {"mediaId": row.media_id, "releaseGroup": row.group}
+                            if key == "cola"
+                            else {}
+                        ),
+                    ),
+                    row,
+                )
+            )
+        return sorted(
+            items, key=lambda item: (bool(item[0]["reason"]), -item[0]["seeds"])
+        ), more
+
+    def prepare(self, rows, s, item, automatic=False):
+        if item["reason"]:
+            raise Problem(item["reason"])
+        if s["adapter"] == "sample":
+            return {
+                **item,
+                "client": SAMPLE,
+                "partial": True,
+                "rule": "本地模拟，不会取种或写入媒体目录",
+            }, None
+        # Re-read the exact site. An explicit choice never falls back to another source.
+        spec = item["spec"]
+        results, _ = self.lookup(rows, spec, s)
+        pair = next(((a, b) for a, b in results if a["rid"] == item["rid"]), None)
+        if not pair or any(pair[0][k] != item[k] for k in pair[0] if k != "seeds"):
+            raise Problem("来源、费用或版本已变化，请重新搜索")
+        row = pair[1]
+        key = s["id"]
+        client = self.catalog(rows)
+
+        def check(detail):
+            if key == "cola":
+                check_cola(detail, item)
+                return
+            if detail.get("download_allowed") is False:
+                raise Problem("下载授权已变化")
+            if (
+                s["adapter"] == "nexusphp"
+                and nexus_cost(
+                    (detail.get("promotion_info") or {}).get("down_multiplier")
+                )
+                != "免费"
+            ):
+                raise Problem("免费状态变化")
+            if automatic and detail.get("hr") != 0:
+                raise Problem("保种状态未确认")
+
+        if automatic and (s["adapter"] not in ("colapt", "nexusphp") or row.hr != 0):
+            raise Problem("自动交付要求明确无 H&R 标记")
+        report, raw = client.read(
+            key,
+            lambda: fetch_manifest(
+                client, key, self.secret(s), row, spec["season"], before_download=check
+            ),
+        )
+        verify_trackers(raw, key, client.registry.sites)
+        report["protection"] = protection(key, report["hr"], client.registry)
+        eps = set(item["episodes"]) if spec["kind"] != "movie" else set()
+        if report["hr"] != row.hr or not report["matched"]:
+            raise Problem("保种状态变化或缺少 Hash")
+        if report["count"] > 1:
+            layout = packs.shape(report, item, s, spec["season"])
+            self.qb.login()
+            if self.qb.version < (5, 0):
+                raise Problem("合集需要 qBittorrent 5 或以上版本")
+            return {
+                **item,
+                **layout,
+                "declared": item["episodes"],
+                "hash": report["hash"],
+                "size": report["size"],
+                "client": self.client,
+                "rule": report["protection"]["rule"],
+            }, raw
+        issue = check_files(report, spec["kind"], eps, eps)
+        if issue or (spec["kind"] != "movie" and len(eps) != 1):
+            raise Problem(issue or "仅交付可核对 Hash 的单文件正片")
+        # qB 5 is explicitly sent NoSubfolder. A one-entry files list
+        # therefore lands under the verified leaf name, not info.name.
+        leaf = report["files"][0]["path"]
+        if not report["single_file"]:
+            if "/" in leaf:
+                raise Problem("暂不支持嵌套目录中的单文件")
+            self.qb.login()
+            if self.qb.version < (5, 0):
+                raise Problem("带目录的单文件需要 qBittorrent 5 或以上版本")
+        return {
+            **item,
+            "hash": report["hash"],
+            "size": report["size"],
+            "file": leaf,
+            "client": self.client,
+            "rule": report["protection"]["rule"],
+        }, raw
+
+    def recheck(self, rows, s, item):
+        # A fresh lookup is read-only. Never re-fetch a torrent on submit.
+        hits, _ = self.lookup(rows, item["spec"], s)
+        match = next((a for a, b in hits if a["rid"] == item["rid"]), None)
+        if not match or any(
+            match[k] != (item.get("declared", item[k]) if k == "episodes" else item[k])
+            for k in match
+            if k not in ("seeds", "size", "hash")
+        ):
+            raise Problem("版本、权限或费用发生变化，请重新搜索")
+        if (match["hash"] and match["hash"] != item["hash"]) or (
+            match["size"] and match["size"] != item["size"]
+        ):
+            raise Problem("文件发生变化，请重新核验")
+        if s["adapter"] == "nexusphp":
+            self.detail(rows, s, item)
+        elif s["adapter"] == "colapt":
+            client = self.catalog(rows)
+            detail = client.read(
+                "cola",
+                lambda: client.site_factory(self.secret(s)).detail(int(item["rid"])),
+            )
+            check_cola(detail, item)
+
+    def detail(self, rows, s, item):
+        key = s["id"]
+        client = self.catalog(rows)
+        url = "https://" + s["domain"] + "/api/v1/detail/" + item["rid"]
+        raw = client.read(
+            key,
+            lambda: client.get(
+                key,
+                url,
+                {
+                    "Authorization": "Bearer " + self.secret(s),
+                    "Accept": "application/json",
+                },
+            ),
+        )
+        body = json.loads(raw)
+        detail = body["data"]["data"]
+        if (
+            body.get("ret") != 0
+            or str(detail["id"]) != item["rid"]
+            or detail["hash"].lower() != item["hash"]
+            or detail.get("hr") != item["hr"]
+            or detail.get("download_allowed") is False
+            or nexus_cost((detail.get("promotion_info") or {}).get("down_multiplier"))
+            != "免费"
+        ):
+            raise Problem("详情、计费或保种条件发生变化，请重新核验")
+
+    def transfer_info(self, op):
+        proof = json.loads(op["proof"])
+        if self.client != op["client"] or not self.qb:
+            return None
+        row = self.qb.find(op["hash"])
+        if (
+            not row
+            or row.get("hash") != op["hash"]
+            or proof["tag"] not in [t.strip() for t in row.get("tags", "").split(",")]
+        ):
+            return None
+        if row.get("save_path", "").rstrip("/") != proof["path"]:
+            return None
+        files = self.qb.files(op["hash"])
+        if (
+            len(files) != 1
+            or files[0].get("index") != 0
+            or files[0].get("name") != proof["file"]
+            or files[0].get("size") != proof["size"]
+        ):
+            return None
+        progress = files[0].get("progress")
+        if type(progress) not in (int, float) or not 0 <= progress <= 1:
+            return None
+        return row, progress
+
+    def send(self, op, raw, stopped=False):
+        proof = json.loads(op["proof"])
+        if (
+            not raw
+            or not self.qb
+            or op["client"] != self.client
+            or self.qb.find(op["hash"])
+        ):
+            return
+        # A dedicated operation folder prevents unverified path reuse.
+        self.qb.add(
+            raw, proof["path"], stopped=stopped, tag=proof["tag"], keep_seeding=True
+        )
+        return True

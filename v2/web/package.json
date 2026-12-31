@@ -1,0 +1,29 @@
+{
+  "private": true,
+  "type": "module",
+  "name": "cola-v2",
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.5.6",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.97.0",
+    "motion": "^15.0.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit",
+    "format": "prettier --write \"src/*.{ts,tsx,css}\""
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3"
+  }
+}

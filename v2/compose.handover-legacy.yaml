@@ -1,0 +1,19 @@
+# Overlay on the legacy compose project. Paths are resolved from repository root.
+services:
+  cola-follow:
+    restart: "no"
+    environment:
+      COLA2_WRITER_DIR: /gate
+    volumes:
+      - type: bind
+        source: ${COLA_GATE:?shared writer directory required}
+        target: /gate
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${COLA_FENCE_FILE:?absolute path to matching fence.py}
+        target: /opt/legacy-fence.py
+        read_only: true
+        bind: {create_host_path: false}
+    entrypoint: ["python", "-B", "/opt/legacy-fence.py"]
+    command: ["python", "-m", "app.server"]

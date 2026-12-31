@@ -1,0 +1,52 @@
+# Offline CLI only. Mount a closed legacy snapshot, never the live /data.
+name: cola2-handover
+services:
+  transfer:
+    image: ${COLA_IMAGE:?verified RC2 image required}
+    platform: ${COLA_PLATFORM:-linux/amd64}
+    pull_policy: never
+    user: "${COLA_UID:?service UID}:${COLA_GID:?service GID}"
+    network_mode: none
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:mode=1777,nosuid,nodev,size=256m"]
+    environment:
+      PYTHONPATH: /legacy
+      COLA2_WRITER_DIR: /gate
+      COLA2_CONNECTORS_FILE: /config/connectors.json
+      COLA2_BROWSE_ROOT: /browse
+      COLA2_BROWSE_QB_ROOT: ${COLA_QB_ROOT:?download root}
+      PTFLOW_SITES_FILE: /input/baseline
+    entrypoint: ["python", "-m", "cola2.handover", "/gate"]
+    command: ["status"]
+    volumes:
+      - type: bind
+        source: ${COLA_GATE:?shared gate}
+        target: /gate
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_LEGACY_APP:?matching legacy app package}
+        target: /legacy/app
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_INPUT:?private closed snapshot}
+        target: /input
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_WORK:?dedicated private staging parent}
+        target: /work
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_DOWNLOADS:?dedicated downloads}
+        target: /browse
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_CONFIG:?connectors file}
+        target: /config/connectors.json
+        read_only: true
+        bind: {create_host_path: false}

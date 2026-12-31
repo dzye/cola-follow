@@ -1,0 +1,9 @@
+.runtime/
+.venv/
+__pycache__/
+.ruff_cache/
+node_modules/
+dist/
+*.sqlite3*
+production.env
+releases/

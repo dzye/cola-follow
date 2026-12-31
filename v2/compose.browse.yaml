@@ -1,0 +1,13 @@
+# Optional read-only folder picker. Never bind the NAS filesystem root.
+services:
+  preview:
+    environment:
+      COLA2_BROWSE_ROOT: /browse
+      COLA2_BROWSE_QB_ROOT: ${COLA2_BROWSE_QB_ROOT:?Set the matching qBittorrent directory}
+    volumes:
+      - type: bind
+        source: ${COLA2_BROWSE_HOST:?Set the dedicated NAS directory}
+        target: /browse
+        read_only: true
+        bind:
+          create_host_path: false

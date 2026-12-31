@@ -1,0 +1,730 @@
+{
+  "data": [
+    {
+      "id": 2,
+      "title": "第二个信号",
+      "season": 2,
+      "start_ep": 1,
+      "locked_resolution": "1080p",
+      "preferred_group": "QHstudIo",
+      "media_id": "rc151330",
+      "category": "tv",
+      "year": 2026,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "第二个信号",
+              "category": "tv",
+              "year": 2026,
+              "media_id": "rc151330",
+              "episode_count": 8,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 62754,
+                "release_name": "Signal S02 2016 1080p HMAX WEB-DL H.265 DDP2.0-HHWEB",
+                "seeders": 3,
+                "resolution": "1080p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "6607200567",
+                "download_allowed": true,
+                "media_id": "rc151330",
+                "release_scope": {
+                  "scope": "complete",
+                  "episodes": "1-8",
+                  "category": "tv",
+                  "season": "2"
+                },
+                "group": "HHWEB",
+                "eps": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  7,
+                  8
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "query": "第二个信号"
+    },
+    {
+      "id": 3,
+      "title": "凡人修仙传",
+      "season": 1,
+      "start_ep": 205,
+      "locked_resolution": "2160p",
+      "preferred_group": "HHWEB",
+      "media_id": "rc13",
+      "category": "anime",
+      "year": 2026,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "凡人修仙传",
+              "category": "anime",
+              "year": 2026,
+              "media_id": "rc13",
+              "episode_count": 52,
+              "series": {
+                "season_number": null
+              }
+            },
+            "versions": [
+              {
+                "id": 60610,
+                "release_name": "A Record Of A Mortal's Journey To Immortality S01E206 2020 2160p BILI WEB-DL H.265 HDR AAC2.0-COLAWEB",
+                "seeders": 13,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1862527478",
+                "download_allowed": true,
+                "media_id": "rc13",
+                "release_scope": {
+                  "scope": "multiple",
+                  "episodes": "206",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "COLAWEB",
+                "eps": [
+                  206
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          },
+          {
+            "media": {
+              "title": "凡人修仙传",
+              "category": "anime",
+              "year": 2026,
+              "media_id": "rc13",
+              "episode_count": 52,
+              "series": {
+                "season_number": null
+              }
+            },
+            "versions": [
+              {
+                "id": 52985,
+                "release_name": "凡人修仙传.A.Record.of.a.Mortals.Journey.to.Immortality.S01E205.2020.2160p.WEB-DL.H.265.HDR.AAC-HHWEB",
+                "seeders": 2,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1527429128",
+                "download_allowed": true,
+                "media_id": "rc13",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "205",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "HHWEB",
+                "eps": [
+                  205
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        205,
+        206
+      ],
+      "query": "凡人修仙传"
+    },
+    {
+      "id": 4,
+      "title": "牧神记 年番1",
+      "season": 1,
+      "start_ep": 114,
+      "locked_resolution": "2160p",
+      "preferred_group": "UBWEB",
+      "media_id": "rc981",
+      "category": "anime",
+      "year": 2024,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "牧神记 年番1",
+              "category": "anime",
+              "year": 2024,
+              "media_id": "rc981",
+              "episode_count": 110,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 61236,
+                "release_name": "牧神记.年番1.Tales.of.Herding.Gods.2024.S01E115.2160p.WEB-DL.HDR10.H265.10bit.AAC-UBWEB",
+                "seeders": 1,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "2142856279",
+                "download_allowed": true,
+                "media_id": "rc981",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "115",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "UBWEB",
+                "eps": [
+                  115
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        114,
+        115
+      ],
+      "query": "牧神记 年番1"
+    },
+    {
+      "id": 7,
+      "title": "雪中悍刀行",
+      "season": 1,
+      "start_ep": 1,
+      "locked_resolution": "2160p",
+      "preferred_group": "UBWEB",
+      "media_id": "rc151745",
+      "category": "anime",
+      "year": 2026,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "雪中悍刀行",
+              "category": "anime",
+              "year": 2026,
+              "media_id": "rc152014",
+              "episode_count": 30,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 63469,
+                "release_name": "Xue Zhong Han Dao Xing S01E06 2026 2160p TX WEB-DL H.265 DDP2.0 2Audio-COLAWEB",
+                "seeders": 12,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1431782766",
+                "download_allowed": true,
+                "media_id": "rc152014",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "6",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "COLAWEB",
+                "eps": [
+                  6
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": false
+          },
+          {
+            "media": {
+              "title": "雪中悍刀行",
+              "category": "anime",
+              "year": 2026,
+              "media_id": "rc152014",
+              "episode_count": 30,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 63372,
+                "release_name": "雪中悍刀行.Warriors.Brisk.in.Snow.S01.2026.2160p.TX.WEB-DL.H.265.DDP2.0-HHWEB",
+                "seeders": 8,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1532771709",
+                "download_allowed": true,
+                "media_id": "rc152014",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "6",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "HHWEB",
+                "eps": [
+                  6
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": false
+          },
+          {
+            "media": {
+              "title": "雪中悍刀行",
+              "category": "anime",
+              "year": 2026,
+              "media_id": "rc152014",
+              "episode_count": 30,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 58216,
+                "release_name": "雪中悍刀行.Warriors.Brisk.in.Snow.2026.S01E05.2160p.WEB-DL.H265.AAC-UBWEB",
+                "seeders": 1,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1451391119",
+                "download_allowed": true,
+                "media_id": "rc152014",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "5",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "UBWEB",
+                "eps": [
+                  5
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": false
+          }
+        ]
+      ],
+      "held": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "query": "雪中悍刀行"
+    },
+    {
+      "id": 8,
+      "title": "仙逆 第一季",
+      "season": 1,
+      "start_ep": 170,
+      "locked_resolution": "2160p",
+      "preferred_group": "COLAWEB",
+      "media_id": "rc983",
+      "category": "anime",
+      "year": 2023,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "仙逆 第一季",
+              "category": "anime",
+              "year": 2023,
+              "media_id": "rc983",
+              "episode_count": 200,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 61772,
+                "release_name": "Renegade Immortal S01E173 2023 2160p TX WEB-DL H.265 DDP2.0 2Audio-COLAWEB",
+                "seeders": 11,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "1182503390",
+                "download_allowed": true,
+                "media_id": "rc983",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "173",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "COLAWEB",
+                "eps": [
+                  173
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        170,
+        171,
+        172,
+        173
+      ],
+      "query": "仙逆 第一季"
+    },
+    {
+      "id": 9,
+      "title": "哈利·波特与魔法石",
+      "season": 1,
+      "start_ep": 1,
+      "locked_resolution": "2160p",
+      "preferred_group": "FLUX",
+      "media_id": "rc152143",
+      "category": "tv",
+      "year": 2026,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "哈利·波特与魔法石",
+              "category": "tv",
+              "year": 2026,
+              "media_id": "rc152143",
+              "episode_count": 8,
+              "series": {}
+            },
+            "versions": [
+              {
+                "id": 59865,
+                "release_name": "哈利·波特与魔法石.Harry.Potter.S01E02.2160p.AMZN.WEB-DL.DDP.5.1.Atmos.H.265-FLUX",
+                "seeders": 1,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "7354134482",
+                "download_allowed": true,
+                "media_id": "rc152143",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "2",
+                  "category": "tv",
+                  "season": "1"
+                },
+                "group": "FLUX",
+                "eps": [
+                  2
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        1,
+        2
+      ],
+      "query": "哈利·波特与魔法石"
+    },
+    {
+      "id": 10,
+      "title": "沧元图",
+      "season": 1,
+      "start_ep": 104,
+      "locked_resolution": "2160p",
+      "preferred_group": "ADWeb",
+      "media_id": "rc293",
+      "category": "anime",
+      "year": 2023,
+      "pages": [
+        [
+          {
+            "media": {
+              "title": "沧元图",
+              "category": "anime",
+              "year": 2023,
+              "media_id": "rc293",
+              "episode_count": 105,
+              "series": {
+                "season_number": 1
+              }
+            },
+            "versions": [
+              {
+                "id": 51969,
+                "release_name": "沧元图.Azure.Legacy.S01E108.2023.2160p.HQ.WEB-DL.H265.AAC-ADWeb",
+                "seeders": 2,
+                "resolution": "2160p",
+                "status": "approved",
+                "publication_stage": "published",
+                "size_bytes": "3033563582",
+                "download_allowed": true,
+                "media_id": "rc293",
+                "release_scope": {
+                  "scope": "single",
+                  "episodes": "108",
+                  "category": "anime",
+                  "anime_type": "tv",
+                  "season": "1"
+                },
+                "group": "ADWeb",
+                "eps": [
+                  108
+                ],
+                "price": {
+                  "seed_guard": false,
+                  "hit_and_run": false
+                }
+              }
+            ],
+            "exact": true
+          }
+        ]
+      ],
+      "held": [
+        104,
+        105,
+        108
+      ],
+      "query": "沧元图"
+    }
+  ],
+  "terms": [
+    {
+      "id": 62754,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc151330"
+    },
+    {
+      "id": 60610,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc13"
+    },
+    {
+      "id": 52985,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc13"
+    },
+    {
+      "id": 61236,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc981"
+    },
+    {
+      "id": 63469,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc152014"
+    },
+    {
+      "id": 63372,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc152014"
+    },
+    {
+      "id": 58216,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc152014"
+    },
+    {
+      "id": 61772,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc983"
+    },
+    {
+      "id": 59865,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc152143"
+    },
+    {
+      "id": 51969,
+      "promo": {
+        "accounting_applied": false,
+        "upload": {
+          "num": 1,
+          "den": 1
+        },
+        "download": {
+          "num": 0,
+          "den": 1
+        },
+        "ends_at": "2027-01-01T02:10:00Z"
+      },
+      "guard": false,
+      "media": "rc293"
+    }
+  ]
+}

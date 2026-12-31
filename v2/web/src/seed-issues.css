@@ -1,0 +1,50 @@
+.seed-audit {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.seed-audit .line {
+  margin: 16px 0;
+  font-size: 14px;
+}
+.seed-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1.45fr 1.35fr 1fr 1.4fr;
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.seed-row small,
+.seed-row > div > span:first-child:not([class]),
+.seed-head {
+  display: block;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.seed-row small {
+  margin-top: 4px;
+}
+.seed-head {
+  display: grid;
+  padding: 10px 0;
+}
+.seed-row > div > span:first-child:not([class]) {
+  display: none;
+}
+@container (max-width:900px) {
+  .seed-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .seed-row > div:first-child,
+  .seed-row > div:last-child {
+    grid-column: 1/-1;
+  }
+  .seed-row > div > span:first-child:not([class]) {
+    display: block;
+  }
+  .seed-head {
+    display: none;
+  }
+}

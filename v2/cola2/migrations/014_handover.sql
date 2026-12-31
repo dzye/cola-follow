@@ -1,0 +1,6 @@
+CREATE TABLE handover(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ generation TEXT UNIQUE NOT NULL,
+ owner TEXT NOT NULL REFERENCES users(id),
+ created INTEGER NOT NULL
+);

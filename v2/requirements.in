@@ -1,0 +1,6 @@
+fastapi==0.170.4
+uvicorn==0.56.0
+argon2-cffi==25.1.0
+cryptography==51.0.1
+pillow==13.0.0
+mcp==1.30.0

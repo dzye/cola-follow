@@ -1,0 +1,44 @@
+name: cola2-release
+services:
+  app:
+    image: ${COLA_IMAGE:?pin the verified release image}
+    pull_policy: never
+    platform: ${COLA_PLATFORM:-linux/amd64}
+    user: "${COLA_UID:?service UID}:${COLA_GID:?service GID}"
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 90s
+    tmpfs:
+      - /tmp:size=256m,mode=1777,nosuid,nodev
+    ports:
+      - "127.0.0.1:${COLA_PORT:-18780}:18779"
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    environment:
+      COLA2_PROFILE: production
+      COLA2_WRITER_DIR: /gate
+      COLA2_CONNECTORS_FILE: /config/connectors.json
+      COLA2_BROWSE_ROOT: /browse
+      COLA2_BROWSE_QB_ROOT: ${COLA_QB_ROOT:?qB download root}
+    volumes:
+      - type: bind
+        source: ${COLA_RUNTIME:?activated v2 data}
+        target: /service/.runtime
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_GATE:?shared writer gate}
+        target: /gate
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_CONFIG:?private connectors.json file}
+        target: /config/connectors.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_DOWNLOADS:?dedicated NAS download directory}
+        target: /browse
+        read_only: true
+        bind: {create_host_path: false}

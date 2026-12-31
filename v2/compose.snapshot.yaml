@@ -1,0 +1,47 @@
+name: cola2-snapshot
+x-offline: &offline
+  image: ${COLA_IMAGE:?verified local image}
+  pull_policy: never
+  platform: ${COLA_PLATFORM:-linux/amd64}
+  user: "${COLA_UID:?service UID}:${COLA_GID:?service GID}"
+  restart: "no"
+  read_only: true
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  entrypoint: ["python", "-m", "cola2.snapshot"]
+services:
+  backup:
+    <<: *offline
+    command: ["backup", "/data", "/vault/${COLA_SNAPSHOT:?snapshot name}", "--gate", "/gate", "--config", "/config/connectors.json"]
+    volumes:
+      - type: bind
+        source: ${COLA_RUNTIME:?v2 data}
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_GATE:?writer gate}
+        target: /gate
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_CONFIG:?private config}
+        target: /config/connectors.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_VAULT:?backup directory}
+        target: /vault
+        bind: {create_host_path: false}
+  restore:
+    <<: *offline
+    command: ["restore", "/vault/${COLA_SNAPSHOT:?snapshot name}", "/staging/${COLA_SNAPSHOT:?snapshot name}"]
+    volumes:
+      - type: bind
+        source: ${COLA_VAULT:?backup directory}
+        target: /vault
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${COLA_STAGING:?fresh recovery directory}
+        target: /staging
+        bind: {create_host_path: false}
