@@ -84,14 +84,36 @@ def recognize(image, *, left=0, sparse=False):
         if len(fields) != 12 or fields[0] != "5" or float(fields[10]) < 65:
             continue
         x, y, w, h = map(int, fields[6:10])
-        for char in re.findall("[一-鿿]", fields[11]):
-            rows.setdefault(tuple(fields[2:5]), []).append((char, x + w / 2, y + h / 2))
+        chars = re.findall("[一-鿿]", fields[11])
+        if chars and w > 0 and h > 0:
+            rows.setdefault(tuple(fields[2:5]), []).append((x, y, w, h, chars))
     for row in rows.values():
-        if len(row) < 3:
-            continue
-        if abs(left + sum(x for _, x, _ in row) / len(row) - WIDTH / 2) > 130:
-            continue
-        yield "".join(c for c, _, _ in row), sum(y for _, _, y in row) / len(row)
+        for run in contiguous(row):
+            if len(run) < 3:
+                continue
+            center = left + sum(x for _, x, _ in run) / len(run)
+            if abs(center - WIDTH / 2) <= 130:
+                yield (
+                    "".join(c for c, _, _ in run),
+                    sum(y for _, _, y in run) / len(run),
+                )
+
+
+def contiguous(row):
+    """An OCR line can span unrelated objects. Count only nearby, aligned boxes."""
+    run = []
+    right = previous_mid = previous_height = 0
+    for x, y, w, h, chars in sorted(row):
+        mid = y + h / 2
+        if run:
+            scale = max(h, previous_height)
+            if x - right > 3 * scale or abs(mid - previous_mid) > 0.6 * scale:
+                yield run
+                run = []
+        run.extend((c, x + w / 2, mid) for c in chars)
+        right, previous_mid, previous_height = x + w, mid, h
+    if run:
+        yield run
 
 
 def sample(fd, sec):

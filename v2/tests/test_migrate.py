@@ -357,6 +357,82 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         self.task["files"] = self.task["files"][:1]
         self.task["files"][0]["name"] = "A - S01E07.mkv"
 
+    def test_historical_subtitle_ownership(self):
+        from types import SimpleNamespace
+
+        from cola2 import subtitles
+        from cola2.legacy.clients import Problem
+
+        self.single()
+        p = self.import_once()
+        hub = SimpleNamespace(
+            instance="lab",
+            qb=SimpleNamespace(
+                find=lambda h: self.task, files=lambda h: self.task["files"]
+            ),
+        )
+        with Database(self.target).transaction() as db:
+            rid = db.execute("select id from records where episode=7").fetchone()[0]
+            for user, pipeline in [(p.owner, True), ("other", False)]:
+                with self.assertRaises(Problem):
+                    subtitles.record(db, user, rid, pipeline=pipeline)
+            r = subtitles.record(db, p.owner, rid)
+            self.assertEqual(
+                subtitles.locate(hub, r)[:2], ("/test/a/A - S01E07.mkv", 100)
+            )
+            for obj, changes in [
+                (
+                    self.task,
+                    dict(
+                        added_on=200, tags="other", save_path="/other", state="moving"
+                    ),
+                ),
+                (
+                    self.task["files"][0],
+                    dict(index=3, progress=0, priority=0, size=70, name="other.mkv"),
+                ),
+            ]:
+                for k, v in changes.items():
+                    with patch.dict(obj, {k: v}), self.assertRaises(Problem):
+                        subtitles.locate(hub, r)
+
+    def test_historical_pack_discovery_and_scope(self):
+        from types import SimpleNamespace
+
+        from cola2 import subtitles
+
+        with closing(sqlite3.connect(self.source)) as db:
+            for f in self.task["files"]:
+                n = f["index"] + 7
+                f["name"] = f"A - S01E{n:02}.mkv"
+                (self.mount / "a" / f["name"]).write_bytes(bytes(100))
+                db.execute(
+                    "UPDATE cleanup_files SET source_name=? WHERE job_id=?",
+                    (f["name"], n),
+                )
+                db.execute(
+                    "UPDATE jobs SET pack_json=json_set(pack_json,'$.name',?) WHERE id=?",
+                    (f["name"], n),
+                )
+            db.commit()
+        p = self.import_once()
+        with Database(self.target).transaction(True) as db:
+            plan = subtitles.plan(db, p.owner, "subtitle")
+            cfg = subtitles.settings(plan)
+            hub = SimpleNamespace(client="lab")
+            subtitles.discover(db, dict(plan, since=now()), cfg, hub)
+            self.assertFalse(db.execute("SELECT 1 FROM media_queue").fetchone())
+            subtitles.discover(db, plan, cfg, hub)
+            subtitles.discover(db, plan, cfg, hub)
+            rows = list(db.execute("SELECT object FROM media_queue"))
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                r = subtitles.record(db, p.owner, row[0])
+                self.assertEqual(r["history"][1]["index"], r["episode"] - 7)
+            self.assertFalse(
+                db.execute("SELECT 1 FROM operations WHERE phase!='legacy'").fetchone()
+            )
+
     def test_file_protection(self):
         from cola2.legacy_files import file_verdict, inspect_files
 
@@ -407,7 +483,16 @@ class Migration(unittest.IsolatedAsyncioTestCase):
             db.executescript(
                 "UPDATE cleanup_files SET downloader='',owner_tag='',legacy=1"
             )
-        self.assertEqual(self.import_once().targets[self.h], "observed")
+        from cola2 import subtitles
+
+        p = self.import_once()
+        self.assertEqual(p.targets[self.h], "observed")
+        with Database(self.target).transaction() as db:
+            rid = db.execute("select id from records where episode=7").fetchone()[0]
+            r = subtitles.record(db, p.owner, rid)
+            self.assertEqual(
+                subtitles.save(None, None, None, None, r, None, None)[0], "review"
+            )
         with closing(sqlite3.connect(self.target / "cola2.sqlite3")) as db:
             self.assertFalse(
                 db.execute("select 1 from claims where work='tv:a'").fetchone()

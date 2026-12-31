@@ -443,6 +443,8 @@ type Candidate = {
   reason: string;
 };
 type Video = {
+  blockedReason?: string;
+  checkOnly?: boolean;
   external?: boolean;
   id: string;
   title: string;
@@ -465,7 +467,7 @@ function Videos({ refresh }: { refresh: () => void }) {
     "/me/subtitles?number=" + n + "&recordId=" + encodeURIComponent(object),
   );
   const items = list.data?.items || [],
-    ready = items.filter((r) => r.ready && !r.queue);
+    ready = items.filter((r) => r.ready && !r.checkOnly && !r.queue);
   function run(
     records: string[],
     action: string,
@@ -564,11 +566,12 @@ function Videos({ refresh }: { refresh: () => void }) {
                         ? "下次重试 " + date(r.queue.due)
                         : "已排队"
                     : !r.ready
-                      ? "等待下载完成"
+                      ? r.blockedReason || "等待下载完成"
                       : r.state
                         ? states[r.state]
                         : "未检查"}
                 </Badge>
+                {r.checkOnly && " · 仅本地检查"}
                 {r.summary ? " · " + r.summary : ""}
               </small>
             </div>
@@ -581,12 +584,14 @@ function Videos({ refresh }: { refresh: () => void }) {
                 >
                   本地复查
                 </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => show(open === r.id ? "" : r.id)}
-                >
-                  {open === r.id ? "收起" : "在线搜索"}
-                </Button>
+                {!r.checkOnly && (
+                  <Button
+                    variant="outline"
+                    onClick={() => show(open === r.id ? "" : r.id)}
+                  >
+                    {open === r.id ? "收起" : "在线搜索"}
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   disabled={job.busy}

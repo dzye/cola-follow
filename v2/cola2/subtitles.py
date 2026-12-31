@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import Field
 
-from . import external_subtitles, packs
+from . import external_subtitles, legacy_subtitles, packs
 from .common import Body, Store, digest, fail, now, page, token
 from .identity import actor
 from .legacy.clients import Problem
@@ -93,6 +93,11 @@ def record(db, uid, rid, *, pipeline=False):
         row = db.execute(VISIBLE + " AND r.id=?", (uid, uid, rid)).fetchone()
     if not row:
         raise Problem("记录不存在或已清理")
+    if not pipeline and row["phase"] == "legacy":
+        history = legacy_subtitles.evidence(db, uid, row)
+        if not history:
+            raise Problem("历史下载归属或分集证据不足")
+        return dict(row, owner=uid, history=history)
     if (
         row["delivery"] != "accepted"
         or row["phase"] != "active"
@@ -136,6 +141,14 @@ def listing(
                 and r["phase"] == "active"
                 and r["progress"] == 1
             )
+            if r["phase"] == "legacy":
+                history = legacy_subtitles.evidence(db, uid, r)
+                item["ready"] = bool(history)
+                item["checkOnly"] = bool(history and history[2] == "observed")
+                if not history:
+                    item["blockedReason"] = legacy_subtitles.blocked_reason(
+                        db, r["operation"]
+                    )
             queued = db.execute(
                 "SELECT started,due,attempts FROM media_queue WHERE scope=? AND kind='subtitle' AND object=?",
                 (uid, r["id"]),
@@ -189,6 +202,12 @@ def queue(b: Command, req: Request, store: Store):
                 if len(b.records) == 1:
                     fail(409, "RECORD", str(e))
                 continue
+            if (
+                r.get("history")
+                and r["history"][2] == "observed"
+                and b.action in ("apply", "search")
+            ):
+                fail(409, "RECORD", "历史任务仅允许本地检查")
             if b.action == "apply" and not choice(db, uid, rid, b.choice):
                 fail(409, "STALE", "候选已失效，请重新查询")
             db.execute(
@@ -223,16 +242,19 @@ def choice(db, uid, rid, key):
 def discover(db, p, cfg, hub):
     if cfg.get("external"):
         enqueue(db, p, "external", "scan", {"title": "外部视频检查"})
+    remaining = 100
     for r in db.execute(
         READ
-        + """ AND r.created>=? AND t.state IS NULL AND o.phase='active' AND o.state='accepted'
+        + """ AND r.created>=? AND t.state IS NULL AND ((o.phase='active' AND o.state='accepted') OR o.phase='legacy')
  AND (case when json_array_length(o.proof,'$.layout')>0 then a.progress else o.progress end)=1
  AND coalesce(json_extract(o.proof,'$.media_type'),'tv') IN (SELECT value FROM json_each(?))
  AND NOT EXISTS(SELECT 1 FROM media_plans m WHERE m.kind='pipeline' AND m.enabled=1
   AND o.client=? AND NOT EXISTS(SELECT 1 FROM import_baseline b WHERE b.operation=r.operation AND b.episode=r.episode))
- AND NOT EXISTS(SELECT 1 FROM media_queue q WHERE q.kind='subtitle' AND q.object=r.id) ORDER BY r.created LIMIT 100""",
+ AND NOT EXISTS(SELECT 1 FROM media_queue q WHERE q.kind='subtitle' AND q.object=r.id) ORDER BY r.created""",
         (p["scope"], p["since"], encode(cfg["types"]), hub.client),
     ):
+        if r["phase"] == "legacy" and not legacy_subtitles.evidence(db, p["scope"], r):
+            continue
         if json.loads(r["proof"]).get("media_type", "tv") in cfg["types"]:
             enqueue(
                 db,
@@ -241,9 +263,14 @@ def discover(db, p, cfg, hub):
                 "supplement",
                 dict(title=r["title"], operation=r["operation"]),
             )
+            remaining -= 1
+            if not remaining:
+                break
 
 
 def locate(hub, r):
+    if r["phase"] == "legacy":
+        return legacy_subtitles.resolve(hub, r)
     proof = json.loads(r["proof"])
     if proof.get("external"):
         return external_subtitles.locate(hub, r, proof)
@@ -384,6 +411,8 @@ def candidates(hub, cfg, cmd, v, duration, refs):
 
 
 def save(store, hub, p, q, r, x, expected):
+    if r.get("history") and r["history"][2] != "matched":
+        return "review", "历史任务仅允许检查，未写入字幕"
     if hub.media.get("allow_subtitles") is not True:
         raise Problem("未授权写入字幕")
     if not hub.media.get(x["site"]) or x["site"] not in settings(p)["sources"]:
@@ -493,6 +522,8 @@ def execute(store, hub, p, q, d):
                 re.I,
             ):
                 return "review", "片名可能含硬字幕，请人工确认"
+            if r.get("history") and r["history"][2] == "observed":
+                return "review", "历史任务仅允许检查，未检出中文字幕"
             if q["action"] == "local":
                 return "missing", "本地未检出中文字幕，未请求字幕站"
         refs = media.reference(src, duration, tracks)
