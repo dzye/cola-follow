@@ -19,6 +19,35 @@ from receiver import CenterScheduler, Management
 
 
 class TestReceiver(unittest.TestCase):
+    def test_import_receipts_with_matching_evidence_only(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            ledger = Ledger(root)
+            nas.Scheduler(root, ledger)
+            now = nas.clock()
+            day = now.date().isoformat()
+            stamp = int(now.timestamp())
+            with nas.connection(ledger.path) as db:
+                for site, status, checked, amount, daily in [
+                    ("colapt", "claimed", stamp, None, 3),
+                    ("ptsbao", "confirmed", stamp, 25, None),
+                    ("bitporn", "confirmed", stamp - 86400, 70, None),
+                    ("retrotoon", "uncertain", stamp, None, None),
+                ]:
+                    db.execute("INSERT INTO execution VALUES(?,?,?)", (site, day, status))
+                    db.execute(
+                        "INSERT INTO visits VALUES(?,?,?,?,NULL,?)",
+                        (site, "claimed" if site == "retrotoon" else status, checked, amount, daily),
+                    )
+            for _ in range(2):
+                scheduler = CenterScheduler(root, ledger)
+                events = {r["site"]: r for r in scheduler.manage({})["events"]}
+                self.assertEqual(events["colapt"]["daily"], 3)
+                self.assertEqual(events["ptsbao"]["amount"], 25)
+                self.assertIsNone(events["bitporn"]["amount"])
+                self.assertIsNone(events["retrotoon"]["finished"])
+                self.assertEqual(events["retrotoon"]["result"], "uncertain")
+
     def test_admin_to_receiver(self):
         with TemporaryDirectory(dir="/tmp") as folder:
             root = Path(folder)

@@ -63,6 +63,15 @@ class CenterScheduler(nas.Scheduler):
             db.execute(
                 "UPDATE center_events SET result='uncertain' WHERE result='running'"
             )
+            # An imported execution already has a result. Restore only independently
+            # matched visit evidence, without guessing a schedule or changing locks.
+            db.execute("""UPDATE center_events AS e
+                   SET finished=v.checked,amount=coalesce(e.amount,v.amount),
+                       daily=coalesce(e.daily,v.daily)
+                   FROM visits v JOIN execution x ON x.site=v.site AND x.result=v.status
+                   WHERE e.site=v.site AND e.result=v.status AND e.day=x.day
+                     AND e.started IS NULL AND e.finished IS NULL AND e.revision IS NULL
+                     AND date(v.checked,'unixepoch','+8 hours')=e.day""")
         db.execute(
             "INSERT OR IGNORE INTO center_days VALUES(?,?)",
             (day, int(not initial or bool(row) or not plan)),
