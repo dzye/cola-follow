@@ -173,6 +173,19 @@ def browse(path):
     return dict(path=path, destination=dest, folders=names, root=remote)
 
 
+@router.get("/admin/download-folders")
+def download_folders(req: Request, store: Store, path: str = ""):
+    with store.transaction() as db:
+        actor(db, req, True)
+    root = getattr(req.app.state.hub, "path", None)
+    roots = mapping()
+    if not root or not roots or not within(root, roots[1]):
+        fail(409, "MAPPING", "请检查下载器目录和 NAS 映射")
+    target = absolute(root + ("/" + path if path else ""))
+    result = browse(target[len(roots[1]) :].lstrip("/"))
+    return dict(result, path=path, root=root)
+
+
 @router.get("/admin/folders")
 def folders(req: Request, store: Store, path: str | None = None):
     with store.transaction() as db:
@@ -239,12 +252,26 @@ def choices(req: Request, store: Store):
             )
             if within(r["path"], getattr(hub, "path", None))
         ]
-        return dict(items=items, interval=hub.interval)
+        root = getattr(hub, "path", None) if admin else None
+        roots = mapping() if root else None
+        return dict(
+            items=items,
+            interval=hub.interval,
+            defaultPath=root,
+            browseRoot=root if roots and within(root, roots[1]) else None,
+        )
 
 
 def resolve(db, u, hub, ref):
     if not ref:
         return ""
+    if "path" in ref:
+        if u["role"] != "admin":
+            fail(403, "DIRECTORY", "请使用管理员授权的目录")
+        if not mapping():
+            fail(409, "NO_MOUNT", "NAS 目录映射不可用，请重新选择")
+        validate_path(ref["path"], getattr(hub, "path", None))
+        return ref["path"][len(hub.path) :]
     row = db.execute("SELECT * FROM destinations WHERE id=?", (ref["id"],)).fetchone()
     if (
         not row

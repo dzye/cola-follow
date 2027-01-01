@@ -1,3 +1,4 @@
+import { FolderPicker } from "./connections";
 import { EditorDialog } from "./overlays";
 import { DownloadStatus, type DownloadEvidence } from "./download-status";
 import { useState, useEffect } from "react";
@@ -364,7 +365,9 @@ export function Find() {
     [episodes, pick] = useState<number[]>([]);
   const episode = episodes[0];
   const plan = useSchedule();
-  const { data: destinations } = useRead<{
+  const { data: destinations, error: directoryError } = useRead<{
+    defaultPath?: string;
+    browseRoot?: string;
     items: { id: string; revision: number; label: string }[];
     interval: number;
   }>("/destinations");
@@ -426,6 +429,9 @@ export function Find() {
       const info = await api<Preview>("/resource-verifications", "POST", {
         work: w.id,
       });
+      // randomUUID is unavailable on NAS HTTP origins. Keep one key across retries.
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      key(Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""));
       choose(info);
       pick(
         info.partial
@@ -437,7 +443,6 @@ export function Find() {
       schedule("auto");
       expand("global");
       setCustom([info.site]);
-      key(crypto.randomUUID());
     });
   }
   function submit(action: string) {
@@ -501,7 +506,9 @@ export function Find() {
           wide
         >
           {" "}
-          <strong>{choice.release}</strong>
+          <strong data-autofocus tabIndex={-1}>
+            {choice.release}
+          </strong>
           <p className="subtle">{describe(choice)}</p>
           <p>{choice.rule}</p>
           {!choice.free && (
@@ -509,7 +516,8 @@ export function Find() {
           )}
           {!choice.sample && (
             <div className="field">
-              {destinations?.items.length && !pending ? (
+              {directoryError && <Message text={directoryError} />}
+              {destinations && !pending ? (
                 <>
                   下载目录
                   <Picker
@@ -517,7 +525,12 @@ export function Find() {
                     value={directory}
                     onChange={selectDirectory}
                     items={{
-                      default: "默认目录",
+                      default: destinations.defaultPath
+                        ? "默认目录 · " + destinations.defaultPath
+                        : "默认目录",
+                      ...(directory !== "default" && JSON.parse(directory).path
+                        ? { [directory]: JSON.parse(directory).path }
+                        : {}),
                       ...Object.fromEntries(
                         destinations.items.map(({ id, revision, label }) => [
                           JSON.stringify({ id, revision }),
@@ -526,11 +539,21 @@ export function Find() {
                       ),
                     }}
                   />
+                  {destinations.browseRoot && (
+                    <FolderPicker
+                      download
+                      select={(path) =>
+                        selectDirectory(
+                          path === destinations.defaultPath
+                            ? "default"
+                            : JSON.stringify({ path }),
+                        )
+                      }
+                    />
+                  )}
                 </>
               ) : null}
-              <small>
-                已有共享任务沿用原目录。取消订阅不会移除已提交的任务。
-              </small>
+              <small>已有共享任务沿用原目录。</small>
             </div>
           )}
           {choice.episodes.length > 1 && (
@@ -644,7 +667,7 @@ export function Find() {
           <div className="line top">
             {(!pending || pending === "deliveries") && (
               <Button
-                disabled={job.busy || !episodes.length}
+                disabled={job.busy || !requestKey || !episodes.length}
                 onClick={() => submit("deliveries")}
               >
                 {choice.season === 0

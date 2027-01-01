@@ -62,7 +62,13 @@ const endpoint = "/admin/connections";
 const presets = "/admin/destinations";
 const version = (revision: number) => ({ "If-Match": String(revision) });
 
-function FolderPicker({ select }: { select: (s: string) => void }) {
+export function FolderPicker({
+  select,
+  download = false,
+}: {
+  select: (s: string) => void;
+  download?: boolean;
+}) {
   const [folder, set] = useState<Folder>();
   const [notice, tell] = useState("");
   const job = useJob();
@@ -71,7 +77,7 @@ function FolderPicker({ select }: { select: (s: string) => void }) {
       tell("");
       set(
         await api<Folder>(
-          "/admin/folders" +
+          (download ? "/admin/download-folders" : "/admin/folders") +
             (path === undefined ? "" : "?path=" + encodeURIComponent(path)),
         ),
       );
@@ -129,22 +135,24 @@ function FolderPicker({ select }: { select: (s: string) => void }) {
             >
               选用此目录
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={job.busy}
-              onClick={() =>
-                void job.run(async () => {
-                  await api("/admin/folders/start", "PUT", {
-                    root: folder.root,
-                    path: folder.path,
-                  });
-                  tell(folder.path ? "已保存浏览起点" : "已恢复根目录起点");
-                })
-              }
-            >
-              设为浏览起点
-            </Button>
+            {!download && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={job.busy}
+                onClick={() =>
+                  void job.run(async () => {
+                    await api("/admin/folders/start", "PUT", {
+                      root: folder.root,
+                      path: folder.path,
+                    });
+                    tell(folder.path ? "已保存浏览起点" : "已恢复根目录起点");
+                  })
+                }
+              >
+                设为浏览起点
+              </Button>
+            )}
           </div>
           {notice && <small role="status">{notice}</small>}
           <div style={{ maxHeight: 240, overflow: "auto" }}>

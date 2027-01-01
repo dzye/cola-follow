@@ -345,8 +345,12 @@ class DestinationRef(Body):
     revision: int = Field(ge=1)
 
 
+class SelectedFolder(Body):
+    path: str = Field(min_length=1, max_length=950)
+
+
 class Choice(Schedule):
-    destination: DestinationRef | None = None
+    destination: DestinationRef | SelectedFolder | None = None
     verificationId: str = Field(min_length=20, max_length=128)
     episode: int = Field(ge=0, le=9999)
     episodes: list[int] | None = Field(default=None, min_length=1, max_length=1000)
@@ -419,7 +423,7 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
         tag="cola-" + secrets.token_hex(16),
         file=item.get("file"),
         bundle=item.get("bundle"),
-        cost=item.get("cost","免费"),
+        cost=item.get("cost", "免费"),
         originalFile=original,
         size=sum(chosen.values()) if layout else item["size"],
         path="" if sample else hub.path + suffix + "/" + oid,

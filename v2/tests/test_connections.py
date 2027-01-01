@@ -302,6 +302,43 @@ class Settings(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertFalse((await c.get(self.url)).json()["qb"]["override"])
 
+    async def test_manual_folder_scope(self):
+        case = sources.Migration()
+        self.addCleanup(case.doCleanups)
+        case.pw = self.pw
+        case.connectors()
+        root = self.root.resolve() / "library"
+        self.root = self.root / "state"
+        case.root = self.root
+        (root / "isolated" / "Music").mkdir(parents=True)
+        (root / "isolated" / "link").symlink_to(root)
+        with patch.dict(
+            os.environ, COLA2_BROWSE_ROOT=str(root), COLA2_BROWSE_QB_ROOT="/isolated"
+        ):
+            async with base.service(self.root, hub=case.hub) as c:
+                await case.setup_sites(c)
+                route = "admin/download-folders"
+                self.assertEqual((await c.get(route)).json()["folders"], ["isolated"])
+                self.assertEqual(
+                    (await c.get(route, params={"path": "isolated"})).json()["folders"],
+                    ["Music"],
+                )
+                for bad in ["../sibling", "isolated/link", "/etc"]:
+                    self.assertGreaterEqual(
+                        (await c.get(route, params={"path": bad})).status_code, 400
+                    )
+                await self.member(c)
+                self.assertEqual((await c.get(route)).status_code, 403)
+                hit = (await case.search(c))["items"][0]
+                body = await case.verify(c, hit)
+                r = await c.post(
+                    "me/deliveries",
+                    json=dict(body, destination=dict(path="/isolated/isolated/Music")),
+                    headers={"Idempotency-Key": "dir-test-01"},
+                )
+                self.assertEqual(r.status_code, 403, r.text)
+                self.assertEqual(case.adds, 0)
+
     async def test_directory_used_on_delivery(self):
         case = sources.Migration()
         self.addCleanup(case.doCleanups)

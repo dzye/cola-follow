@@ -481,7 +481,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status_code, code, r.text)
             self.assertEqual(self.adds, 1)
 
-    async def test_manual_audio_bundle(self):
+    def audio_fixture(self):
         self.connectors()
         self.movie = True
         self.hub.sites["blue"]["works"] = {}
@@ -517,34 +517,37 @@ class Migration(unittest.IsolatedAsyncioTestCase):
             for i, name in enumerate(["test.flac", "test.cue"])
         ]
         self.hub.qb.files = lambda _: files
-        with patch("test_sources.torrent", return_value=raw):
-            async with base.service(self.root, hub=self.hub) as c:
-                await self.admin(c)
-                r = await c.post(
-                    "admin/sites", json=dict(config("blue"), kind="music", follow=False)
-                )
-                self.assertEqual(r.status_code, 201, r.text)
-                r = await c.post(
-                    "searches",
-                    json=dict(
-                        query="Harbor",
-                        kind="music",
-                        sites=["blue"],
-                        revisions={"blue": 1},
-                    ),
-                )
-                item = r.json()["items"][0]
-                self.assertFalse(item["reason"])
-                body = await self.verify(c, item)
-                body["episode"] = 0
-                r = await c.post(
-                    "me/deliveries",
-                    json=body,
-                    headers={"Idempotency-Key": "audio-test-01"},
-                )
-                self.assertEqual(r.status_code, 200, r.text)
-                self.assertEqual(r.json()["state"], "accepted", r.text)
-                self.assertEqual(self.adds, 1)
+        patch("test_sources.torrent", return_value=raw).start()
+
+    async def test_manual_audio_bundle(self):
+        self.audio_fixture()
+        async with base.service(self.root, hub=self.hub) as c:
+            await self.admin(c)
+            r = await c.post(
+                "admin/sites", json=dict(config("blue"), kind="music", follow=False)
+            )
+            self.assertEqual(r.status_code, 201, r.text)
+            r = await c.post(
+                "searches",
+                json=dict(
+                    query="Harbor",
+                    kind="music",
+                    sites=["blue"],
+                    revisions={"blue": 1},
+                ),
+            )
+            item = r.json()["items"][0]
+            self.assertFalse(item["reason"])
+            body = await self.verify(c, item)
+            body["episode"] = 0
+            r = await c.post(
+                "me/deliveries",
+                json=body,
+                headers={"Idempotency-Key": "audio-test-01"},
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["state"], "accepted", r.text)
+            self.assertEqual(self.adds, 1)
 
     async def test_movie_once_only(self):
         self.connectors()

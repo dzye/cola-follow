@@ -134,7 +134,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
 
     app = FastAPI(
         title="Cola 2" if production else "Cola 2 · 本地开发",
-        version="2.0.0-rc10" if production else "2.0.0-dev",
+        version="2.0.0-rc11" if production else "2.0.0-dev",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -181,6 +181,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
             "priority": "优先级需为 1–9999 的整数",
             "category": "请输入有效的站内分类编号",
             "episode": "请重新选择集数",
+            "Idempotency-Key": "请求编号无效，请返回列表重新选择资源",
             "query": "片名需为 1–80 个字符",
             "password": "请检查密码长度",
             "username": "请检查用户名格式",
