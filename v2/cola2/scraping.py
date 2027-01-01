@@ -84,7 +84,9 @@ def validate(hub, o):
     if k in ("tmdb", "jav", "translate") and hub.media.get("allow_write") is not True:
         raise Problem("未授权写入元数据")
     if k in ("tmdb", "jav", "translate") and not os.access(selected, os.W_OK):
-        raise Problem("刮削目录不可写")
+        raise Problem(
+            f"刮削目录 {Path(host) / o['folder']} 不可写，请检查容器挂载和目录权限"
+        )
     if k == "tmdb" and (not o.get("id") or not hub.media.get("tmdb")):
         raise Problem("请配置 TMDB 读取令牌并填写电影 ID")
     if k in ("tmdb", "trial") and o["recursive"]:

@@ -266,6 +266,63 @@ function Multiple({
 function choices(items: string[]) {
   return Object.fromEntries(items.map((x) => [x, x]));
 }
+function ScanFolder({
+  folder,
+  host,
+  select,
+}: {
+  folder: string;
+  host: string;
+  select: (v: string) => void;
+}) {
+  const { data, error, loading, refresh } = useRead<{
+    path: string;
+    writable: boolean;
+    children: string[];
+  }>("/admin/scrape/scan-directory?folder=" + encodeURIComponent(folder));
+  return (
+    <div className="scan-folder">
+      <div className="line">
+        <Choice
+          label="扫描子目录"
+          items={choices([
+            ...(folder ? [folder] : []),
+            ...(data?.children || []),
+          ])}
+          value={folder}
+          onChange={select}
+        />
+        {folder && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => select(folder.split("/").slice(0, -1).join("/"))}
+          >
+            上一级
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          loading={loading}
+          onClick={refresh}
+        >
+          刷新目录
+        </Button>
+      </div>
+      <small>
+        {data?.path || host + "/" + folder}
+        {data &&
+          folder &&
+          (data.writable ? " · 可写" : " · 不可写，请检查容器挂载和目录权限")}
+      </small>
+      {data && !folder && !data.children.length && (
+        <small>媒体根目录下没有可选子目录</small>
+      )}
+      <Message text={error} />
+    </div>
+  );
+}
 function Settings({ kind, data, refresh }: Props) {
   const [confirmSend, askSend] = useState(false);
   const [p, set] = useState(data.policy),
@@ -344,6 +401,16 @@ function Settings({ kind, data, refresh }: Props) {
             )}
           </div>
         </div>
+        {kind === "scrape" && (
+          <ScanFolder
+            folder={p.folder}
+            host={data.host}
+            select={(v) => {
+              job.setError("");
+              change("folder")(v);
+            }}
+          />
+        )}
         <div className="mgrid">
           {toggle(
             "enabled",
@@ -424,12 +491,6 @@ function Settings({ kind, data, refresh }: Props) {
             </>
           ) : (
             <>
-              <Field
-                label="扫描子目录"
-                required
-                value={p.folder}
-                onChange={(e) => change("folder")(e.target.value)}
-              />
               <Field
                 label="间隔（分钟）"
                 type="number"

@@ -45,7 +45,7 @@ class MovieTarget(Body):
 class Scan(Body):
     enabled: bool = False
     minutes: int = Field(default=30, ge=1, le=10080)
-    folder: str = Field(default="番剧", min_length=1, max_length=256)
+    folder: str = Field(default="", max_length=256)
     images: bool = True
     translate: bool = False
     sync: bool = False
@@ -188,6 +188,26 @@ def folders(req: Request, store: Store, folder: str = ""):
         fail(422, "MOUNT", "无法读取所选目录，请检查挂载")
 
 
+@router.get("/admin/scrape/scan-directory")
+def scan_directory(req: Request, store: Store, folder: str = ""):
+    with store.transaction() as db:
+        actor(db, req, True)
+    hub = req.app.state.hub
+    try:
+        root, host, *_ = scraping.location(hub)
+        selected = scraping.work.directory(scraping.Path(root), folder)
+        writable = bool(folder and os.access(selected, os.W_OK | os.X_OK))
+        return dict(
+            path=str(scraping.Path(host) / folder),
+            writable=writable,
+            children=folders(req, store, folder),
+        )
+    except Problem as exc:
+        fail(422, "MOUNT", str(exc))
+    except (OSError, ValueError):
+        fail(422, "MOUNT", "目录不存在或无法读取，请返回上一级重新选择")
+
+
 def configure(req, store, kind, b):
     hub = req.app.state.hub
     cfg = b.model_dump()
@@ -210,7 +230,14 @@ def configure(req, store, kind, b):
                 elif kind == "scrape":
                     if not verified_writer(req) and not b.takeover:
                         raise Problem("请先确认旧版自动刮削已停用")
-                    scraping.validate(hub, options(cfg))
+                    if not b.folder:
+                        raise Problem("请先选择扫描子目录")
+                    try:
+                        scraping.validate(hub, options(cfg))
+                    except (OSError, ValueError):
+                        raise Problem(
+                            "扫描目录不存在或无法访问，请重新选择媒体卷下的目录"
+                        ) from None
                     if b.movie:
                         if not hub.qb or not hub.client:
                             raise Problem("电影计划需要已配置的下载器")

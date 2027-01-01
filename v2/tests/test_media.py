@@ -303,6 +303,19 @@ class Media(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.log("scrape"))[0]["status"], "failed")
             self.assertEqual(list(self.folder.iterdir()), [self.video])
 
+    async def test_scan_directory(self):
+        url = "admin/scrape/scan-directory?folder="
+        self.assertIn("movie", (await self.get(url))["children"])
+        self.assertEqual((await self.get(url + "movie"))["path"], "/media/movie")
+        with patch.object(media.os, "access", return_value=False):
+            self.assertFalse((await self.get(url + "movie"))["writable"])
+        for bad in ("../", "missing"):
+            self.assertEqual((await self.c.get(url + bad)).status_code, 422)
+        await self.save("scrape", dict(enabled=True, takeover=True, folder=""), 422)
+        await self.save(
+            "scrape", dict(enabled=True, takeover=True, folder="missing"), 422
+        )
+
     async def test_verified_writer(self):
         from types import SimpleNamespace
 

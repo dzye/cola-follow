@@ -46,3 +46,18 @@
 .media-page button {
   min-height: var(--control-height);
 }
+
+.media-page .scan-folder {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+.media-page .scan-folder .line {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.media-page .scan-folder .field {
+  min-width: 0;
+  flex: 1 1 280px;
+}
