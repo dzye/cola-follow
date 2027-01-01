@@ -339,6 +339,70 @@ class Settings(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status_code, 403, r.text)
                 self.assertEqual(case.adds, 0)
 
+    async def test_type_defaults(self):
+        case = sources.Migration()
+        self.addCleanup(case.doCleanups)
+        case.connectors()
+        async with base.service(self.root, hub=case.hub) as c:
+            await self.admin(c)
+
+            async def add(label, folder, shared):
+                r = await c.post(
+                    self.presets,
+                    json=dict(label=label, path="/isolated/" + folder, members=shared),
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                dirs = (await c.get(self.url)).json()["directories"]
+                return next(d["id"] for d in dirs if d["label"] == label)
+
+            music = await add("唱片", "Music", True)
+            private = await add("仅管理", "vault", False)
+            self.assertEqual(
+                (await c.get("destinations")).json()["defaults"], {"music": music}
+            )
+            await add("音乐", "library", True)
+            self.assertEqual((await c.get("destinations")).json()["defaults"], {})
+            settings = (await c.get(self.url)).json()
+            path = "admin/destination-defaults"
+            headers = {"If-Match": settings["directoryVersion"]}
+            rules = dict(
+                tv="auto", anime=music, movie="default", music=private, private="auto"
+            )
+            invalid = await c.put(
+                path,
+                headers=headers,
+                json={"defaults": dict(rules, movie="no-such-directory")},
+            )
+            self.assertEqual(invalid.status_code, 422)
+            r = await c.put(path, headers=headers, json={"defaults": rules})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(
+                (
+                    await c.put(path, headers=headers, json={"defaults": rules})
+                ).status_code,
+                412,
+            )
+            self.assertEqual(
+                (await c.get("destinations")).json()["defaults"],
+                {"music": private, "anime": music},
+            )
+            r = await c.delete(self.presets + "/" + music, headers=self.one)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(
+                (await c.get(self.url)).json()["defaults"]["anime"], "default"
+            )
+            await self.member(c)
+            r = await c.get("destinations")
+            self.assertNotIn(private, r.text)
+            self.assertNotIn("/isolated", r.text)
+            self.assertEqual(r.json()["defaults"], {})
+            self.assertEqual(
+                (
+                    await c.put(path, headers=headers, json={"defaults": rules})
+                ).status_code,
+                403,
+            )
+
     async def test_directory_used_on_delivery(self):
         case = sources.Migration()
         self.addCleanup(case.doCleanups)

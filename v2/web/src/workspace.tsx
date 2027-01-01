@@ -368,13 +368,26 @@ export function Find() {
     [episodes, pick] = useState<number[]>([]);
   const episode = episodes[0];
   const plan = useSchedule();
-  const { data: destinations, error: directoryError } = useRead<{
+  const {
+    data: destinations,
+    error: directoryError,
+    loading: readingDirectories,
+  } = useRead<{
     defaultPath?: string;
+    defaults?: Record<string, string>;
     browseRoot?: string;
     items: { id: string; revision: number; label: string }[];
     interval: number;
   }>("/destinations");
-  const [directory, selectDirectory] = useState("default");
+  const [overrideDirectory, selectDirectory] = useState<string>();
+  const suggested = destinations?.items.find(
+    (d) => d.id === destinations.defaults?.[kind],
+  );
+  const directory =
+    overrideDirectory ??
+    (suggested
+      ? JSON.stringify({ id: suggested.id, revision: suggested.revision })
+      : "default");
   const [requestKey, key] = useState(""),
     [pending, hold] = useState(""),
     [selectedHit, setSelectedHit] = useState("");
@@ -485,7 +498,7 @@ export function Find() {
           : info.episodes,
       );
       plan.reset(info.sample ? 30 : destinations?.interval);
-      selectDirectory("default");
+      selectDirectory(undefined);
       schedule("auto");
       expand("global");
       setCustom([info.site]);
@@ -748,6 +761,7 @@ export function Find() {
                 loading={job.busy && pending === "deliveries"}
                 disabled={
                   job.busy ||
+                  (!choice.sample && readingDirectories) ||
                   pending === "subscriptions" ||
                   !requestKey ||
                   !episodes.length
@@ -770,6 +784,7 @@ export function Find() {
                 variant="outline"
                 disabled={
                   job.busy ||
+                  (!choice.sample && readingDirectories) ||
                   pending === "deliveries" ||
                   !episodes.length ||
                   (mode === "auto" && !plan.valid)

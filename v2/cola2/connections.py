@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from . import attendance, connectors, site_login
@@ -17,7 +17,7 @@ from .legacy import rss_search
 from .legacy.clients import QB, Problem, valid_qb_url
 from .legacy.source_clients import xml_channel
 from .legacy.source_registry import AUTH
-from .sites import find_site, snapshot
+from .sites import Kind, find_site, snapshot
 from .watches import validate_rss
 
 router = APIRouter()
@@ -143,7 +143,7 @@ def mapping():
     return absolute(local), absolute(remote)
 
 
-def browse(path):
+def browse(path, *, check_only=False):
     roots = mapping()
     if not roots:
         fail(409, "NO_MOUNT", "请配置只读 NAS 挂载及下载器映射")
@@ -157,6 +157,8 @@ def browse(path):
                 child = os.open(part, flags, dir_fd=fd)
                 os.close(fd)
                 fd = child
+            if check_only:
+                return
             with os.scandir(fd) as entries:
                 names = sorted(
                     (
@@ -231,7 +233,7 @@ def validate_path(path, root):
     if roots:
         if not within(path, roots[1]):
             fail(422, "MAPPING", "目录超出 NAS 授权范围")
-        browse(path[len(roots[1]) :].lstrip("/"))
+        browse(path[len(roots[1]) :].lstrip("/"), check_only=True)
 
 
 class Destination(Body):
@@ -240,13 +242,91 @@ class Destination(Body):
     members: bool = False
 
 
+DIRECTORY_NAMES = {
+    "movie": {"电影", "影片", "movie", "movies", "films"},
+    "tv": {"剧集", "电视剧", "tv", "tv shows", "shows"},
+    "anime": {"动画", "动漫", "anime"},
+    "music": {"音乐", "music"},
+    "private": {"私有站", "private"},
+}
+
+
+def directory_rules(db):
+    return {
+        kind: dest or "default"
+        for kind, dest in db.execute(
+            "SELECT kind,destination FROM destination_defaults"
+        )
+    }
+
+
+def directory_settings(db):
+    dirs = [dict(r) for r in db.execute("SELECT * FROM destinations ORDER BY label")]
+    rules = directory_rules(db)
+    return dict(
+        directories=dirs,
+        defaults=rules,
+        directoryVersion=digest(json.dumps([dirs, rules], sort_keys=True)),
+    )
+
+
+class DirectoryRules(Body):
+    defaults: dict[Kind, str]
+
+
+@router.put("/admin/destination-defaults")
+def save_defaults(body: DirectoryRules, req: Request, store: Store):
+    with store.transaction(True) as db:
+        user = actor(db, req, True)
+        current = directory_settings(db)
+        revision(req, {"revision": current["directoryVersion"]})
+        valid = {d["id"] for d in current["directories"]} | {"auto", "default"}
+        if (
+            set(body.defaults) != DIRECTORY_NAMES.keys()
+            or not set(body.defaults.values()) <= valid
+        ):
+            fail(422, "DIRECTORY", "请为每个资源类型选择有效目录")
+        db.execute("DELETE FROM destination_defaults")
+        db.executemany(
+            "INSERT INTO destination_defaults(kind,destination) VALUES (?,?)",
+            (
+                (kind, None if dest == "default" else dest)
+                for kind, dest in body.defaults.items()
+                if dest != "auto"
+            ),
+        )
+        audit(db, req, user["id"], user["id"], "directory-defaults")
+    return {"ok": True}
+
+
+def suggested_directories(rows, rules):
+    # Never reveal an inaccessible preset, or substitute a different folder
+    # for an explicit mapping the current account cannot access.
+    visible_ids = {r["id"] for r in rows}
+    result = {}
+    for kind, names in DIRECTORY_NAMES.items():
+        if kind in rules:
+            if rules[kind] in visible_ids:
+                result[kind] = rules[kind]
+            continue
+        matches = [
+            r["id"]
+            for r in rows
+            if r["label"].strip().casefold() in names
+            or PurePosixPath(r["path"]).name.casefold() in names
+        ]
+        if len(matches) == 1:
+            result[kind] = matches[0]
+    return result
+
+
 @router.get("/destinations")
 def choices(req: Request, store: Store):
     hub = req.app.state.hub
     with store.transaction() as db:
         admin = actor(db, req)["role"] == "admin"
-        items = [
-            dict(id=r["id"], label=r["label"], revision=r["revision"])
+        rows = [
+            r
             for r in db.execute(
                 "SELECT * FROM destinations WHERE members OR ? ORDER BY label", (admin,)
             )
@@ -254,12 +334,23 @@ def choices(req: Request, store: Store):
         ]
         root = getattr(hub, "path", None) if admin else None
         roots = mapping() if root else None
-        return dict(
-            items=items,
-            interval=hub.interval,
-            defaultPath=root,
-            browseRoot=root if roots and within(root, roots[1]) else None,
-        )
+        defaults = suggested_directories(rows, directory_rules(db))
+        paths = {r["id"]: r["path"] for r in rows}
+    # Do not hold the database snapshot while checking NAS directories.
+    for key in set(defaults.values()):
+        try:
+            validate_path(paths[key], hub.path)
+        except HTTPException:
+            defaults = {kind: d for kind, d in defaults.items() if d != key}
+    return dict(
+        items=[
+            dict(id=r["id"], label=r["label"], revision=r["revision"]) for r in rows
+        ],
+        defaults=defaults,
+        interval=hub.interval,
+        defaultPath=root,
+        browseRoot=root if roots and within(root, roots[1]) else None,
+    )
 
 
 def resolve(db, u, hub, ref):
@@ -379,9 +470,7 @@ def settings(req: Request, store: Store):
                 "interval": qb.get("interval", 30),
                 "password": bool(qb.get("qb_pass")),
             },
-            directories=[
-                dict(r) for r in db.execute("SELECT * FROM destinations ORDER BY label")
-            ],
+            **directory_settings(db),
             mapping=roots and roots[1],
             impact=impact(db),
         )

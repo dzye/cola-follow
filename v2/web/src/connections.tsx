@@ -1,3 +1,4 @@
+import { kinds } from "./resource-kinds";
 import { toast } from "./sera/toast";
 import { EditorDialog, Paged } from "./overlays";
 import { useState } from "react";
@@ -45,6 +46,8 @@ type Config = {
     rss_bt: boolean;
   };
   directories: Directory[];
+  defaults: Record<string, string>;
+  directoryVersion: string;
   mapping: string | null;
   impact: {
     tasks: number;
@@ -184,6 +187,82 @@ export function FolderPicker({
   );
 }
 
+function DirectoryDefaults({
+  data,
+  close,
+  refresh,
+}: {
+  data: Config;
+  close: () => void;
+  refresh: () => void;
+}) {
+  const job = useJob();
+  const [rules, setRules] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      Object.keys(kinds).map((k) => [k, data.defaults?.[k] ?? "auto"]),
+    ),
+  );
+  const options = {
+    auto: "自动匹配",
+    default: "下载器默认目录",
+    ...Object.fromEntries(
+      data.directories.map((d) => [
+        d.id,
+        d.label + (d.members ? "" : " · 仅管理员"),
+      ]),
+    ),
+  };
+  return (
+    <EditorDialog title="下载目录映射" close={close} busy={job.busy}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void job.run(async () => {
+            await api(
+              "/admin/destination-defaults",
+              "PUT",
+              { defaults: rules },
+              { "If-Match": data.directoryVersion },
+            );
+            toast.success("下载目录映射已保存", { id: "directory-feedback" });
+            close();
+            refresh();
+          });
+        }}
+      >
+        <p className="subtle" data-autofocus tabIndex={-1}>
+          自动匹配常用目录的名称或末级文件夹名。未找到唯一匹配或无权使用时，沿用下载器默认目录。
+        </p>
+        {Object.entries(kinds).map(([id, label]) => (
+          <div className="field" key={id}>
+            {label}
+            <Picker
+              label={label + "默认目录"}
+              value={rules[id]}
+              items={options}
+              onChange={(value) =>
+                setRules((prev) => ({ ...prev, [id]: value }))
+              }
+            />
+          </div>
+        ))}
+        <Message text={job.error} />
+        <div className="line settings-actions">
+          <Button loading={job.busy}>保存映射</Button>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={job.busy}
+            onClick={close}
+          >
+            取消
+          </Button>
+        </div>
+      </form>
+    </EditorDialog>
+  );
+}
+
 function DirectoryList({
   data,
   refresh,
@@ -192,11 +271,13 @@ function DirectoryList({
   refresh: () => void;
 }) {
   const [edit, open] = useState<Directory>();
+  const [mapping, mapTypes] = useState(false);
   const [path, select] = useState("");
   const [access, allow] = useState("admin");
   const [remove, confirm] = useState("");
   const job = useJob();
   function change(d: Directory) {
+    toast.dismiss("directory-feedback");
     open(d);
     select(d.path);
     allow(d.members ? "all" : "admin");
@@ -207,23 +288,41 @@ function DirectoryList({
     <section className="settings-section">
       <div className="heading">
         <h2>常用下载目录</h2>
-        {!edit && (
+        <div className="line">
           <Button
             variant="outline"
-            onClick={() =>
-              change({
-                id: "",
-                label: "",
-                path: "",
-                revision: 0,
-                members: false,
-              })
-            }
+            onClick={() => {
+              toast.dismiss("directory-feedback");
+              mapTypes(true);
+            }}
           >
-            新增目录
+            类型映射
           </Button>
-        )}
+          {!edit && (
+            <Button
+              variant="outline"
+              onClick={() =>
+                change({
+                  id: "",
+                  label: "",
+                  path: "",
+                  revision: 0,
+                  members: false,
+                })
+              }
+            >
+              新增目录
+            </Button>
+          )}
+        </div>
       </div>
+      {mapping && (
+        <DirectoryDefaults
+          data={data}
+          close={() => mapTypes(false)}
+          refresh={refresh}
+        />
+      )}
       {edit && (
         <EditorDialog
           title={edit.id ? "编辑目录" : "新增目录"}
@@ -244,7 +343,7 @@ function DirectoryList({
                   { label, path, members: access === "all" },
                   version(edit.revision),
                 );
-                toast.success("目录已保存");
+                toast.success("目录已保存", { id: "directory-feedback" });
                 open(undefined);
                 refresh();
               });
@@ -322,7 +421,9 @@ function DirectoryList({
                           version(d.revision),
                         );
                         confirm("");
-                        toast.success("目录预设已删除");
+                        toast.success("目录预设已删除", {
+                          id: "directory-feedback",
+                        });
                         refresh();
                       })
                     }

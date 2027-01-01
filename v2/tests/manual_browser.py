@@ -19,6 +19,7 @@ if sys.argv[1:] == ["serve"]:
     case = Migration()
     case.audio_fixture()
     (root / "nas" / "音乐").mkdir(parents=True)
+    (root / "nas" / "Albums").mkdir()
     os.environ.update(
         COLA2_BROWSE_ROOT=str(root / "nas"), COLA2_BROWSE_QB_ROOT="/isolated"
     )
@@ -98,6 +99,23 @@ with sync_playwright() as pl:
             ),
         )
         assert status == 201, status
+        pg.goto(url + "/admin/connections", wait_until="networkidle")
+        click("新增目录")
+        dlg = pg.get_by_role("dialog")
+        dlg.locator('input[name="label"]').fill("唱片收藏")
+        dlg.locator('input[name="path"]').fill("/isolated/Albums")
+        click("保存目录")
+        pg.get_by_text("/isolated/Albums", exact=True).wait_for()
+        click("类型映射")
+        pg.get_by_role("combobox", name="音乐默认目录").click()
+        pg.get_by_role("option", name="唱片收藏", exact=False).click()
+        for width in [375, 1360]:
+            pg.set_viewport_size({"width": width, "height": 830})
+            pg.wait_for_timeout(240)
+            assert pg.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            pg.screenshot(path=root / f"mapping{width}.png")
+        click("保存映射")
+        pg.get_by_text("下载目录映射已保存").wait_for()
         pg.goto(url + "/search", wait_until="networkidle")
         pg.get_by_role("combobox", name="类型", exact=True).click()
         pg.get_by_role("option", name="音乐", exact=True).click()
@@ -133,10 +151,14 @@ with sync_playwright() as pl:
         assert row.bounding_box() == before
         queue.pop().continue_()
         expect(pg.get_by_role("combobox", name="下载目录")).to_be_visible()
-        click("浏览 NAS")
-        pg.get_by_role("button", name="音乐 ›").click()
-        pg.get_by_text("/isolated/音乐", exact=True).wait_for()
-        click("选用此目录")
+        expect(pg.get_by_role("combobox", name="下载目录")).to_have_value("唱片收藏")
+        expected = "Albums"
+        if os.getenv("COLA_TEST_MAPPED_ONLY") != "1":
+            expected = "音乐"
+            click("浏览 NAS")
+            pg.get_by_role("button", name="音乐 ›").click()
+            pg.get_by_text("/isolated/音乐", exact=True).wait_for()
+            click("选用此目录")
         for width in [375, 1360]:
             pg.set_viewport_size({"width": width, "height": 830})
             pg.screenshot(path=root / f"confirm{width}.png")
@@ -148,7 +170,7 @@ with sync_playwright() as pl:
         res = event.value
         assert len(res.request.headers["idempotency-key"]) == 32
         assert res.status == 200 and res.json()["state"] == "accepted", res.text()
-        assert (root / "receipt").read_text().startswith("1 /isolated/音乐/")
+        assert (root / "receipt").read_text().startswith(f"1 /isolated/{expected}/")
         expect(pg.get_by_text("查看下载记录")).to_be_visible()
         expect(row.get_by_text("有下载记录")).to_be_visible()
         expect(download).to_be_enabled()
