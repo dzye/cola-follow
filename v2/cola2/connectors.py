@@ -355,6 +355,7 @@ class Hub:
                 [spec["quality"]] if spec["quality"] else [],
                 spec["freeOnly"] and not feed,
                 rss_site=key if rss_only else None,
+                manual=manual and not feed,
             ):
                 continue
             # Only explicit, operator-approved identities. Never fuzzy title matching.

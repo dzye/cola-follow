@@ -96,6 +96,23 @@ class SearchFeeds(unittest.IsolatedAsyncioTestCase):
                     free = await c.post("searches", json=dict(spec, freeOnly=True))
                     self.assertFalse(free.json()["items"])
 
+    def test_seeders(self):
+        site = dict(id="carpt", domain="carpt.net", adapter="nexusphp")
+        for field, expected in [
+            ("<seeders> 42 </seeders>", 42),
+            ('<attr name="seeders" value="0"/>', 0),
+            ("<peers>33</peers>", None),
+            ("<seeds>-1</seeds>", None),
+        ]:
+            raw = feed("carpt.net", 402).replace(
+                b"</item>", field.encode() + b"</item>"
+            )
+            with patch.object(Catalogs, "get", return_value=raw):
+                rows, _ = rss_search.search(
+                    Catalogs(None), site, KEY, "Harbor", "tv", 1
+                )
+                self.assertEqual(rows[0].seeds, expected)
+
     def test_only_c411_accepts_hex_ids(self):
         row = Candidate("aB12" * 10, "Harbor", 5)
         self.assertTrue(valid_release(row, rss_site="c411"))

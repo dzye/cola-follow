@@ -74,7 +74,7 @@ def catalog_page(value):
     return value
 
 
-def evaluate(row, kind, query, year, qualities, free, *, rss_site=None):
+def evaluate(row, kind, query, year, qualities, free, *, rss_site=None, manual=False):
     if not valid_release(row, rss_site=rss_site):
         return "缺少有效编号或标题"
     if not any(query in normalized(value) for value in (row.title, row.extra)):
@@ -92,7 +92,7 @@ def evaluate(row, kind, query, year, qualities, free, *, rss_site=None):
         return "年份不同或未知"
     if not row.allowed:
         return "受限或未发布"
-    if not row.seeds and not (rss_site and row.seeds is None):
+    if not manual and not row.seeds and not (rss_site and row.seeds is None):
         return "无做种或做种未知"
     if qualities and (quality(row) or UNKNOWN_RESOLUTION) not in qualities:
         return "画质不同或未知"

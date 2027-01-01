@@ -130,7 +130,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                 size=12,
                 numfiles=1,
                 hash=torrent_digest(raw),
-                seeders=12,
+                seeders=getattr(self, "seeders", 12),
                 hr=0,
                 promotion_info={"down_multiplier": 0 if self.free else 1},
             )
@@ -223,6 +223,15 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         r = await c.post("resource-verifications", json={"work": item["id"]})
         self.assertEqual(r.status_code, 200, r.text)
         return dict(episode=8, verificationId=r.json()["verificationId"])
+
+    async def test_search_seed_counts(self):
+        self.connectors()
+        async with base.service(self.root, hub=self.hub) as c:
+            await self.setup_sites(c)
+            for self.seeders in (8, 0, None):
+                result = await self.search(c, ["blue"])
+                self.assertEqual(result["items"][0]["seeds"], self.seeders)
+            self.assertEqual(self.downloads, 0)
 
     async def test_priority_partial_and_revocation(self):
         self.connectors()

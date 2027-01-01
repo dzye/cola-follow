@@ -224,7 +224,12 @@ with sync_playwright() as pl:
                     data = response.json()
                     sample = data["items"][0]
                     data["items"] = [
-                        dict(sample, id=str(i), release=f"分页样本 {i}")
+                        dict(
+                            sample,
+                            id=str(i),
+                            release=f"分页样本 {i}",
+                            seeds={1: 32, 2: 0, 3: None}.get(i, i),
+                        )
                         for i in range(1, 24)
                     ]
                     route.fulfill(response=response, json=data)
@@ -233,6 +238,8 @@ with sync_playwright() as pl:
                 click("搜索")
                 rows = pg.locator("main .row")
                 expect(rows).to_have_count(10)
+                for i, text in enumerate(["做种 32 人", "做种 0 人", "做种未知"]):
+                    expect(rows.nth(i).get_by_text(text, exact=True)).to_be_visible()
                 click("下一页")
                 expect(rows.first).to_contain_text("分页样本 11")
                 click("下一页")

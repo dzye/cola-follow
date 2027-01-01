@@ -111,7 +111,7 @@ def valid_key(value):
 
 
 def search(client, site, token, query, kind, page):
-    from .source_clients import Candidate, clean, xml_channel
+    from .source_clients import Candidate, clean, seed_count, xml_channel
 
     category = categories(site).get(kind)
     if not category or not query.strip():
@@ -187,11 +187,19 @@ def search(client, site, token, query, kind, page):
         # Do not match arbitrary mentions in the rest of the description.
         short = re.match(r"[^\[]+\[([^\[\]|]{2,80}?\s+第\s*\d{1,4}\s*集)", title)
         seen.add(ids[0])
+        # Only structured counts, never peer totals or numbers in free text.
+        attrs = {
+            node.get("name"): node.get("value") for node in item.findall("{*}attr")
+        }
+        for field in ("seeders", "seeds"):
+            value = item.findtext("{*}" + field)
+            if value is not None:
+                attrs[field] = value
         rows.append(
             Candidate(
                 ids[0],
                 title,
-                None,
+                seed_count(attrs),
                 kind=kind,
                 extra=short[1] if valid and short else "",
                 digest=guid if valid else "",

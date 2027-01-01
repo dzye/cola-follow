@@ -21,10 +21,10 @@ from .source_config import BUILTIN, DEFAULT
 
 
 def seed_count(release):
-    value = release.get("seeders")
+    value = release.get("seeders", release.get("seeds"))
     if type(value) is int and value >= 0:
         return value
-    if isinstance(value, str) and value.isdecimal():
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value.strip()):
         return int(value)
     return None
 

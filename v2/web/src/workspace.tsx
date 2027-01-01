@@ -161,6 +161,19 @@ const transfers: Record<string, string> = {
 function status(row: DownloadRow) {
   return transfers[row.status] || states[row.status] || "待核对";
 }
+function SeedCount({ seeds }: { seeds: number | null }) {
+  return (
+    <Badge
+      size="sm"
+      variant={
+        seeds == null ? "secondary" : seeds === 0 ? "warning" : "success"
+      }
+    >
+      {seeds == null ? "做种未知" : "做种 " + seeds + " 人"}
+    </Badge>
+  );
+}
+
 function describe(w: Work | Preview) {
   const count = "episodes" in w ? w.episodes.length : w.episodeCount;
   return [
@@ -169,7 +182,6 @@ function describe(w: Work | Preview) {
     w.quality,
     w.cost,
     w.hr === 1 ? "有保种标记" : w.hr === null ? "保种状态未知" : "",
-    w.seeds === null ? "做种人数未知" : w.seeds + " 人做种",
     w.size ? (w.size / 1024 ** 3).toFixed(2) + " GB" : "",
   ]
     .filter(Boolean)
@@ -595,7 +607,9 @@ export function Find() {
           <strong data-autofocus tabIndex={-1}>
             {choice.release}
           </strong>
-          <p className="subtle">{describe(choice)}</p>
+          <p className="subtle">
+            <SeedCount seeds={choice.seeds} /> {describe(choice)}
+          </p>
           <p>{choice.rule}</p>
           {!choice.free && (
             <p>本次下载可能计入站点流量。请确认费用和保种要求。</p>
@@ -974,7 +988,7 @@ export function Find() {
         {results?.items.map((w) => (
           <div className="row" key={w.id}>
             <div>
-              <strong>{w.release}</strong>
+              <strong>{w.release}</strong> <SeedCount seeds={w.seeds} />
               {w.hasRecord && (
                 <>
                   {" "}

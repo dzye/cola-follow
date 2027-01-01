@@ -125,6 +125,7 @@ with sync_playwright() as pl:
         download = pg.get_by_role("button", name="下载", exact=True)
         row = pg.locator("main .row").filter(has_text="Harbor")
         expect(download).to_be_visible()
+        expect(row.get_by_text("做种 12 人", exact=True)).to_be_visible()
         expect(row.get_by_text("有下载记录")).to_have_count(0)
         queue = []
 
@@ -152,6 +153,7 @@ with sync_playwright() as pl:
         queue.pop().continue_()
         expect(pg.get_by_role("combobox", name="下载目录")).to_be_visible()
         expect(pg.get_by_role("combobox", name="下载目录")).to_have_value("唱片收藏")
+        expect(dlg.get_by_text("做种 12 人", exact=True)).to_be_visible()
         expected = "Albums"
         if os.getenv("COLA_TEST_MAPPED_ONLY") != "1":
             expected = "音乐"
