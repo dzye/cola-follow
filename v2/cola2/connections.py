@@ -51,7 +51,9 @@ def saved(db, store):
 def merged(base, overrides):
     cfg = {**base, "sites": dict(base.get("sites") or {})}
     for name, v in overrides.items():
-        if name == "qb":
+        if name == "media":
+            cfg["media"] = {**(base.get("media") or {}), **v}
+        elif name == "qb":
             cfg["downloader"] = v
         else:
             key = name[5:]
@@ -630,6 +632,8 @@ def check_switch(db, cfg, next_cfg):
 
 @router.post("/admin/connections/{name}")
 def change(name: str, body: Connection, req: Request, store: Store):
+    if name == "media":
+        fail(422, "MEDIA", "请通过自动入库页面修改媒体配置")
     hub = req.app.state.hub
     with store.transaction() as db:
         actor(db, req, True)

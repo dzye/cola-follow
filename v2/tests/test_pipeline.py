@@ -178,6 +178,44 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res.status_code, code, res.text)
 
+    async def test_web_settings(self):
+        url = self.endpoint + "/settings"
+        body = dict(
+            import_folder="imports",
+            tmdb="key-private",
+            allow_write=True,
+            allow_scrape=True,
+            allow_subtitles=True,
+        )
+        headers = {"If-Match": "0"}
+        bad = await self.c.put(
+            url, json=dict(body, import_folder="../bad"), headers=headers
+        )
+        self.assertEqual(bad.status_code, 422)
+        result = await self.c.put(url, json=body, headers=headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            (await self.c.put(url, json=body, headers=headers)).status_code, 412
+        )
+        info = await self.get(self.endpoint)
+        self.assertTrue(info["settings"]["tmdb"])
+        self.assertNotIn("key-private", str(info))
+        body["tmdb"] = ""
+        self.assertEqual(
+            (await self.c.put(url, json=body, headers={"If-Match": "1"})).status_code,
+            200,
+        )
+        self.assertEqual(self.hub.media["tmdb"], "key-private")
+        from cola2 import connections
+
+        with self.store.transaction() as db:
+            saved = connections.saved(db, self.store)
+            self.assertEqual(
+                connections.merged({}, saved)["media"]["tmdb"], "key-private"
+            )
+        result = await self.post(self.endpoint + "/check", rev=2)
+        self.assertEqual(result["results"]["飞牛独立媒体库"], "通过")
+
     def run_ticks(self, n=6):
         for _ in range(n):
             pipeline.tick(self.store, self.hub, self.stop)

@@ -1,3 +1,4 @@
+import Password from "./sera/password";
 import { toast } from "./sera/toast";
 import { EditorDialog } from "./overlays";
 import { useState, useEffect, type ReactNode } from "react";
@@ -89,6 +90,7 @@ type Run = {
   hasDetail?: boolean;
 };
 type Info = {
+  writer_verified?: boolean;
   external?: boolean;
   revision: number;
   policy: Policy;
@@ -449,12 +451,16 @@ function Settings({ kind, data, refresh }: Props) {
               {toggle("images", "补图片")}
               {toggle("translate", "发送简介补译")}
               {toggle("sync", "同步飞牛影视")}
-              <Choice
-                label="旧版自动刮削"
-                items={{ off: "尚未确认", on: "确认已关闭旧版任务" }}
-                value={p.takeover ? "on" : "off"}
-                onChange={(v) => change("takeover")(v === "on")}
-              />
+              {data.writer_verified ? (
+                <small>新版已独占写入，旧版任务已隔离</small>
+              ) : (
+                <Choice
+                  label="旧版自动刮削"
+                  items={{ off: "尚未确认", on: "确认已关闭旧版任务" }}
+                  value={p.takeover ? "on" : "off"}
+                  onChange={(v) => change("takeover")(v === "on")}
+                />
+              )}
             </>
           )}
         </div>
@@ -1060,13 +1066,192 @@ type ImportJob = {
   caption?: string;
   attempts: number;
 };
+type ImportConfig = {
+  revision: number;
+  host: string;
+  tmdb: boolean;
+  assrt: boolean;
+  subdl: boolean;
+  allow_write: boolean;
+  allow_scrape: boolean;
+  allow_subtitles: boolean;
+};
 type ImportPlan = Page<ImportJob> & {
+  settings?: ImportConfig;
   revision: number;
   enabled: boolean;
   warning: string;
   folder: string;
 };
+function ImportEditor({
+  initial,
+  folder,
+  refresh,
+}: {
+  initial: ImportConfig;
+  folder: string;
+  refresh: () => void;
+}) {
+  const [dir, setDir] = useState(folder);
+  const [parent, browse] = useState(folder.split("/").slice(0, -1).join("/"));
+  const folders = useRead<string[]>(
+    "/admin/scrape/folders?folder=" + encodeURIComponent(parent),
+  );
+  const [cfg, set] = useState(initial);
+  const job = useJob();
+  const headers = { "If-Match": String(initial.revision) };
+  const [checks, report] = useState<Record<string, string>>({});
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const values = fields(e.currentTarget);
+        void job.run(async () => {
+          await api(
+            "/admin/pipeline/settings",
+            "PUT",
+            {
+              tmdb: values.tmdb,
+              assrt: values.assrt,
+              subdl: values.subdl,
+              import_folder: dir,
+              allow_write: cfg.allow_write,
+              allow_scrape: cfg.allow_scrape,
+              allow_subtitles: cfg.allow_subtitles,
+            },
+            headers,
+          );
+          toast.success("已保存入库设置");
+          refresh();
+        });
+      }}
+    >
+      <fieldset disabled={job.busy}>
+        <div className="line">
+          <Choice
+            label="入库子目录"
+            items={choices([
+              ...new Set([...(dir ? [dir] : []), ...(folders.data || [])]),
+            ])}
+            value={dir}
+            onChange={setDir}
+          />
+          {parent && (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setDir(parent);
+                browse(parent.split("/").slice(0, -1).join("/"));
+              }}
+            >
+              上一级
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!dir || dir === parent}
+            onClick={() => browse(dir)}
+          >
+            查看子目录
+          </Button>
+          <small>
+            {initial.host}/{dir}
+          </small>
+        </div>
+        <Message text={folders.error} />
+        {folders.data?.length === 0 && <small>没有可选子目录</small>}
+        <p>
+          选择与飞牛影视独立媒体库根目录一致的可写目录。密钥留空保留原值，ASSRT
+          和 SubDL 至少配置一个。
+        </p>
+        <div className="settings-grid">
+          {(["tmdb", "assrt", "subdl"] as const).map((k) => (
+            <div className="field" key={k}>
+              <label htmlFor={"import-" + k}>
+                {
+                  {
+                    tmdb: "TMDB 读取令牌",
+                    assrt: "ASSRT 令牌",
+                    subdl: "SubDL 密钥",
+                  }[k]
+                }
+              </label>
+              <Password
+                name={k}
+                id={"import-" + k}
+                autoComplete="new-password"
+                placeholder={initial[k] ? "已配置" : "未配置"}
+                maxLength={k === "tmdb" ? 2048 : 512}
+              />
+            </div>
+          ))}
+        </div>
+        <small>以下权限也用于其他刮削和字幕任务。</small>
+        <div className="settings-grid">
+          {(["allow_scrape", "allow_write", "allow_subtitles"] as const).map(
+            (k) => (
+              <Toggle
+                key={k}
+                label={
+                  {
+                    allow_scrape: "在线刮削",
+                    allow_write: "写入元数据",
+                    allow_subtitles: "字幕处理",
+                  }[k]
+                }
+                value={cfg[k]}
+                set={(v) => set({ ...cfg, [k]: v })}
+              />
+            ),
+          )}
+        </div>
+        <div className="line">
+          <Button
+            type="submit"
+            disabled={!dir}
+            loading={job.action === "submit"}
+          >
+            保存入库设置
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            loading={job.action === "check"}
+            onClick={() =>
+              void job.run(async () => {
+                report({});
+                report(
+                  (
+                    await api<{ results: Record<string, string> }>(
+                      "/admin/pipeline/check",
+                      "POST",
+                      undefined,
+                      headers,
+                    )
+                  ).results,
+                );
+              }, "check")
+            }
+          >
+            检测已保存配置
+          </Button>
+        </div>
+      </fieldset>
+      <Message text={job.error} />
+      <div aria-live="polite">
+        {Object.entries(checks).map(([name, result]) => (
+          <p key={name}>
+            {name} · {result}
+          </p>
+        ))}
+      </div>
+    </form>
+  );
+}
 function Imports() {
+  const [edit, editing] = useState(false);
   const [number, go] = useState(1);
   const [confirm, ask] = useState(false);
   const path = "/admin/pipeline";
@@ -1133,7 +1318,30 @@ function Imports() {
           </Button>
         </div>
       </div>
-      {data.folder && <p>入库目录 · {data.folder}</p>}
+      {data.settings && !enabled && (
+        <Button
+          variant="outline"
+          onClick={() => {
+            editing(!edit);
+            ask(false);
+          }}
+        >
+          {edit ? "收起入库设置" : "入库设置"}
+        </Button>
+      )}
+      {edit && data.settings && !enabled && (
+        <ImportEditor
+          key={data.settings.revision}
+          initial={data.settings}
+          folder={data.folder}
+          refresh={refresh}
+        />
+      )}
+      {data.folder && (
+        <p>
+          入库目录 · {data.settings?.host}/{data.folder}
+        </p>
+      )}
       {data.warning && <p className="mwarn">{data.warning}</p>}
       {!enabled && !data.warning && (
         <p>
@@ -1150,7 +1358,7 @@ function Imports() {
         <Button
           variant={enabled ? "outline" : "default"}
           loading={job.action === "toggle"}
-          disabled={job.busy || (!enabled && !!data.warning)}
+          disabled={job.busy || (!enabled && (edit || !!data.warning))}
           onClick={() => (enabled || confirm ? change() : ask(true))}
         >
           {enabled

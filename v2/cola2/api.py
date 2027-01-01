@@ -80,7 +80,9 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
                             and handoff["generation"] == owner.get("generation")
                         ):
                             raise Unavailable("WRITER_FENCED")
-                    app.state.rehearsal = bool(imported and not handoff)
+                    app.state.writer_gate = gate
+                app.state.writer_generation = handoff["generation"] if handoff else None
+                app.state.rehearsal = bool(imported and not handoff)
                 if app.state.rehearsal:
                     # Never load operator credentials or start any external worker.
                     app.state.hub = connectors.Hub()
@@ -134,7 +136,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
 
     app = FastAPI(
         title="Cola 2" if production else "Cola 2 · 本地开发",
-        version="2.0.0-rc15" if production else "2.0.0-dev",
+        version="2.0.0-rc16" if production else "2.0.0-dev",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,

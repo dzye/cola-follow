@@ -107,6 +107,22 @@ def log_detail(kind: Kind, rid: str, req: Request, store: Store):
         return dict(detail=row[0])
 
 
+def verified_writer(req):
+    gate = req.app.state.writer_gate
+    if gate is None:
+        return False
+    try:
+        owner = gate.read()
+        if (
+            owner["writer"] == "v2"
+            and owner["generation"] == req.app.state.writer_generation
+        ):
+            return True
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    fail(409, "WRITER_FENCED", "无法核验新版写入锁，请检查新旧版交接状态")
+
+
 @router.get("/media/{kind}")
 def info(kind: Kind, req: Request, store: Store):
     hub = req.app.state.hub
@@ -134,6 +150,7 @@ def info(kind: Kind, req: Request, store: Store):
             )
         elif kind == "scrape":
             result.update(
+                writer_verified=verified_writer(req),
                 fnos=bool(db.execute("SELECT 1 FROM fnos").fetchone()),
                 endpoint=scraping.media.BASE,
                 host=hub.media.get("host", ""),
@@ -191,7 +208,7 @@ def configure(req, store, kind, b):
                     if not hub.media.get("tmdb") or not hub.media.get("tmdb_ids"):
                         raise Problem("请先配置 TMDB 读取令牌和可信作品 ID 映射")
                 elif kind == "scrape":
-                    if not b.takeover:
+                    if not verified_writer(req) and not b.takeover:
                         raise Problem("请先确认旧版自动刮削已停用")
                     scraping.validate(hub, options(cfg))
                     if b.movie:

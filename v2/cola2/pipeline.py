@@ -3,12 +3,15 @@
 import json
 import logging
 import os
+from pathlib import Path
+from threading import RLock
 
 from fastapi import APIRouter, Query, Request
+from pydantic import Field
 
-from . import import_files, import_media, subtitles
+from . import connections, import_files, import_media, metadata, scraping, subtitles
 from .common import Body, Store, fail, now, page
-from .identity import actor, revision
+from .identity import actor, audit, revision
 from .import_media import Review
 from .legacy.clients import Problem
 from .legacy.scraper import auth
@@ -63,12 +66,14 @@ def get(req: Request, store: Store, number: int = Query(1, ge=1)):
             number,
             20,
         )
+        settings = preferences(db, hub)
         logged = bool(db.execute("SELECT 1 FROM fnos").fetchone())
     _, warning = describe(hub)
     for r in result["items"]:
         r["label"] = LABELS[r["stage"]]
     return dict(
         result,
+        settings=settings,
         revision=p["revision"],
         enabled=bool(p["enabled"]),
         warning=warning or ("" if logged else "请先登录飞牛影视"),
@@ -78,6 +83,11 @@ def get(req: Request, store: Store, number: int = Query(1, ge=1)):
 
 @router.put("")
 def configure(b: Settings, req: Request, store: Store):
+    with CONFIG_LOCK:
+        return configure_locked(b, req, store)
+
+
+def configure_locked(b, req, store):
     hub = req.app.state.hub
     with store.transaction() as db:
         actor(db, req, True)
@@ -333,3 +343,116 @@ def tick(store, hub, stop):
              AND EXISTS(SELECT 1 FROM json_each(policy,'$.events') WHERE value='imported')""",
                 (now(), job["operation"], job["episode"]),
             )
+
+
+CONFIG_LOCK = RLock()
+SERVICES = ("tmdb", "assrt", "subdl")
+GRANTS = ("allow_write", "allow_scrape", "allow_subtitles")
+
+
+class ImportSettings(Body):
+    import_folder: str = Field(min_length=1, max_length=256)
+    tmdb: str = Field(default="", max_length=2048)
+    assrt: str = Field(default="", max_length=512)
+    subdl: str = Field(default="", max_length=512)
+    allow_write: bool
+    allow_scrape: bool
+    allow_subtitles: bool
+
+
+def preferences(db, hub):
+    return dict(
+        revision=connections.item(db, "media")["revision"],
+        host=hub.media.get("host", ""),
+        **{k: bool(hub.media.get(k)) for k in SERVICES + GRANTS},
+    )
+
+
+@router.put("/settings")
+def save_settings(b: ImportSettings, req: Request, store: Store):
+    hub = req.app.state.hub
+    with CONFIG_LOCK:
+        with store.transaction(True) as db:
+            uid = actor(db, req, True)["id"]
+            old = connections.item(db, "media")
+            revision(req, old)
+            if plan(db, "", "pipeline")["enabled"]:
+                fail(409, "ACTIVE", "请先暂停自动入库再修改配置")
+            try:
+                root = Path(scraping.location(hub)[0])
+                target = scraping.work.directory(root, b.import_folder)
+                src = Path(storage.mapping()[0])
+                if (
+                    target.is_relative_to(src)
+                    or src.is_relative_to(target)
+                    or target.samefile(src)
+                ):
+                    raise Problem("请选择与下载目录分离的目录")
+                if not os.access(target, os.W_OK | os.X_OK):
+                    raise Problem("该目录不可写，请选择可写的媒体库目录")
+            except Problem as e:
+                fail(422, "MOUNT", str(e))
+            except (ValueError, OSError):
+                fail(422, "MOUNT", "请检查目录是否存在、挂载和访问权限")
+            value = connections.saved(db, store).get("media", {})
+            for k, v in b.model_dump().items():
+                if k in SERVICES:
+                    if not v.strip():
+                        continue
+                    v = v.strip()
+                    if not v.isascii() or not v.isprintable() or " " in v:
+                        fail(422, "KEY", f"请检查 {k} 密钥，不能含空格或特殊控制字符")
+                value[k] = v
+            secret = connections.cipher(store, True).encrypt(
+                json.dumps(dict(name="media", value=value)).encode()
+            )
+            rev = old["revision"] + 1
+            db.execute(
+                "INSERT OR REPLACE INTO connector_overrides(name,revision,secret) VALUES('media',?,?)",
+                (rev, secret),
+            )
+            audit(db, req, uid, uid, "import_settings")
+        hub.media = {**hub.media, **value}
+        hub.applied["media"] = rev
+    return dict(revision=rev)
+
+
+@router.post("/check")
+def check_settings(req: Request, store: Store):
+    hub = req.app.state.hub
+    with store.transaction() as db:
+        actor(db, req, True)
+        revision(req, connections.item(db, "media"))
+    cfg = hub.media
+    results = {}
+
+    def check(label, action):
+        try:
+            action()
+            results[label] = "通过"
+        except Problem as e:
+            results[label] = str(e)
+        except Exception:
+            results[label] = "检测失败，请检查连接与权限"
+
+    check("入库条件", lambda: import_files.destination(hub))
+    if cfg.get("import_folder"):
+        check(
+            "飞牛独立媒体库",
+            lambda: import_files.library(
+                store, hub, Path(scraping.location(hub)[1]) / cfg["import_folder"]
+            ),
+        )
+    for key, label in zip(SERVICES, ("TMDB", "ASSRT", "SubDL")):
+        if not cfg.get(key):
+            results[label] = "未配置"
+        elif key == "tmdb":
+            check(
+                label,
+                lambda: metadata.fetch(
+                    "https://api.themoviedb.org/3/configuration", cfg["tmdb"]
+                ),
+            )
+        else:
+            check(label, lambda: hub.providers.test(key, cfg[key]))
+    return dict(results=results)

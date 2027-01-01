@@ -303,6 +303,21 @@ class Media(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.log("scrape"))[0]["status"], "failed")
             self.assertEqual(list(self.folder.iterdir()), [self.video])
 
+    async def test_verified_writer(self):
+        from types import SimpleNamespace
+
+        gate = SimpleNamespace(read=lambda: dict(writer="v2", generation="a"))
+        state = SimpleNamespace(writer_gate=gate, writer_generation="a")
+        req = SimpleNamespace(app=SimpleNamespace(state=state))
+        self.assertTrue(media.verified_writer(req))
+        state.writer_generation = "b"
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException):
+            media.verified_writer(req)
+        with patch.object(media, "verified_writer", return_value=True):
+            await self.save("scrape", dict(enabled=True, folder="movie"))
+
     async def test_takeover_and_stop(self):
         await self.save("scrape", dict(enabled=True, folder="movie"), 422)
         await self.save("scrape", dict(enabled=True, folder="movie", takeover=True))

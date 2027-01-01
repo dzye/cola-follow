@@ -22,7 +22,7 @@ def destination(hub):
     cfg = hub.media
     folder = cfg.get("import_folder")
     if not folder or not isinstance(folder, str):
-        raise Problem("请先配置专用入库子目录 import_folder")
+        raise Problem("请在入库设置中选择独立的媒体库目录")
     if cfg.get("import_publish", "directory") not in ("directory", "video_last"):
         raise Problem("入库发布方式仅支持 directory 或 video_last")
     root, host, *identity = scraping.location(hub)
@@ -32,8 +32,12 @@ def destination(hub):
         raise Problem("入库目录与下载目录必须分离")
     if not os.access(dest, os.W_OK | os.X_OK):
         raise Problem("入库目录不可写")
-    if not hub.client or not hub.qb or not cfg.get("tmdb") or not scraping.media.BASE:
-        raise Problem("请检查下载器、TMDB 和飞牛影视配置")
+    if not hub.client or not hub.qb:
+        raise Problem("请先连接下载器")
+    if not cfg.get("tmdb"):
+        raise Problem("请填写 TMDB 读取令牌")
+    if not scraping.media.BASE:
+        raise Problem("请配置飞牛影视服务地址")
     if not all(
         cfg.get(k) is True for k in ("allow_scrape", "allow_write", "allow_subtitles")
     ) or not (cfg.get("assrt") or cfg.get("subdl")):
