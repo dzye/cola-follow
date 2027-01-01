@@ -180,7 +180,7 @@ def search(client, site, token, query, kind, page):
             continue
         guid = (item.findtext("guid") or "").strip().lower()
         link = enclosure.get("url", "") if enclosure is not None else ""
-        valid = re.fullmatch("[a-f0-9]{40}", guid) and checked_link(
+        valid = re.fullmatch("[a-f0-9]{40}(?:[a-fA-F0-9]{24})?", guid) and checked_link(
             site, ids[0], token, link
         )
         # The first bracket is the structured short title from ismalldescr.
@@ -240,7 +240,7 @@ def c411(client, token, query, kind, category, page):
             if parts.netloc and (parts.scheme, parts.netloc) != ("https", "c411.org"):
                 continue
             match = re.fullmatch(
-                r"(?:/torrents?/)?([a-fA-F0-9]{40}|[1-9][0-9]{0,17})(?:[-/].*)?",
+                r"(?:/torrents?/)?([a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?|[1-9][0-9]{0,17})(?:[-/].*)?",
                 parts.path,
             )
             if match:
@@ -253,7 +253,7 @@ def c411(client, token, query, kind, category, page):
         link = enclosure.get("url", "") if enclosure is not None else ""
         digest = (attrs.get("infohash") or "").lower()
         valid = (
-            re.fullmatch("[a-f0-9]{40}", digest)
+            re.fullmatch("[a-f0-9]{40}(?:[a-fA-F0-9]{24})?", digest)
             and rid.lower() == digest
             and (kind != "anime" or torznab_flags(item) == 0)
         )

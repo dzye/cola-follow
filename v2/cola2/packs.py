@@ -75,13 +75,24 @@ def shape(report, item, site, season):
     return dict(layout=layout, partial=partial, episodes=numbers)
 
 
+def matches_task(row, op, proof):
+    if row.get("hash") != op["hash"]:
+        return False
+    ids = proof.get("hashes")
+    if not ids:
+        return True
+    return row.get("infohash_v2") == ids[0] and (row.get("infohash_v1") or "") == (
+        ids[2] if len(ids) == 3 else ""
+    )
+
+
 def owned(hub, op, proof, stopped=False):
     if not hub.qb or hub.client != op["client"]:
         raise Problem("下载器实例不匹配")
     row = hub.qb.find(op["hash"])
     if (
         not row
-        or row.get("hash") != op["hash"]
+        or not matches_task(row, op, proof)
         or proof["tag"] not in [t.strip() for t in row.get("tags", "").split(",")]
         or row.get("save_path", "").rstrip("/") != proof["path"]
         or row.get("auto_tmm")

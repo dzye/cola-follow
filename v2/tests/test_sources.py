@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import sqlite3
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import test_foundation as base
+from bep52_fixture import metadata
 
 from cola2 import subscriptions
 from cola2.connectors import Hub
@@ -14,7 +16,6 @@ from cola2.db import Database
 from cola2.delivery import Sandbox
 from cola2.legacy.clients import Problem
 from cola2.legacy.metainfo import torrent_digest
-from cola2.legacy.source_audit import read_manifest
 from cola2.legacy.source_clients import Catalogs
 
 
@@ -155,6 +156,8 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         ).encode()
 
     def qb(self, path, data=None, content_type=None):
+        if path == "app/buildInfo":
+            return b'{"libtorrent":"2.0.11"}'
         if path == "app/version":
             return b"v5.0.2"
         if path.startswith("torrents/info"):
@@ -170,7 +173,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
 
             def field(s):
                 return re.search(
-                    'name="' + s + '"\r\n\r\n([^\\r]+)', data.decode()
+                    'name="' + s + '"\r\n\r\n([^\\r]+)', data.decode(errors="replace")
                 ).group(1)
 
             self.assertEqual(field("ratioLimit"), "-1")
@@ -520,15 +523,71 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         self.hub.qb.files = lambda _: files
         patch("test_sources.torrent", return_value=raw).start()
 
-    def test_v2_verification_message(self):
-        for fields, reason in [
-            ({b"meta version": 2}, "含有 v2 信息"),
-            ({b"file tree": {}, b"pieces": b"x" * 20}, "同时含有 v1 和 v2 信息"),
-        ]:
-            with self.assertRaisesRegex(
-                Problem, reason + ".*未向 qBittorrent 提交任务"
-            ):
-                read_manifest(encode({b"info": fields}), 1)
+    async def test_pure_v2(self):
+        await self.check_bep52(False)
+
+    async def test_hybrid(self):
+        await self.check_bep52(True)
+
+    async def check_bep52(self, hybrid):
+        self.connectors()
+        self.movie = True
+        self.hub.sites["blue"]["works"] = {}
+        raw = encode(metadata(hybrid))
+        v2 = torrent_digest(raw, hashlib.sha256)
+        v1 = torrent_digest(raw) if hybrid else ""
+
+        def response(key, url, headers):
+            data = self.response(key, url, headers)
+            if "/download.php" in url:
+                return raw
+            data = json.loads(data)
+            rows = data["data"]["data"]
+            for row in rows if isinstance(rows, list) else [rows]:
+                row.update(
+                    name="Harbor",
+                    size=49152 if hybrid else 54,
+                    numfiles=6 if hybrid else 3,
+                    hash=v1 or v2,
+                )
+            self.hashes["8"] = v2[:40]
+            return json.dumps(data).encode()
+
+        Catalogs.get.side_effect = response
+        self.hub.qb.files = lambda _: [
+            dict(index=i, name=n + ".flac", size=18, progress=0)
+            for i, n in enumerate("abc")
+        ]
+
+        def call(path, *args, **kwargs):
+            result = self.qb(path, *args, **kwargs)
+            if path == "torrents/add":
+                self.task.update(infohash_v1=v1, infohash_v2=v2)
+            return result
+
+        self.hub.qb.call = call
+        async with base.service(self.root, hub=self.hub) as c:
+            await self.admin(c)
+            r = await c.post(
+                "admin/sites", json=dict(config("blue"), kind="music", follow=False)
+            )
+            self.assertEqual(r.status_code, 201, r.text)
+            query = dict(
+                query="Harbor", kind="music", sites=["blue"], revisions={"blue": 1}
+            )
+            r = await c.post("searches", json=query)
+            body = await self.verify(c, r.json()["items"][0])
+            body["episode"] = 0
+            r = await c.post(
+                "me/deliveries",
+                json=body,
+                headers={"Idempotency-Key": "bep52-delivery"},
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["state"], "accepted", r.text)
+            self.assertEqual(self.adds, 1)
+            r = await c.post("searches", json=query)
+            self.assertTrue(r.json()["items"][0]["hasRecord"])
 
     async def test_audio_booklet(self):
         await self.check_audio_bundle("booklet.PDF")

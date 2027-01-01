@@ -23,7 +23,9 @@ def parse(key, page):
         r"""<h1\b[^>]*\bid=["']top["'][^>]*>(.*?)</h1>""", page, re.I | re.S
     )
     text = " ".join(html.unescape(re.sub("<[^>]+>", " ", page)).split())
-    hashes = re.findall(r"Hash码\s*[:：]\s*([a-f0-9]{40})\b", text, re.I)
+    hashes = re.findall(
+        r"Hash码\s*[:：]\s*([a-f0-9]{40}(?:[a-fA-F0-9]{24})?)\b", text, re.I
+    )
     if len(headers) != 1 or len(hashes) != 1 or "logout.php" not in page:
         raise ValueError("unverified")
     head = headers[0]

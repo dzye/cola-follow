@@ -216,8 +216,33 @@ with sync_playwright() as pl:
                 check_widths("search-page2-")
                 click("上一页")
                 expect(pg.get_by_role("button", name="上一页")).to_be_disabled()
-                assert pages == [1, 2, 1]
+                assert pages == [1, 2]
                 pg.unroute(url + "/api/v2/searches", search_results)
+
+                def large_batch(route):
+                    response = route.fetch()
+                    data = response.json()
+                    sample = data["items"][0]
+                    data["items"] = [
+                        dict(sample, id=str(i), release=f"分页样本 {i}")
+                        for i in range(1, 24)
+                    ]
+                    route.fulfill(response=response, json=data)
+
+                pg.route(url + "/api/v2/searches", large_batch, times=1)
+                click("搜索")
+                rows = pg.locator("main .row")
+                expect(rows).to_have_count(10)
+                click("下一页")
+                expect(rows.first).to_contain_text("分页样本 11")
+                click("下一页")
+                expect(rows).to_have_count(3)
+                expect(rows.last).to_contain_text("分页样本 23")
+                check_widths("local-page-")
+                pg.get_by_role("combobox", name="每页条数").click()
+                pg.get_by_role("option", name="每页 20 条").click()
+                expect(rows).to_have_count(20)
+                expect(rows.first).to_contain_text("分页样本 1")
                 sites = [
                     dict(
                         id=f"s{i}",

@@ -57,7 +57,9 @@ def text(data, key):
 
 
 def valid_release(row, *, rss_site=None):
-    if rss_site == "c411" and re.fullmatch(r"[a-fA-F0-9]{40}", row.rid):
+    if rss_site == "c411" and re.fullmatch(
+        r"[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", row.rid
+    ):
         return bool(row.title)
     return bool(
         row.title

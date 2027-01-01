@@ -2,7 +2,7 @@ import { toast } from "./sera/toast";
 import { FolderPicker } from "./connections";
 import { EditorDialog } from "./overlays";
 import { DownloadStatus, type DownloadEvidence } from "./download-status";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Button from "./sera/button";
 import Card from "./sera/card";
 import {
@@ -362,7 +362,8 @@ export function Find() {
     [quality, setQuality] = useState("all"),
     [free, cost] = useState("all");
   const [scope, select] = useState<string[]>(),
-    [results, set] = useState<Results>(),
+    [batches, setBatches] = useState<Results[]>([]),
+    [limit, setLimit] = useState(10),
     [choice, choose] = useState<Preview>(),
     [episodes, pick] = useState<number[]>([]);
   const episode = episodes[0];
@@ -391,11 +392,36 @@ export function Find() {
       .map((s) => s.id);
   const targets = sites.filter((s) => s.ready && selected.includes(s.id));
   const searching = job.action === "search";
+  const finder = useRef<HTMLDivElement>(null);
+  // A site page can hold many more rows than one screen. Keep the original
+  // work IDs and page boundaries when loading a further batch from the sites.
+  const screens = batches.flatMap((batch) =>
+    Array.from(
+      { length: Math.max(1, Math.ceil(batch.items.length / limit)) },
+      (_, i) => ({
+        sources: batch.sources,
+        items: batch.items.slice(i * limit, (i + 1) * limit),
+      }),
+    ),
+  );
+  const results = screens[page - 1];
+  const last = batches.at(-1);
+  const more = batches.length < 100 && last?.sources.some((r) => r.more);
+  function flip(n: number) {
+    if (job.busy) return;
+    if (n > screens.length) {
+      if (more) search(batches.length + 1);
+      return;
+    }
+    number(n);
+    finder.current?.scrollIntoView({ block: "start" });
+  }
   const [movieNotification, toggleNotification] = useState("off");
   function clear() {
     toggleNotification("off");
     choose(undefined);
-    set(undefined);
+    setBatches([]);
+    number(1);
     setSelectedHit("");
     hold("");
     schedule("auto");
@@ -406,6 +432,11 @@ export function Find() {
     if (!q.trim() || !targets.length || job.busy) return;
     job.setError("");
     void job.run(async () => {
+      const requested = targets.filter((s) =>
+        only
+          ? s.id === only
+          : p === 1 || last?.sources.some((r) => r.site === s.id && r.more),
+      );
       const next = await api<Results>("/searches", "POST", {
         query: q,
         kind,
@@ -413,12 +444,18 @@ export function Find() {
         quality: quality === "all" ? "" : quality,
         freeOnly: free === "free",
         page: p,
-        sites: only ? [only] : targets.map((s) => s.id),
-        revisions: Object.fromEntries(targets.map((s) => [s.id, s.revision])),
+        sites: requested.map((s) => s.id),
+        revisions: Object.fromEntries(requested.map((s) => [s.id, s.revision])),
       });
       if (only) select([only]);
-      number(p);
-      set(next);
+      if (p === 1 || only) {
+        number(1);
+        setBatches([next]);
+      } else {
+        number(screens.length + 1);
+        setBatches([...batches, next]);
+        finder.current?.scrollIntoView({ block: "start" });
+      }
     }, "search");
   }
   function verify(w: Work) {
@@ -510,16 +547,14 @@ export function Find() {
           onClick: () => location.assign("/records"),
         },
       });
-      set(
-        (prev) =>
-          prev && {
-            ...prev,
-            items: prev.items.map((hit) =>
-              hit.id === selectedHit ? { ...hit, hasRecord: true } : hit,
-            ),
-          },
+      setBatches((prev) =>
+        prev.map((batch) => ({
+          ...batch,
+          items: batch.items.map((hit) =>
+            hit.id === selectedHit ? { ...hit, hasRecord: true } : hit,
+          ),
+        })),
       );
-
       choose(undefined);
       hold("");
     });
@@ -760,7 +795,7 @@ export function Find() {
         </EditorDialog>
       )}
       <h1>找资源</h1>
-      <div inert={job.busy} className="finder">
+      <div ref={finder} inert={job.busy} className="finder">
         <div className="criteria">
           <Picker
             label="类型"
@@ -915,7 +950,7 @@ export function Find() {
           r.error ? (
             <div className="row" key={r.site}>
               <Message text={r.label + " · " + r.error} />
-              <Button variant="outline" onClick={() => search(page, r.site)}>
+              <Button variant="outline" onClick={() => search(1, r.site)}>
                 仅重查本站
               </Button>
             </div>
@@ -956,13 +991,30 @@ export function Find() {
             !results.sources.every((s) => s.error)) && (
             <EmptyState kind="filtered">没有匹配的资源</EmptyState>
           )}
-        {results && (page > 1 || results.sources.some((r) => r.more)) && (
-          <Pager
-            number={page}
-            next={results.sources.some((r) => r.more) ? page + 1 : null}
-            go={search}
-          />
-        )}
+        {results &&
+          (screens.length > 1 || more || results.items.length > 10) && (
+            <div inert={job.busy}>
+              <Pager
+                number={page}
+                next={page < screens.length || more ? page + 1 : null}
+                go={flip}
+              >
+                <Picker
+                  label="每页条数"
+                  items={{
+                    10: "每页 10 条",
+                    20: "每页 20 条",
+                    50: "每页 50 条",
+                  }}
+                  value={String(limit)}
+                  onChange={(v) => {
+                    setLimit(Number(v));
+                    flip(1);
+                  }}
+                />
+              </Pager>
+            </div>
+          )}
       </>
     </>
   );
@@ -1268,7 +1320,9 @@ function Details({
       else close();
       if (!action) toast.success("已删除我的下载记录");
       if (action === "protection")
-        toast.success(row?.pinned ? "已解除锁定" : "已锁定保留", { id: "record-protection" });
+        toast.success(row?.pinned ? "已解除锁定" : "已锁定保留", {
+          id: "record-protection",
+        });
     }, action || "remove");
   }
   if (row && mode === "settings")

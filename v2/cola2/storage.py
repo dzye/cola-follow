@@ -135,6 +135,9 @@ def fingerprint(path):
 
 def verify_bytes(folder, entries, info):
     # Hash the exact concatenation in metainfo order. Missing boundary bytes are not guessed.
+    require(
+        b"file tree" not in info, "清理程序尚不能逐块复核 v2 文件，已保留原任务和文件"
+    )
     length = info[b"piece length"]
     pieces = info[b"pieces"]
     processed = 0

@@ -368,7 +368,10 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
         if sample
         else item["hash"]
     )
-    if db.execute("SELECT 1 FROM legacy_hashes WHERE hash=?", (candidate,)).fetchone():
+    if any(
+        db.execute("SELECT 1 FROM legacy_hashes WHERE hash=?", (key,)).fetchone()
+        for key in item.get("hashes", [candidate])
+    ):
         fail(409, "LEGACY_HASH", "旧下载器已登记此任务，禁止再次提交")
     if db.execute(
         "SELECT 1 FROM legacy_import WHERE NOT EXISTS (SELECT 1 FROM handover)"
@@ -423,6 +426,7 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
         tag="cola-" + secrets.token_hex(16),
         file=item.get("file"),
         bundle=item.get("bundle"),
+        hashes=item.get("hashes"),
         cost=item.get("cost", "免费"),
         originalFile=original,
         size=sum(chosen.values()) if layout else item["size"],

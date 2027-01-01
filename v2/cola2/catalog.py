@@ -74,14 +74,16 @@ def mark_history(db, owner, hits):
         return
     hashes = set()
     releases = set()
-    for site, rid, info_hash in db.execute(
+    for site, rid, info_hash, aliases in db.execute(
         """
-        SELECT DISTINCT json_extract(o.proof,'$.site'),json_extract(o.proof,'$.rid'),lower(o.hash)
+        SELECT DISTINCT json_extract(o.proof,'$.site'),json_extract(o.proof,'$.rid'),lower(o.hash),json_extract(o.proof,'$.hashes')
         FROM visible_records r JOIN operations o ON r.operation=o.id WHERE r.owner=?
     """,
         (owner,),
     ):
-        if info_hash:
+        if aliases:
+            hashes.update(json.loads(aliases))
+        elif info_hash:
             hashes.add(info_hash)
         if site and rid:
             releases.add((site, str(rid)))

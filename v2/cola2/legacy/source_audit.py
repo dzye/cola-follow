@@ -1,5 +1,5 @@
 # Ported from app/ at 7d1cb94. No V1 storage or schedulers.
-"""Inspect private v1 metadata only. Never persist trackers, authorized URLs or raw bytes."""
+"""Inspect private torrent metadata only. Never persist trackers, authorized URLs or raw bytes."""
 
 import json
 import re
@@ -7,7 +7,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from . import pack_meta, rss_search
+from . import bep52, pack_meta, rss_search
 from .clients import Problem
 from .metainfo import torrent_digest
 from .source_config import DEFAULT
@@ -52,29 +52,28 @@ def protection(site, flag=None, registry=DEFAULT):
 
 def read_manifest(raw, season):
     # Decode under the same size, depth, component and symlink constraints as pack selection.
-    info = pack_meta._decode(raw).get(b"info")
-    if isinstance(info, dict) and (b"meta version" in info or b"file tree" in info):
-        kind = "同时含有 v1 和 v2 信息" if b"pieces" in info else "含有 v2 信息"
-        raise Problem(
-            f"这个种子{kind}。Cola 目前只支持纯 v1 格式的私有种子，"
-            "未向 qBittorrent 提交任务。请在站点选择纯 v1 版本。"
-        )
+    meta = pack_meta._decode(raw)
+    info = meta.get(b"info")
     if (
         not isinstance(info, dict)
         or info.get(b"private") != 1
         or pack_meta._attributes(info) == b"p"
     ):
-        raise Problem("仅支持可确认的私有 v1 种子")
+        raise Problem("种子未标明私有属性或根目录属性异常")
     root = pack_meta._component(info.get(b"name"))
     if info.get(b"name.utf-8", info[b"name"]) != info[b"name"]:
         raise Problem("根目录编码冲突")
-    if (b"files" in info) == (b"length" in info):
-        raise Problem("文件结构无效")
-    entries = (
-        info.get(b"files")
-        if b"files" in info
-        else [{b"path": [info[b"name"]], b"length": info[b"length"]}]
-    )
+    protocol = None
+    if b"meta version" in info or b"file tree" in info:
+        entries, protocol = bep52.normalize(meta, raw)
+    else:
+        if (b"files" in info) == (b"length" in info):
+            raise Problem("文件结构无效")
+        entries = (
+            info.get(b"files")
+            if b"files" in info
+            else [{b"path": [info[b"name"]], b"length": info[b"length"]}]
+        )
     if not isinstance(entries, list) or not 1 <= len(entries) <= 20000:
         raise Problem("清单文件数量异常")
     files, paths, total = [], [], 0
@@ -140,15 +139,19 @@ def read_manifest(raw, season):
         or any(a == b[: len(a)] for a, b in zip(paths, paths[1:]))
     ):
         raise Problem("总大小异常或文件路径冲突")
-    pack_meta._add_proofs(info, [], total, True)
+    if protocol is None:
+        pack_meta._add_proofs(info, [], total, True)
+        protocol = dict(
+            hash=torrent_digest(raw),
+            pieces=len(info[b"pieces"]) // 20,
+            single_file=b"length" in info,
+        )
     return dict(
-        hash=torrent_digest(raw),
+        **protocol,
         root=root,
         size=total,
-        pieces=len(info[b"pieces"]) // 20,
         files=files,
         count=len(files),
-        single_file=b"length" in info,
     )
 
 
@@ -199,7 +202,7 @@ def fetch_manifest(
                     or row.seeds <= 0
                 )
             )
-            or not re.fullmatch("[0-9a-fA-F]{40}", expected or "")
+            or not re.fullmatch("[0-9a-fA-F]{40}(?:[a-fA-F0-9]{24})?", expected or "")
             or not row.size
             or (site == "c411" and rid.lower() != expected.lower())
             or not rss_search.checked_link(entry, rid, token, row.link)
@@ -248,14 +251,14 @@ def fetch_manifest(
         raw = client.get(site, authorized_link(site, rid, link, registry), {})
     report = read_manifest(raw, season)
     for digest in (row.digest, expected):
-        if digest and str(digest).lower() != report["hash"]:
+        if digest and str(digest).lower() not in report.get("hashes", [report["hash"]]):
             raise Problem("站方 Hash 与种子不符")
     for size, count in (
         (row.size, row.count),
         (detail.get("size"), detail.get("numfiles")),
     ):
-        if (size and int(size) != report["size"]) or (
-            count and int(count) != report["count"]
+        if (size and int(size) not in (report["size"], report.get("paddedSize"))) or (
+            count and int(count) not in (report["count"], report.get("paddedCount"))
         ):
             raise Problem("文件数或总大小与站点不符")
     report.update(matched=bool(expected), hr=flag, checked=int(time.time()))

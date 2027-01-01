@@ -63,7 +63,7 @@ def anime_receipt(key, rid):
 def check_anime(site, row, token, receipts):
     key = site["id"]
     if (
-        not re.fullmatch("[a-fA-F0-9]{40}", row.digest or "")
+        not re.fullmatch("[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", row.digest or "")
         or not row.size
         or not rss_search.checked_link(site, row.rid, token, row.link)
     ):
@@ -148,8 +148,14 @@ def check_cola(detail, item):
         or detail.get("seed_guard") is not False
         or detail.get("hit_and_run", False) is not False
         or item["hr"] != 0
-        or not re.fullmatch("[a-f0-9]{40}", str(detail.get("info_hash", "")).lower())
-        or (item.get("hash") and detail["info_hash"].lower() != item["hash"].lower())
+        or not re.fullmatch(
+            "[a-f0-9]{40}(?:[a-fA-F0-9]{24})?", str(detail.get("info_hash", "")).lower()
+        )
+        or (
+            item.get("hash")
+            and detail["info_hash"].lower()
+            not in item.get("hashes", [item["hash"].lower()])
+        )
     ):
         raise Problem("COLAPT 作品、授权、Hash、免费或保种条件未通过复核")
 
@@ -442,7 +448,9 @@ class Hub:
                 and (
                     not manual
                     or not row.size
-                    or not re.fullmatch("[a-fA-F0-9]{40}", row.digest or "")
+                    or not re.fullmatch(
+                        "[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", row.digest or ""
+                    )
                     or not rss_search.checked_link(site, row.rid, secret, row.link)
                 )
             ):
@@ -481,7 +489,9 @@ class Hub:
                     reason = check_anime(site, row, secret, receipts)
             elif row.free is not True and not manual:
                 reason = "目前仅允许已确认免费的版本"
-            if not re.fullmatch("[a-fA-F0-9]{40}", str(row.digest or "")):
+            if not re.fullmatch(
+                "[a-fA-F0-9]{40}(?:[a-fA-F0-9]{24})?", str(row.digest or "")
+            ):
                 row.digest = ""
             if not 0 <= row.size < 2**63:
                 continue
@@ -591,6 +601,16 @@ class Hub:
             ),
         )
         verify_trackers(raw, key, client.registry.sites)
+        if "hashes" in report:
+            self.qb.login()
+            build = json.loads(self.qb.call("app/buildInfo"))
+            if not str(build.get("libtorrent", "")).startswith("2."):
+                raise Problem(
+                    "当前下载器未启用 libtorrent 2，无法核对 v2 文件树，请使用支持 v2 的 qBittorrent 构建"
+                )
+            item = dict(
+                item, hashes=report["hashes"], paddedSize=report.get("paddedSize")
+            )
         report["protection"] = protection(key, report["hr"], client.registry)
         eps = set(item["episodes"]) if spec["kind"] in ("tv", "anime") else set()
         if report["hr"] != row.hr or not report["matched"]:
@@ -728,8 +748,12 @@ class Hub:
             if k not in ("seeds", "size", "hash")
         ):
             raise Problem("版本、权限或费用发生变化，请重新搜索")
-        if (match["hash"] and match["hash"] != item["hash"]) or (
-            match["size"] and match["size"] != item["size"]
+        if (
+            match["hash"]
+            and match["hash"].lower() not in item.get("hashes", [item["hash"].lower()])
+        ) or (
+            match["size"]
+            and match["size"] not in (item["size"], item.get("paddedSize"))
         ):
             raise Problem("文件发生变化，请重新核验")
         if feed or (spec.get("_manual") and rss_search.follow_feed(s)):
@@ -764,7 +788,7 @@ class Hub:
         if (
             body.get("ret") != 0
             or str(detail["id"]) != item["rid"]
-            or detail["hash"].lower() != item["hash"]
+            or detail["hash"].lower() not in (item.get("hashes") or [item["hash"]])
             or detail.get("hr") != item["hr"]
             or detail.get("download_allowed") is False
             or nexus_cost((detail.get("promotion_info") or {}).get("down_multiplier"))
@@ -779,7 +803,7 @@ class Hub:
         row = self.qb.find(op["hash"])
         if (
             not row
-            or row.get("hash") != op["hash"]
+            or not packs.matches_task(row, op, proof)
             or proof["tag"] not in [t.strip() for t in row.get("tags", "").split(",")]
         ):
             return None
