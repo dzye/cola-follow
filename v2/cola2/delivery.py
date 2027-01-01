@@ -418,6 +418,8 @@ def reserve(db, u, item, numbers, kind, hub, sub=None, previous=None):
         year=item["spec"].get("year", ""),
         tag="cola-" + secrets.token_hex(16),
         file=item.get("file"),
+        bundle=item.get("bundle"),
+        cost=item.get("cost","免费"),
         originalFile=original,
         size=sum(chosen.values()) if layout else item["size"],
         path="" if sample else hub.path + suffix + "/" + oid,
@@ -580,11 +582,15 @@ def allow_switch(rows, sources):
 
 
 def subscribe_rule(db, u, item, body, hub=None):
+    if item.get("onceOnly") or item["spec"]["kind"] in ("music", "private"):
+        fail(422, "ONCE", "此资源仅支持单次下载")
     if item["spec"]["kind"] == "movie":
         fail(422, "MOVIE", "电影只支持单次下载")
     if item["client"] != SAMPLE and item["hr"] != 0:
         fail(409, "PROTECTION", "保种状态不明确，无法自动追更")
     spec = item["spec"]
+    spec = dict(spec)
+    spec.pop("_manual", None)
     sources = {item["site"]: item["revision"]}
     if body.sourceMode:
         available = follow_sources(

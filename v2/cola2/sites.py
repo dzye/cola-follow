@@ -1,5 +1,6 @@
 """Site definitions never include credentials. Each site has one immutable protocol identity."""
 
+import json
 from typing import Literal, get_args
 
 from fastapi import APIRouter, Request
@@ -19,6 +20,7 @@ STANDALONE = ("movie", "music", "private")
 
 
 class Policy(Body):
+    searchKinds: list[Kind] | None = Field(default=None, max_length=5)
     extra_categories: str = Field(default="", max_length=700)
     minutes: int = Field(default=15, ge=15, le=1440)
     seeding: str = Field(default="", max_length=300)
@@ -32,6 +34,7 @@ class Policy(Body):
 
 
 class Definition(Policy):
+    availableKinds: list[Kind] | None = Field(default=None, exclude=True, max_length=5)
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,30}$")
     domain: str = Field(max_length=253)
     adapter: Literal["colapt", "nexusphp", "torznab", "unit3d", "digitalcore"]
@@ -45,7 +48,7 @@ def definition(s):
     if s["kind"] in ("music", "private") and (
         s["follow"] or s["packs"] != "off" or s["handoff"]
     ):
-        fail(422, "SEPARATE", "音乐和私有站仅支持独立搜索与监听")
+        fail(422, "SEPARATE", "音乐和私有站不支持自动追更、选集或换源")
     if s["kind"] == "private" and s["adapter"] != "unit3d":
         fail(422, "SEPARATE", "私有分组请选择 UNIT3D")
     if base and (
@@ -95,22 +98,49 @@ def snapshot(db):
     return [dict(row) for row in db.execute("SELECT * FROM sites ORDER BY priority,id")]
 
 
-def supports(site, kind):
+def available_kinds(site):
+    """Protocol capabilities, independent of the administrator's search scope."""
     if cats := rss_search.categories(site):
-        return kind in cats
-    return site["kind"] == kind or (
-        (
-            (site["id"] == "cola" and site["adapter"] == "colapt")
-            or (
-                site["adapter"] == "nexusphp"
-                and not site.get("category")
-                and not site.get("extra_categories")
-                and kind in CATEGORIES.get(site["id"], {}).values()
+        return list(cats)
+    kinds = {site["kind"]}
+    if site["kind"] in ("tv", "anime", "movie"):
+        if site["adapter"] == "colapt" and site["id"] == "cola":
+            kinds.update(k for k, ids in GROUPS.items() if site["id"] in ids)
+        elif (
+            site["adapter"] == "nexusphp"
+            and not site.get("category")
+            and not site.get("extra_categories")
+        ):
+            kinds.update(
+                set(CATEGORIES.get(site["id"], {}).values()) & {"tv", "anime", "movie"}
             )
-        )
-        and site["kind"] in ("tv", "anime")
-        and kind in ("tv", "anime")
-    )
+    return [k for k in get_args(Kind) if k in kinds]
+
+
+def search_kinds(site):
+    available = available_kinds(site)
+    raw = site.get("search_kinds")
+    if raw is None:
+        return available
+    selected = json.loads(raw)
+    return [k for k in available if k in selected]
+
+
+def supports(site, kind):
+    return kind in search_kinds(site)
+
+
+def configure_search(site):
+    if "searchKinds" in site:
+        selected = site.pop("searchKinds")
+        if selected is not None and (
+            len(set(selected)) != len(selected)
+            or not set(selected).issubset(available_kinds(site))
+        ):
+            fail(422, "SEARCH_KINDS", "搜索类型重复或该站点不支持，请重新选择")
+        site["search_kinds"] = None if selected is None else json.dumps(selected)
+    elif site.get("search_kinds") is not None:
+        site["search_kinds"] = json.dumps(search_kinds(site))
 
 
 def source_mode(policy):
@@ -121,7 +151,11 @@ def source_mode(policy):
 
 
 def followable(site, kind):
-    if kind not in ("tv", "anime") or not supports(site, kind):
+    if (
+        kind not in ("tv", "anime")
+        or kind not in available_kinds(site)
+        or site["kind"] == "movie"
+    ):
         return False
     if rss_search.follow_feed(site):
         return kind == "anime"
@@ -162,19 +196,13 @@ def capabilities(s, hub):
         "id": s["id"],
         "label": s["label"],
         "kind": s["kind"],
-        "supportedKinds": [k for k in get_args(Kind) if supports(s, k)],
+        "supportedKinds": search_kinds(s),
         "sample": sample,
         "rssOnly": rss_only,
         "ready": ready,
         "packs": s["packs"],
         "handoff": bool(s["handoff"]),
-        "delivery": bool(
-            sample
-            or ready
-            and hub.qb
-            and not rss_only
-            and s["kind"] not in ("music", "private")
-        ),
+        "delivery": bool(sample or ready and hub.qb),
         "followKinds": [k for k in ("tv", "anime") if followable(s, k)],
         "follow": bool(s["follow"] and any(followable(s, k) for k in ("tv", "anime"))),
         "revision": s["revision"],
@@ -263,6 +291,8 @@ def site_templates(req: Request, store: Store):
             )
             for key, (label, domain, adapter, cats) in rss_search.SOURCES.items()
         )
+        for template in templates:
+            template["availableKinds"] = available_kinds(template)
         return templates
 
 
@@ -273,8 +303,13 @@ def site_detail(key: str, req: Request, store: Store):
         site = find_site(snapshot(db), key)
         if not site:
             fail(404, "NOT_FOUND", "站点不存在")
+        available = available_kinds(site)
+        selected = search_kinds(site)
+        site.pop("search_kinds", None)
         return dict(
             site,
+            availableKinds=available,
+            supportedKinds=selected,
             sample=site["adapter"] == "sample",
             rssOnly=bool(rss_search.categories(site)),
         )
@@ -313,6 +348,7 @@ def validate_site(rows, s):
     ):
         fail(422, "HANDOFF", "请先确认该站允许追更和暂停零传输任务")
     registry([x for x in rows if x["id"] != s["id"]] + [s])
+    configure_search(s)
 
 
 @router.post("/admin/sites", status_code=201)
@@ -325,8 +361,8 @@ def create(body: Definition, req: Request, store: Store):
         s = body.model_dump()
         validate_site(rows, s)
         db.execute(
-            """INSERT INTO sites(id,label,domain,adapter,kind,category,priority,enabled,members,follow,packs,handoff,extra_categories,minutes,seeding)
-        VALUES(:id,:label,:domain,:adapter,:kind,:category,:priority,:enabled,:members,:follow,:packs,:handoff,:extra_categories,:minutes,:seeding)""",
+            """INSERT INTO sites(id,label,domain,adapter,kind,category,priority,enabled,members,follow,packs,handoff,extra_categories,minutes,seeding,search_kinds)
+        VALUES(:id,:label,:domain,:adapter,:kind,:category,:priority,:enabled,:members,:follow,:packs,:handoff,:extra_categories,:minutes,:seeding,:search_kinds)""",
             s,
         )
         audit(db, req, u["id"], u["id"], "site-create")
@@ -346,7 +382,7 @@ def edit(key: str, body: Policy, req: Request, store: Store):
         validate_site(rows, s)
         db.execute(
             """UPDATE sites SET label=:label,priority=:priority,enabled=:enabled,members=:members,
-        follow=:follow,packs=:packs,handoff=:handoff,extra_categories=:extra_categories,minutes=:minutes,seeding=:seeding,revision=revision+1 WHERE id=:id""",
+        follow=:follow,packs=:packs,handoff=:handoff,extra_categories=:extra_categories,minutes=:minutes,seeding=:seeding,search_kinds=:search_kinds,revision=revision+1 WHERE id=:id""",
             s,
         )
         audit(db, req, u["id"], u["id"], "site-edit")

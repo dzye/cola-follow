@@ -129,6 +129,12 @@ def load():
     return Hub(**configuration())
 
 
+def expected_cost(item):
+    # Previously stored proofs are from the free-only delivery policy.
+    cost = item.get("cost", "免费")
+    return "" if cost == "计费或未知" else cost
+
+
 def check_cola(detail, item):
     # Details can omit hit_and_run. The fresh list must explicitly clear both flags.
     if (
@@ -138,7 +144,7 @@ def check_cola(detail, item):
         or detail.get("download_allowed") is not True
         or detail.get("status") not in (None, "approved")
         or detail.get("publication_stage") not in (None, "published")
-        or free_status(detail) is not True
+        or (free_status(detail) is True) != item.get("free", True)
         or detail.get("seed_guard") is not False
         or detail.get("hit_and_run", False) is not False
         or item["hr"] != 0
@@ -326,6 +332,7 @@ class Hub:
             and site.get("follow")
             and rss_search.follow_feed(site)
         )
+        manual = bool(spec.get("_manual"))
         receipts = {}
         if feed and site["adapter"] == "nexusphp" and releases and "_round" in spec:
             # Rotate the detail budget so older gaps are not starved.
@@ -406,11 +413,40 @@ class Hub:
                 and not RANGE.search(row.title)
                 and not CHINESE.search(row.title + " " + row.extra)
             )
+            # A manual release identity never becomes a series or a coverage claim for other releases.
+            whole = (
+                manual
+                and kind in ("tv", "anime")
+                and (
+                    not eps
+                    and not season_pack
+                    or len(eps) > 1
+                    and site["packs"] == "off"
+                )
+            )
+            if whole:
+                eps = [0]
+            once = manual and (
+                not binding
+                or whole
+                or not quality(row)
+                or row.free is not True
+                or rss_only
+            )
+            if once:
+                binding = "release-" + digest(key + ":" + row.rid)
             reason = ""
-            if rss_only and not feed:
-                reason = "RSS 仅支持搜索，下载条件请到站内核对"
-            elif kind in ("music", "private"):
-                reason = "此分组仅支持搜索与监听"
+            if (
+                rss_only
+                and not feed
+                and (
+                    not manual
+                    or not row.size
+                    or not re.fullmatch("[a-fA-F0-9]{40}", row.digest or "")
+                    or not rss_search.checked_link(site, row.rid, secret, row.link)
+                )
+            ):
+                reason = "RSS 缺少可核对的取种地址、文件大小或 Hash，仅支持搜索"
             elif not self.qb:
                 reason = "未授权下载器"
             elif not binding:
@@ -419,11 +455,11 @@ class Hub:
                 reason = "季集不明确"
             elif len(eps) > 1 and site["packs"] == "off":
                 reason = "本站未开放合集"
-            elif not quality(row):
+            elif not quality(row) and not manual:
                 reason = "画质未知"
-            elif row.kind != kind:
+            elif row.kind != kind and (row.kind or not manual):
                 reason = "资源类型待核对"
-            elif row.warnings and key == "dc":
+            elif row.warnings and key == "dc" and not manual:
                 reason = "分卷待核对"
             elif feed:
                 if (
@@ -443,7 +479,7 @@ class Hub:
                     reason = "集号冲突"
                 else:
                     reason = check_anime(site, row, secret, receipts)
-            elif row.free is not True:
+            elif row.free is not True and not manual:
                 reason = "目前仅允许已确认免费的版本"
             if not re.fullmatch("[a-fA-F0-9]{40}", str(row.digest or "")):
                 row.digest = ""
@@ -453,6 +489,7 @@ class Hub:
                 (
                     dict(
                         work=kind + ":" + binding,
+                        onceOnly=once,
                         title=row.extra or row.title,
                         release=row.title,
                         episodes=eps,
@@ -479,6 +516,13 @@ class Hub:
         ), more
 
     def prepare(self, rows, s, item, automatic=False):
+        if automatic and (
+            item.get("free") is not True
+            or item["spec"].get("_manual")
+            or item.get("onceOnly")
+            or item["spec"]["kind"] in ("music", "private")
+        ):
+            raise Problem("此资源仅支持单次下载")
         if item["reason"]:
             raise Problem(item["reason"])
         if s["adapter"] == "sample":
@@ -513,22 +557,20 @@ class Hub:
         key = s["id"]
         client = self.catalog(rows)
 
+        manual_feed = bool(spec.get("_manual") and rss_search.follow_feed(s))
+
         def check(detail):
-            if feed:
+            if feed or manual_feed:
                 return
             if key == "cola":
                 check_cola(detail, item)
                 return
             if detail.get("download_allowed") is False:
                 raise Problem("下载授权已变化")
-            if (
-                s["adapter"] == "nexusphp"
-                and nexus_cost(
-                    (detail.get("promotion_info") or {}).get("down_multiplier")
-                )
-                != "免费"
-            ):
-                raise Problem("免费状态变化")
+            if s["adapter"] == "nexusphp" and nexus_cost(
+                (detail.get("promotion_info") or {}).get("down_multiplier")
+            ) != expected_cost(item):
+                raise Problem("计费状态变化")
             if automatic and detail.get("hr") != 0:
                 raise Problem("保种状态未确认")
 
@@ -539,14 +581,68 @@ class Hub:
         report, raw = client.read(
             key,
             lambda: fetch_manifest(
-                client, key, self.secret(s), row, spec["season"], before_download=check
+                client,
+                key,
+                self.secret(s),
+                row,
+                spec["season"],
+                before_download=check,
+                **({"manual_feed": True} if manual_feed else {}),
             ),
         )
         verify_trackers(raw, key, client.registry.sites)
         report["protection"] = protection(key, report["hr"], client.registry)
-        eps = set(item["episodes"]) if spec["kind"] != "movie" else set()
+        eps = set(item["episodes"]) if spec["kind"] in ("tv", "anime") else set()
         if report["hr"] != row.hr or not report["matched"]:
             raise Problem("保种状态变化或缺少 Hash")
+        if (
+            (item.get("onceOnly") and item["episodes"] == [0])
+            or spec["kind"] in ("music", "private", "movie")
+            and (report["count"] > 1 or spec["kind"] != "movie")
+        ):
+            media = {"music": {"音频"}, "private": {"音频", "视频"}}.get(
+                spec["kind"], {"视频"}
+            )
+            files = report["files"]
+            if not any(f["role"] in media and f["size"] for f in files):
+                raise Problem("未找到可识别的媒体文件")
+            for f in files:
+                if f["role"] not in media and not (
+                    f["role"] == "辅助"
+                    and f["path"]
+                    .lower()
+                    .endswith(
+                        (
+                            ".cue",
+                            ".log",
+                            ".txt",
+                            ".jpg",
+                            ".jpeg",
+                            ".png",
+                            ".nfo",
+                            ".md5",
+                            ".srt",
+                            ".ass",
+                            ".lrc",
+                            ".m3u",
+                            ".m3u8",
+                            ".sfv",
+                        )
+                    )
+                ):
+                    raise Problem("整包包含无法核验的文件")
+            if not report["single_file"]:
+                self.qb.login()
+                if self.qb.version < (5, 0):
+                    raise Problem("带目录的资源需要 qBittorrent 5 或以上版本")
+            return {
+                **item,
+                "bundle": [[f["path"], f["size"]] for f in files],
+                "hash": report["hash"],
+                "size": report["size"],
+                "client": self.client,
+                "rule": report["protection"]["rule"],
+            }, raw
         if report["count"] > 1:
             layout = packs.shape(report, item, s, spec["season"])
             self.qb.login()
@@ -562,7 +658,7 @@ class Hub:
                 "rule": report["protection"]["rule"],
             }, raw
         issue = check_files(report, spec["kind"], eps, eps)
-        if issue or (spec["kind"] != "movie" and len(eps) != 1):
+        if issue or (spec["kind"] in ("tv", "anime") and len(eps) != 1):
             raise Problem(issue or "仅交付可核对 Hash 的单文件正片")
         # qB 5 is explicitly sent NoSubfolder. A one-entry files list
         # therefore lands under the verified leaf name, not info.name.
@@ -600,7 +696,7 @@ class Hub:
             match["size"] and match["size"] != item["size"]
         ):
             raise Problem("文件发生变化，请重新核验")
-        if feed:
+        if feed or (spec.get("_manual") and rss_search.follow_feed(s)):
             return
         if s["adapter"] == "nexusphp":
             self.detail(rows, s, item)
@@ -636,7 +732,7 @@ class Hub:
             or detail.get("hr") != item["hr"]
             or detail.get("download_allowed") is False
             or nexus_cost((detail.get("promotion_info") or {}).get("down_multiplier"))
-            != "免费"
+            != expected_cost(item)
         ):
             raise Problem("详情、计费或保种条件发生变化，请重新核验")
 
@@ -654,6 +750,23 @@ class Hub:
         if row.get("save_path", "").rstrip("/") != proof["path"]:
             return None
         files = self.qb.files(op["hash"])
+        if proof.get("bundle"):
+            expected = proof["bundle"]
+            if len(files) != len(expected):
+                return None
+            done = 0
+            for i, (f, (path, size)) in enumerate(zip(files, expected)):
+                progress = f.get("progress")
+                if (
+                    f.get("index") != i
+                    or f.get("name") != path
+                    or f.get("size") != size
+                    or type(progress) not in (float, int)
+                    or not 0 <= progress <= 1
+                ):
+                    return None
+                done += size * progress
+            return row, done / proof["size"]
         if (
             len(files) != 1
             or files[0].get("index") != 0

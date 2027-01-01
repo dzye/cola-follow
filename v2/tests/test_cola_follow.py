@@ -26,7 +26,7 @@ class Native(unittest.TestCase):
         )
         with patch.object(hub, "secret", return_value="configured"):
             data = sites.capabilities(site, hub)
-            self.assertEqual(data["supportedKinds"], ["tv", "anime"])
+            self.assertEqual(data["supportedKinds"], ["tv", "anime", "movie"])
             self.assertTrue(data["follow"])
             other = dict(site, id="other", adapter="nexusphp", follow=False)
             data = sites.capabilities(other, hub)

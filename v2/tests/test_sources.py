@@ -413,6 +413,139 @@ class Migration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 409, r.text)
             self.assertEqual((self.downloads, self.adds), (1, 0))
 
+    async def test_search_types_configurable(self):
+        self.connectors()
+        async with base.service(self.root, hub=self.hub) as c:
+            await self.admin(c)
+            payload = dict(config("lemon"), domain="lemonhd.net", category=0)
+            r = await c.post("admin/sites", json=payload)
+            self.assertEqual(r.status_code, 201, r.text)
+            path = "admin/sites/lemon"
+            detail = (await c.get(path)).json()
+            self.assertIn("movie", detail["availableKinds"])
+            policy = dict(label="Lemon", priority=5)
+            for bad in [["private"], ["movie", "movie"]]:
+                r = await c.patch(
+                    path, json=dict(policy, searchKinds=bad), headers={"If-Match": "1"}
+                )
+                self.assertEqual(r.status_code, 422, r.text)
+            for rev, kinds in enumerate([["tv"], ["movie", "anime"], []], 1):
+                r = await c.patch(
+                    path,
+                    json=dict(policy, searchKinds=kinds),
+                    headers={"If-Match": str(rev)},
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                site = next(
+                    x
+                    for x in (await c.get("sources")).json()["items"]
+                    if x["id"] == "lemon"
+                )
+                self.assertEqual(set(site["supportedKinds"]), set(kinds))
+                self.assertEqual(site["followKinds"], ["tv", "anime"])
+                if "movie" not in kinds:
+                    res = await c.post(
+                        "searches",
+                        json=dict(
+                            query="Harbor",
+                            kind="movie",
+                            sites=["lemon"],
+                            revisions={"lemon": rev + 1},
+                        ),
+                    )
+                    self.assertEqual(res.status_code, 403, res.text)
+
+    async def test_metered_once_only(self):
+        self.connectors()
+        self.free = False
+        async with base.service(self.root, hub=self.hub) as c:
+            await self.setup_sites(c)
+            r = await c.post(
+                "searches",
+                json=dict(
+                    query="Harbor",
+                    sites=["blue"],
+                    revisions={"blue": 1},
+                    freeOnly=False,
+                ),
+            )
+            item = r.json()["items"][0]
+            self.assertEqual(item["cost"], "正常计费")
+            body = await self.verify(c, item)
+            for path, code in [("subscriptions", 422), ("deliveries", 200)]:
+                r = await c.post(
+                    "me/" + path,
+                    json=body,
+                    headers={"Idempotency-Key": "metered-test-01"},
+                )
+                self.assertEqual(r.status_code, code, r.text)
+            self.assertEqual(self.adds, 1)
+
+    async def test_manual_audio_bundle(self):
+        self.connectors()
+        self.movie = True
+        self.hub.sites["blue"]["works"] = {}
+        raw = encode(
+            {
+                b"announce": b"https://blue.example.org/announce",
+                b"info": {
+                    b"name": b"Test",
+                    b"files": [
+                        {b"path": [name], b"length": 6}
+                        for name in (b"test.flac", b"test.cue")
+                    ],
+                    b"piece length": 16384,
+                    b"pieces": b"x" * 20,
+                    b"private": 1,
+                },
+            }
+        )
+
+        def response(key, url, headers):
+            data = self.response(key, url, headers)
+            if "/download.php" in url:
+                return raw
+            data = json.loads(data)
+            rows = data["data"]["data"]
+            for row in rows if isinstance(rows, list) else [rows]:
+                row.update(name="Harbor", numfiles=2, hash=torrent_digest(raw))
+            return json.dumps(data).encode()
+
+        Catalogs.get.side_effect = response
+        files = [
+            dict(index=i, name=name, size=6, progress=i)
+            for i, name in enumerate(["test.flac", "test.cue"])
+        ]
+        self.hub.qb.files = lambda _: files
+        with patch("test_sources.torrent", return_value=raw):
+            async with base.service(self.root, hub=self.hub) as c:
+                await self.admin(c)
+                r = await c.post(
+                    "admin/sites", json=dict(config("blue"), kind="music", follow=False)
+                )
+                self.assertEqual(r.status_code, 201, r.text)
+                r = await c.post(
+                    "searches",
+                    json=dict(
+                        query="Harbor",
+                        kind="music",
+                        sites=["blue"],
+                        revisions={"blue": 1},
+                    ),
+                )
+                item = r.json()["items"][0]
+                self.assertFalse(item["reason"])
+                body = await self.verify(c, item)
+                body["episode"] = 0
+                r = await c.post(
+                    "me/deliveries",
+                    json=body,
+                    headers={"Idempotency-Key": "audio-test-01"},
+                )
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(r.json()["state"], "accepted", r.text)
+                self.assertEqual(self.adds, 1)
+
     async def test_movie_once_only(self):
         self.connectors()
         self.movie = True

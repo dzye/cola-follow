@@ -116,6 +116,44 @@ class Feeds(unittest.TestCase):
                         hub.recheck([site], site, prepared)
                     self.assertEqual(get.call_count, 5)
 
+    def test_manual_tv_feed(self):
+        for key in SOURCES:
+            with self.subTest(key=key):
+                site, xml, raw, _ = fixture(key)
+                cats = SOURCES[key][3]
+                xml = xml.replace(
+                    b"cat=" + str(cats["anime"]).encode(),
+                    b"cat=" + str(cats["tv"]).encode(),
+                ).replace(b'category" value="5070"', b'category" value="5000"')
+                site["follow"] = False
+                hub = Hub(
+                    sites={
+                        key: dict(
+                            token=TOKEN, domain=site["domain"], adapter=site["adapter"]
+                        )
+                    }
+                )
+                hub.qb = object()
+                spec = dict(
+                    query="Harbor",
+                    quality="",
+                    kind="tv",
+                    season=1,
+                    freeOnly=False,
+                    page=1,
+                    _manual=True,
+                )
+                with patch.object(Catalogs, "get", side_effect=[xml, xml, raw, xml]):
+                    (pair,), _ = hub.lookup([site], spec, site)
+                    hit = dict(pair[0], spec=spec)
+                    self.assertTrue(hit["onceOnly"])
+                    self.assertNotIn(TOKEN, json.dumps(hit))
+                    with self.assertRaises(Problem):
+                        hub.prepare([site], site, hit, automatic=True)
+                    prepared, data = hub.prepare([site], site, hit)
+                    self.assertEqual(data, raw)
+                    hub.recheck([site], site, prepared)
+
     def test_no_assumed_exemption(self):
         page = (
             """<a href="logout.php"></a><h1 id="top">免H&amp;R<font class="free" >免费</font></h1>Hash码: """

@@ -75,7 +75,8 @@ def search(body: Search, req: Request, store: Store):
     spec["query"] = body.query.strip()
     if not normalized(spec["query"]) or not spec["query"].isprintable():
         fail(422, "EMPTY", "请填写有效片名")
-    if body.kind == "movie":
+    spec["_manual"] = True
+    if body.kind not in ("tv", "anime"):
         spec["season"] = 0
     with store.transaction() as db:
         user = actor(db, req)
@@ -205,7 +206,8 @@ def preview(body: Selection, req: Request, store: Store):
         ],
         "follow": bool(
             s["follow"]
-            and item["spec"]["kind"] != "movie"
+            and item["spec"]["kind"] in ("tv", "anime")
+            and not item.get("onceOnly")
             and (
                 s["adapter"] == "sample"
                 or s["adapter"] in ("nexusphp", "colapt")

@@ -132,7 +132,8 @@ with sync_playwright() as pl:
                 if (Math.abs(query.top-sites.top)>1 || Math.abs(query.height-sites.height)>1 ||
                     Math.abs(query.height-select.height)>1 || sites.right >= select.left)
                     problems.push('搜索框和多选未对齐');
-                if (innerWidth>800 && box(finder.querySelector('.criteria')).top !==
+                if (box(finder.querySelector('.criteria')).bottom > query.top) problems.push('类型须在站点之前');
+                if (innerWidth>800 && query.top !==
                     box(finder.querySelector('.filter-actions')).top)
                     problems.push('筛选按钮未与条件同行');
             }

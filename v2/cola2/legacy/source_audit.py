@@ -152,7 +152,9 @@ def authorized_link(site, rid, link, registry=DEFAULT):
     return url
 
 
-def fetch_manifest(client, site, token, row, season, *, before_download=None):
+def fetch_manifest(
+    client, site, token, row, season, *, before_download=None, manual_feed=False
+):
     registry = client.registry
     entry = registry.entries[site]
     feed = before_download is not None and rss_search.follow_feed(entry)
@@ -166,18 +168,23 @@ def fetch_manifest(client, site, token, row, season, *, before_download=None):
     detail = {}
     if feed:
         if (
-            row.kind != "anime"
-            or row.free is not True
-            or type(flag) is not int
-            or flag != 0
+            (
+                not manual_feed
+                and (
+                    row.kind != "anime"
+                    or row.free is not True
+                    or type(flag) is not int
+                    or flag != 0
+                    or type(row.seeds) is not int
+                    or row.seeds <= 0
+                )
+            )
             or not re.fullmatch("[0-9a-fA-F]{40}", expected or "")
             or not row.size
-            or type(row.seeds) is not int
-            or row.seeds <= 0
             or (site == "c411" and rid.lower() != expected.lower())
             or not rss_search.checked_link(entry, rid, token, row.link)
         ):
-            raise Problem("动画取种条件未核实")
+            raise Problem("取种条件未核实")
         before_download({"hr": flag})
         raw = client.get(site, row.link, {})
     elif site == "cola":

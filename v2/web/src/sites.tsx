@@ -3,6 +3,7 @@ import { EditorDialog, Paged } from "./overlays";
 import { useState } from "react";
 import { date, api, useJob, useRead } from "./client";
 import Button from "./sera/button";
+import MultiSelect from "./sera/multiselector";
 import Badge from "./sera/badge";
 import {
   Loading,
@@ -34,6 +35,7 @@ export type Site = {
   delivery: boolean;
   sample: boolean;
   kind: string;
+  availableKinds?: string[];
   supportedKinds?: string[];
   followKinds?: string[];
   rssOnly?: boolean;
@@ -72,6 +74,16 @@ function Edit({
     [protocol, setProtocol] = useState("nexusphp");
   const current =
     site || data.templates.find((t) => t.id + "-" + t.kind === template);
+  const [searchTypes, setSearchTypes] = useState<string[]>();
+  const [extra, setExtra] = useState(site?.extra_categories ?? "");
+  const primary = current?.kind ?? kind;
+  const choices =
+    extra.trim() && current?.adapter === "nexusphp"
+      ? [primary]
+      : (current?.availableKinds ?? [primary]);
+  const effective = (searchTypes ?? current?.supportedKinds ?? choices).filter(
+    (k) => choices.includes(k),
+  );
   const [enabled, enable] = useState(flag(!!site?.enabled)),
     [members, allow] = useState(flag(!!site?.members)),
     [follow, auto] = useState(flag(!!site?.follow));
@@ -107,6 +119,7 @@ function Edit({
           void job.run(async () => {
             const policy = {
               label: v.label.trim(),
+              ...(searchTypes !== undefined ? { searchKinds: effective } : {}),
               priority: Number(v.priority),
               ...(!site?.sample
                 ? {
@@ -145,7 +158,7 @@ function Edit({
       >
         {site ? (
           <small>
-            {site.id} · {site.sample ? "本地样本" : site.domain} ·{" "}
+            {site.id} · {site.sample ? "本地样本" : site.domain} · 主分类{" "}
             {kinds[site.kind]}
           </small>
         ) : (
@@ -155,7 +168,11 @@ function Edit({
               <Picker
                 label="站点模板"
                 value={template}
-                onChange={setTemplate}
+                onChange={(v) => {
+                  setTemplate(v);
+                  setSearchTypes(undefined);
+                  setExtra("");
+                }}
                 items={{
                   custom: "自定义站点",
                   ...Object.fromEntries(
@@ -186,7 +203,7 @@ function Edit({
                   label="公网域名"
                   required
                   placeholder="tracker.example.org"
-                  hint="只填域名。域名、协议和资源类型保存后不能更改。"
+                  hint="只填域名。域名、协议和主分类保存后不能更改。"
                 />
                 <div className="field">
                   协议
@@ -203,7 +220,10 @@ function Edit({
                     label="资源类型"
                     items={kinds}
                     value={kind}
-                    onChange={setKind}
+                    onChange={(value) => {
+                      setKind(value);
+                      setSearchTypes(undefined);
+                    }}
                   />
                 </div>
                 {protocol === "nexusphp" && (
@@ -246,7 +266,8 @@ function Edit({
                 <Field
                   label="附加分类编号"
                   name="extra_categories"
-                  defaultValue={site?.extra_categories}
+                  value={extra}
+                  onChange={(e) => setExtra(e.target.value)}
                   hint={
                     (site?.category ? "主分类 " + site.category + "。" : "") +
                     "同类型的多个编号用英文逗号分隔。"
@@ -271,6 +292,19 @@ function Edit({
             />
           </>
         )}
+        <div className="field site-search-types">
+          找资源 · 搜索类型
+          <MultiSelect
+            aria-label="搜索类型"
+            options={choices.map((k) => ({ value: k, label: kinds[k] }))}
+            value={effective}
+            onValueChange={setSearchTypes}
+            placeholder="不在找资源中显示"
+            searchPlaceholder="选择类型"
+            emptyText="没有匹配的类型"
+          />
+          {!effective.length && <small>此站将从找资源中隐藏。</small>}
+        </div>
         <div className="field">
           状态
           <Picker
@@ -429,7 +463,7 @@ export function Sites() {
               <small>
                 {(s.supportedKinds ?? [s.kind])
                   .map((k) => kinds[k])
-                  .join(" / ")}{" "}
+                  .join(" / ") || "不参与搜索"}{" "}
                 · 优先级 {s.priority} · {s.members ? "全体成员" : "仅管理员"} ·{" "}
                 {s.follow
                   ? s.followKinds?.length === 1 && s.followKinds[0] === "anime"

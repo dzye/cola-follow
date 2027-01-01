@@ -43,6 +43,7 @@ function supports(site: Site, kind: string) {
 type Preview = Omit<Work, "id" | "episodeCount"> & {
   episodes: number[];
   title: string;
+  free: boolean;
   verificationId: string;
   season: number;
   follow: boolean;
@@ -230,8 +231,7 @@ type SourceMode = "global" | "custom";
 function followOptions(sites: Site[], kind: string, sample: boolean) {
   return sites.filter(
     (s) =>
-      supports(s, kind) &&
-      (s.followKinds ?? [kind]).includes(kind) &&
+      (s.followKinds ? s.followKinds.includes(kind) : supports(s, kind)) &&
       s.follow &&
       s.ready &&
       s.sample === sample,
@@ -452,7 +452,8 @@ export function Find() {
           ...(directory === "default"
             ? {}
             : { destination: JSON.parse(directory) }),
-          notify: episode === 0 && movieNotification === "on",
+          notify:
+            kind === "movie" && episode === 0 && movieNotification === "on",
           episode,
           episodes,
           ...plan.values(
@@ -503,6 +504,9 @@ export function Find() {
           <strong>{choice.release}</strong>
           <p className="subtle">{describe(choice)}</p>
           <p>{choice.rule}</p>
+          {!choice.free && (
+            <p>本次下载可能计入站点流量。请确认费用和保种要求。</p>
+          )}
           {!choice.sample && (
             <div className="field">
               {destinations?.items.length && !pending ? (
@@ -600,7 +604,7 @@ export function Find() {
               )}
             </section>
           )}
-          {episode === 0 && !pending && (
+          {kind === "movie" && episode === 0 && !pending && (
             <div className="field top">
               电影完成通知
               <Picker
@@ -644,7 +648,9 @@ export function Find() {
                 onClick={() => submit("deliveries")}
               >
                 {choice.season === 0
-                  ? "确认下载电影"
+                  ? kind === "movie"
+                    ? "确认下载电影"
+                    : "确认下载"
                   : episodes.length > 1
                     ? `仅下载所选 ` + episodes.length + " 集"
                     : episode
@@ -681,99 +687,99 @@ export function Find() {
       )}
       <h1>找资源</h1>
       <div inert={job.busy} className="finder">
-        <div className="finder-query">
-          <Search
-            aria-label="搜索资源"
-            disabled={job.busy}
-            placeholder={
-              kind === "music"
-                ? "输入歌手或专辑"
-                : kind === "private"
-                  ? "输入关键词"
-                  : "输入片名"
-            }
-            value={q}
-            onValueChange={(v) => {
-              query(v);
+        <div className="criteria">
+          <Picker
+            label="类型"
+            items={kinds}
+            value={kind}
+            onChange={(v) => {
+              changeKind(v);
+              setQuality("all");
+              setSeason("1");
+              select(undefined);
               clear();
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) search();
-            }}
           />
-          <SiteSelect
-            key={kind}
-
-            aria-label="站点"
-            value={selected}
-            onValueChange={(v) => {
-              select(v);
-              clear();
-            }}
-            options={sites.map((s) => ({
-              label: s.label + (s.ready ? "" : " · 未配置凭据"),
-              value: s.id,
-              disabled: !s.ready,
-            }))}
-            placeholder="选择站点"
-
-            emptyText={data ? "没有可选站点" : "选择站点"}
-          />
-        </div>
-        <div className="finder-options">
-          <div className="criteria">
+          {["anime", "tv"].includes(kind) && (
             <Picker
-              label="类型"
-              items={kinds}
-              value={kind}
+              label="季"
+              items={Object.fromEntries(
+                Array.from({ length: 99 }, (_, i) => [
+                  i + 1,
+                  "第 " + (i + 1) + " 季",
+                ]),
+              )}
+              value={season}
               onChange={(v) => {
-                changeKind(v);
-                setQuality("all");
-                setSeason("1");
-                select(undefined);
+                setSeason(v);
                 clear();
               }}
             />
-            {["anime", "tv"].includes(kind) && (
-              <Picker
-                label="季"
-                items={Object.fromEntries(
-                  Array.from({ length: 99 }, (_, i) => [
-                    i + 1,
-                    "第 " + (i + 1) + " 季",
-                  ]),
-                )}
-                value={season}
-                onChange={(v) => {
-                  setSeason(v);
-                  clear();
-                }}
-              />
-            )}
-            {kind !== "music" && (
-              <Picker
-                label="画质"
-                items={{
-                  all: "全部画质",
-                  "2160p": "2160p",
-                  "1080p": "1080p",
-                  "720p": "720p",
-                }}
-                value={quality}
-                onChange={(v) => {
-                  setQuality(v);
-                  clear();
-                }}
-              />
-            )}
+          )}
+          {kind !== "music" && (
             <Picker
-              label="计费"
-              value={free}
-              items={{ all: "全部费用", free: "只看免费" }}
+              label="画质"
+              items={{
+                all: "全部画质",
+                "2160p": "2160p",
+                "1080p": "1080p",
+                "720p": "720p",
+              }}
+              value={quality}
               onChange={(v) => {
-                cost(v);
+                setQuality(v);
                 clear();
               }}
+            />
+          )}
+          <Picker
+            label="计费"
+            value={free}
+            items={{ all: "全部费用", free: "只看免费" }}
+            onChange={(v) => {
+              cost(v);
+              clear();
+            }}
+          />
+        </div>
+        <div className="finder-options">
+          <div className="finder-query">
+            <Search
+              aria-label="搜索资源"
+              disabled={job.busy}
+              placeholder={
+                kind === "music"
+                  ? "输入歌手或专辑"
+                  : kind === "private"
+                    ? "输入关键词"
+                    : "输入片名"
+              }
+              value={q}
+              onValueChange={(v) => {
+                query(v);
+                clear();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) search();
+              }}
+            />
+            <SiteSelect
+              key={kind}
+
+              aria-label="站点"
+              value={selected}
+              onValueChange={(v) => {
+                select(v);
+                clear();
+              }}
+              options={sites.map((s) => ({
+                label: s.label + (s.ready ? "" : " · 未配置凭据"),
+                value: s.id,
+                disabled: !s.ready,
+              }))}
+              placeholder="选择站点"
+
+              emptyText={data ? "没有可选站点" : "选择站点"}
             />
           </div>
           <div className="line filter-actions">
@@ -842,7 +848,7 @@ export function Find() {
               ? "已提交 " + result.episodes.length + " 集"
               : result.episode
                 ? "第 " + result.episode + " 集"
-                : "电影"}{" "}
+                : "单次下载"}{" "}
             ·{" "}
             {result.state === "accepted"
               ? status(result)
@@ -879,7 +885,7 @@ export function Find() {
                 >
                   {sites.find((s) => s.id === w.site)?.sample
                     ? "选择集数"
-                    : "取种核验"}
+                    : "下载"}
                 </Button>
               )}
             </div>
@@ -1051,7 +1057,7 @@ function Cover({ row }: { row: Row }) {
 function title(row: Pick<Row, "title" | "metadata" | "season">) {
   return (
     (row.metadata?.title || row.title) +
-    (row.season ? " · 第 " + row.season + " 季" : " · 电影")
+    (row.season ? " · 第 " + row.season + " 季" : "")
   );
 }
 function facts(row: Row) {

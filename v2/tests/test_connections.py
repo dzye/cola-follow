@@ -193,7 +193,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
                     )
                     r = await c.post("searches", json=spec)
                     self.assertEqual(r.status_code, 200, r.text)
-                    self.assertIn("仅支持", r.json()["items"][0]["reason"])
+                    self.assertEqual("未授权下载器", r.json()["items"][0]["reason"])
                     self.assertEqual(
                         (
                             await c.post("searches", json=dict(spec, kind="tv"))

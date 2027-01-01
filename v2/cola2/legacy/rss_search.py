@@ -169,7 +169,7 @@ def search(client, site, token, query, kind, page):
             or ids[0] in seen
         ):
             continue
-        # Keep only a validated anime link in memory for the current lookup.
+        # Keep only a validated download link in memory for the current lookup.
         enclosure = item.find("enclosure")
         length = enclosure.get("length", "") if enclosure is not None else ""
         title = (item.findtext("title") or "").strip()
@@ -180,10 +180,8 @@ def search(client, site, token, query, kind, page):
             continue
         guid = (item.findtext("guid") or "").strip().lower()
         link = enclosure.get("url", "") if enclosure is not None else ""
-        valid = (
-            kind == "anime"
-            and re.fullmatch("[a-f0-9]{40}", guid)
-            and checked_link(site, ids[0], token, link)
+        valid = re.fullmatch("[a-f0-9]{40}", guid) and checked_link(
+            site, ids[0], token, link
         )
         # The first bracket is the structured short title from ismalldescr.
         # Do not match arbitrary mentions in the rest of the description.
@@ -255,10 +253,9 @@ def c411(client, token, query, kind, category, page):
         link = enclosure.get("url", "") if enclosure is not None else ""
         digest = (attrs.get("infohash") or "").lower()
         valid = (
-            kind == "anime"
-            and re.fullmatch("[a-f0-9]{40}", digest)
+            re.fullmatch("[a-f0-9]{40}", digest)
             and rid.lower() == digest
-            and torznab_flags(item) == 0
+            and (kind != "anime" or torznab_flags(item) == 0)
         )
         rows.append(
             Candidate(

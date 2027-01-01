@@ -1229,3 +1229,5 @@ main
 .follow-order button { min-height: 44px; }
 
 .series-fields:has(.site-select) { grid-template-columns: minmax(0, 1fr); }
+
+.site-editor > .site-search-types { grid-column: 1 / -1; min-width: 0; }

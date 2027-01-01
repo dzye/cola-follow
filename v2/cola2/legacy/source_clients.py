@@ -31,8 +31,8 @@ def seed_count(release):
 
 LIMIT = 5 * 1024 * 1024
 CATEGORIES = {
-    "bao": {402: "tv", 405: "anime"},
-    "nova": {402: "tv", 405: "anime", 412: "anime"},
+    "bao": {401: "movie", 402: "tv", 405: "anime"},
+    "nova": {401: "movie", 402: "tv", 405: "anime", 412: "anime"},
     "lemon": {
         401: "movie",
         406: "tv",
@@ -402,6 +402,7 @@ class Catalogs:
                         seed_count(x),
                         kind=fixed,
                         link=x.get("download_link") or "",
+                        digest=x.get("info_hash") or x.get("infohash") or "",
                         size=int(x.get("size") or 0),
                         count=int(x.get("num_file") or 0),
                         year=str(x.get("release_year") or ""),
@@ -421,6 +422,7 @@ class Catalogs:
                     seed_count(x),
                     clean(x.get("title")),
                     kind="" if site == "dc" else fixed,
+                    digest=x.get("info_hash") or x.get("infohash") or "",
                     year=str(x.get("year") or ""),
                     size=int(x.get("size") or 0),
                     count=int(x.get("numfiles") or 0),
