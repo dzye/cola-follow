@@ -1222,3 +1222,10 @@ main
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.follow-order { list-style: none; padding: 0; margin: 0; }
+.follow-order li { display: flex; gap: 8px; align-items: center; padding-block: 3px; }
+.follow-order span { flex: 1; overflow-wrap: anywhere; }
+.follow-order button { min-height: 44px; }
+
+.series-fields:has(.site-select) { grid-template-columns: minmax(0, 1fr); }

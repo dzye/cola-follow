@@ -237,6 +237,73 @@ function followOptions(sites: Site[], kind: string, sample: boolean) {
       s.sample === sample,
   );
 }
+function orderedOptions(options: Site[], ids: string[]) {
+  return ids.flatMap((id) => options.filter((site) => site.id === id));
+}
+function OrderedSites({
+  options,
+  selected,
+  select,
+  first,
+  auto = false,
+}: {
+  options: Site[];
+  selected: string[];
+  select: (ids: string[]) => void;
+  first?: string;
+  auto?: boolean;
+}) {
+  function move(i: number, delta: number) {
+    const next = [...selected];
+    next.splice(i + delta, 0, ...next.splice(i, 1));
+    select(next);
+  }
+  return (
+    <>
+      <SiteSelect
+        aria-label="追更站点"
+        requiredSite={first}
+        value={selected}
+        options={options.map((s) => ({ value: s.id, label: s.label }))}
+        onValueChange={select}
+        placeholder={auto ? "自动选站（可多选）" : "选择追更站点"}
+        emptyText="没有匹配的追更站点"
+      />
+      {selected.length > 1 && (
+        <ol className="follow-order" aria-label="追更顺序">
+          {selected.map((id, i) => {
+            const name = options.find((s) => s.id === id)?.label ?? id;
+            return (
+              <li key={id}>
+                <span>
+                  {i + 1}. {name}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={"上移 " + name}
+                  disabled={i === 0}
+                  onClick={() => move(i, -1)}
+                >
+                  上移
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={"下移 " + name}
+                  disabled={i === selected.length - 1}
+                  onClick={() => move(i, 1)}
+                >
+                  下移
+                </Button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </>
+  );
+}
 function FollowScope({
   mode,
   change,
@@ -271,16 +338,12 @@ function FollowScope({
         )
       ) : (
         <div className="field">
-          追更站点（按站点优先级）
-          <SiteSelect
-            aria-label="追更站点"
-            requiredSite={first}
-            value={selected}
-            options={options.map((s) => ({ value: s.id, label: s.label }))}
-            onValueChange={select}
-            placeholder="选择追更站点"
-
-            emptyText="没有匹配的追更站点"
+          追更站点
+          <OrderedSites
+            options={options}
+            selected={selected}
+            select={select}
+            first={first}
           />
           {first && <small>首次下载站点需保留，订阅后可调整。</small>}
         </div>
@@ -419,9 +482,7 @@ export function Find() {
   }
   const eligible = followOptions(sites, kind, !!choice?.sample);
   const multi =
-    range === "global"
-      ? eligible
-      : eligible.filter((s) => custom.includes(s.id));
+    range === "global" ? eligible : orderedOptions(eligible, custom);
   const canSwitch =
     multi.some((s) => s.id === choice?.site && s.handoff) &&
     multi.filter((s) => s.handoff).length >= 2;
@@ -852,8 +913,7 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
   const selected =
     scope === "global"
       ? options.map((s) => s.id)
-      : (selection ??
-        options.filter((s) => row.sources.includes(s.id)).map((s) => s.id));
+      : (selection ?? orderedOptions(options, row.sources).map((s) => s.id));
   const unavailable =
     scope === "custom" &&
     data &&
@@ -886,9 +946,10 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
                   scope === "global"
                     ? undefined
                     : Object.fromEntries(
-                        options
-                          .filter((s) => selected.includes(s.id))
-                          .map((s) => [s.id, s.revision]),
+                        orderedOptions(options, selected).map((s) => [
+                          s.id,
+                          s.revision,
+                        ]),
                       ),
               },
               { "If-Match": String(row.revision) },
@@ -1546,9 +1607,9 @@ function SeriesDialog({
     [mode, setMode] = useState("auto");
   const { data, error } = useRead<{ items: Site[] }>("/sources");
   const sites = followOptions(data?.items || [], kind, false);
-  const [station, setStation] = useState("global");
-  const pinned = sites.find((s) => s.id === station);
-  const invalidStation = station !== "global" && !pinned;
+  const [stations, setStations] = useState<string[]>([]);
+  const pinned = orderedOptions(sites, stations);
+  const invalidStation = stations.length !== pinned.length;
   function cover(m: SeriesHit) {
     return (
       m.poster && (
@@ -1647,8 +1708,12 @@ function SeriesDialog({
             void job.run(async () => {
               await api("/me/series", "POST", {
                 candidate: chosen.candidate,
-                ...(pinned
-                  ? { sources: { [pinned.id]: pinned.revision } }
+                ...(pinned.length
+                  ? {
+                      sources: Object.fromEntries(
+                        pinned.map((s) => [s.id, s.revision]),
+                      ),
+                    }
                   : {}),
                 season: Number(f.season),
                 start: Number(f.start),
@@ -1693,19 +1758,16 @@ function SeriesDialog({
             </div>
             <div className="field">
               追更站点
-              <Picker
-                label="追更站点"
-                value={invalidStation ? "" : station}
-                items={{
-                  global: "自动选站",
-                  ...Object.fromEntries(sites.map((s) => [s.id, s.label])),
-                }}
-                onChange={setStation}
+              <OrderedSites
+                options={sites}
+                selected={stations}
+                select={setStations}
+                auto
               />
               {error ? (
                 <small>{error}</small>
               ) : invalidStation ? (
-                <small>原站点不支持当前类型，请重新选择。</small>
+                <small>部分站点不支持当前类型，请移除或重新选择。</small>
               ) : !data ? (
                 <Loading>正在读取站点…</Loading>
               ) : !sites.length ? (

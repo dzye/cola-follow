@@ -358,6 +358,32 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.new = self.release("green", 9, [2, 3])
         await self.check(0)
 
+    async def test_custom_series_order(self):
+        from cola2.subscriptions import ordered_sites
+
+        with patch.object(
+            self.hub.library, "lookup",
+            return_value=[dict(id=11, type="tv", title="Harbor", original="", date="", poster="")],
+        ):
+            hits = await self.c.post("me/series/search", json={"query": "Harbor"})
+        body = dict(candidate=hits.json()[0]["candidate"], sources={"green": 1, "blue": 1})
+        result = await self.c.post("me/series", json=body)
+        self.assertEqual(result.status_code, 201, result.text)
+        path = "me/subscriptions/" + result.json()["id"]
+        sub = (await self.c.get(path)).json()
+        self.assertEqual(sub["sources"], ["green", "blue"])
+        rows = [{"id": key} for key in ("blue", "other", "green")]
+        self.assertEqual(ordered_sites(rows, sub), [rows[2], rows[0]])
+        self.path = path
+        self.ts = int(time.time())
+        with patch("cola2.subscriptions.releases", return_value=[]) as fetch:
+            await self.check(0)
+            self.assertEqual([call.args[4]["id"] for call in fetch.call_args_list], ["green", "blue"])
+        changed = await self.c.patch(path, headers={"If-Match": str(sub["revision"])},
+            json=dict(start=1, automatic=False, sourceMode="custom", sources={"blue": 1, "green": 1}))
+        self.assertTrue(changed.is_success, changed.text)
+        self.assertEqual((await self.c.get(path)).json()["sources"], ["blue", "green"])
+
     async def test_series_candidate_scope(self):
         with patch.object(
             self.hub.library,

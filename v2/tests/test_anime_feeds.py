@@ -165,7 +165,7 @@ class Pinned(unittest.IsolatedAsyncioTestCase):
             hit = await self.c.post("me/series/search", json=dict(query="Harbor"))
             body = dict(candidate=hit.json()[0]["candidate"], kind="anime")
             for sources, code in [
-                ({"carpt": 1, "blue": 1}, 422),
+                ({"carpt": 1, "unavailable": 1}, 409),
                 ({}, 422),
                 ({"carpt": 2}, 409),
                 ({"carpt": 1}, 201),

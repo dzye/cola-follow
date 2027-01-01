@@ -36,7 +36,7 @@ router = APIRouter()
 class Reservation(Body):
     candidate: str = Field(min_length=20, max_length=128)
     # Omitted for automatic selection. A pinned source must match its displayed revision.
-    sources: dict[str, int] | None = Field(default=None, min_length=1, max_length=1)
+    sources: dict[str, int] | None = Field(default=None, min_length=1, max_length=32)
     kind: Literal["tv", "anime"] = "tv"
     season: int = Field(default=1, ge=1, le=999)
     start: int = Field(default=1, ge=1, le=9999)
@@ -345,6 +345,13 @@ def priorities(gaps):
     return set(ordered if len(ordered) <= 30 else ordered[:29] + ordered[-1:])
 
 
+def ordered_sites(rows, policy):
+    if source_mode(policy) == "global":
+        return rows
+    by_id = {site["id"]: site for site in rows}
+    return [by_id[key] for key in policy["sources"] if key in by_id]
+
+
 def identify(store, hub, sub, policy, cache):
     # Resolve one canonical work across all eligible sites before claiming episodes.
     with store.transaction() as db:
@@ -356,7 +363,7 @@ def identify(store, hub, sub, policy, cache):
     if not keys:
         allowed = follow_sources(rows, u, hub, spec["kind"], False)
         years = set()
-        for site in rows:
+        for site in ordered_sites(rows, policy):
             if site["id"] not in allowed or (
                 source_mode(policy) == "custom"
                 and policy["sources"].get(site["id"]) != site["revision"]
@@ -468,7 +475,7 @@ def scan(store, hub, sink, sub, run_id):
         policy["spec"].update(
             sites=list(policy["sources"]), revisions=policy["sources"]
         )
-    sources = [s for s in rows if s["id"] in policy["sources"]]
+    sources = [s for s in ordered_sites(rows, policy) if s["id"] in policy["sources"]]
     added = linked = failed = 0
     notes = []
     if policy.get("switch") and policy.get("automatic"):

@@ -1,11 +1,11 @@
-# Cola Follow 2.0 · RC8
+# Cola Follow 2.0 · RC9
 
-在「我的订阅 → 添加订阅」中选择作品后，可在「类型」旁直接指定追更站点，也可以保留自动选站。固定站点不可用时不会切换来源。动画新增 RetroToon、BTSCHOOL、CarPT、C411 四个可选来源，沿用免费、无 H&R 和只补缺集的限制。部分站点有保种义务，无法确认豁免时会跳过。
+在「我的订阅 → 添加订阅」中选择作品后，可多选追更站点，用上移、下移调整顺序。只在已选站点中按顺序补缺。创建时留空则自动选站。已有订阅可在设置中修改。动画新增 RetroToon、BTSCHOOL、CarPT、C411 四个可选来源，沿用免费、无 H&R 和只补缺集的限制。部分站点有保种义务，无法确认豁免时会跳过。
 
 本版一并更新列表分页与筛选布局、站点选择、加载反馈、空状态和错误提示。源码、测试与部署说明见 [v2](v2/)。签到接收器支持十一站，C411 仅记录每日访问。配对与本地核验接口见[签到说明](checkin/README.md)。
 
 ```sh
-docker pull mikey9302/cola-follow:2.0.0-rc8
+docker pull mikey9302/cola-follow:2.0.0-rc9
 docker pull mikey9302/cola-follow:checkin-0.3.4
 ```
 

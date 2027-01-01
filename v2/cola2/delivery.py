@@ -594,7 +594,7 @@ def subscribe_rule(db, u, item, body, hub=None):
             requested = body.sources or sources
             if any(available.get(k) != v for k, v in requested.items()):
                 fail(409, "SOURCE", "追更站点不可用或授权已变化，请刷新")
-            sources = {k: v for k, v in available.items() if k in requested}
+            sources = dict(requested)
         else:
             sources = available
         if item["site"] not in sources:
