@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Cola 签到",
-  "version": "0.3.2",
+  "version": "0.3.4",
   "minimum_chrome_version": "122",
   "description": "仅为已配对的飞牛 Cola 同步所选站点登录状态。签到由 NAS 执行。",
   "permissions": [
@@ -17,7 +17,14 @@
     "https://bitporn.eu/*",
     "https://digitalcore.club/*",
     "https://www.lunacd.cc/*",
-    "https://lemonhd.net/*"
+    "https://lemonhd.net/*",
+    "https://pt.btschool.club/*",
+    "http://pt.btschool.club/*",
+    "https://btschool.club/*",
+    "http://btschool.club/*",
+    "https://carpt.net/*",
+    "http://carpt.net/*",
+    "https://c411.org/*"
   ],
   "background": {
     "service_worker": "worker.js"

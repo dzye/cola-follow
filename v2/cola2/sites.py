@@ -8,6 +8,7 @@ from pydantic import Field
 from . import attendance, site_login
 from .common import Body, Store, fail
 from .identity import actor, audit, revision
+from .legacy import rss_search
 from .legacy.clients import Problem
 from .legacy.source_clients import CATEGORIES
 from .legacy.source_registry import ADAPTER, GROUPS, SITES, Registry
@@ -95,6 +96,8 @@ def snapshot(db):
 
 
 def supports(site, kind):
+    if cats := rss_search.categories(site):
+        return kind in cats
     return site["kind"] == kind or (
         (
             (site["id"] == "cola" and site["adapter"] == "colapt")
@@ -117,6 +120,14 @@ def source_mode(policy):
     )
 
 
+def followable(site, kind):
+    if kind not in ("tv", "anime") or not supports(site, kind):
+        return False
+    if rss_search.follow_feed(site):
+        return kind == "anime"
+    return site["adapter"] in ("nexusphp", "colapt", "sample")
+
+
 def follow_sources(rows, user, hub, kind, sample):
     if kind not in ("tv", "anime"):
         return {}
@@ -124,9 +135,8 @@ def follow_sources(rows, user, hub, kind, sample):
         s["id"]: s["revision"]
         for s in rows
         if permit(s, user, True)
-        and supports(s, kind)
+        and followable(s, kind)
         and (s["adapter"] == "sample") == sample
-        and s["adapter"] in ("nexusphp", "colapt", "sample")
         and (sample or hub.secret(s))
     }
 
@@ -147,23 +157,26 @@ def find_site(rows, key):
 def capabilities(s, hub):
     sample = s["adapter"] == "sample"
     ready = sample or bool(hub.secret(s))
+    rss_only = bool(rss_search.categories(s))
     return {
         "id": s["id"],
         "label": s["label"],
         "kind": s["kind"],
         "supportedKinds": [k for k in get_args(Kind) if supports(s, k)],
         "sample": sample,
+        "rssOnly": rss_only,
         "ready": ready,
         "packs": s["packs"],
         "handoff": bool(s["handoff"]),
         "delivery": bool(
-            sample or ready and hub.qb and s["kind"] not in ("music", "private")
+            sample
+            or ready
+            and hub.qb
+            and not rss_only
+            and s["kind"] not in ("music", "private")
         ),
-        "follow": bool(
-            s["follow"]
-            and s["adapter"] in ("sample", "nexusphp", "colapt")
-            and s["kind"] != "movie"
-        ),
+        "followKinds": [k for k in ("tv", "anime") if followable(s, k)],
+        "follow": bool(s["follow"] and any(followable(s, k) for k in ("tv", "anime"))),
         "revision": s["revision"],
     }
 
@@ -205,7 +218,14 @@ def list_sites(req: Request, store: Store):
             item.update(
                 {
                     k: source[k]
-                    for k in ("supportedKinds", "sample", "ready", "delivery", "follow")
+                    for k in (
+                        "supportedKinds",
+                        "followKinds",
+                        "sample",
+                        "ready",
+                        "delivery",
+                        "follow",
+                    )
                 }
             )
             session = site_login.session_view(site, sessions, bool(receiver.path))
@@ -231,6 +251,18 @@ def site_templates(req: Request, store: Store):
             for k, v in SITES.items()
             if k in GROUPS[kind]
         ]
+        templates.extend(
+            dict(
+                id=key,
+                label=label,
+                domain=domain,
+                adapter=adapter,
+                kind="tv",
+                category=cats["tv"] if adapter == "nexusphp" else 0,
+                rssOnly=True,
+            )
+            for key, (label, domain, adapter, cats) in rss_search.SOURCES.items()
+        )
         return templates
 
 
@@ -241,10 +273,23 @@ def site_detail(key: str, req: Request, store: Store):
         site = find_site(snapshot(db), key)
         if not site:
             fail(404, "NOT_FOUND", "站点不存在")
-        return dict(site, sample=site["adapter"] == "sample")
+        return dict(
+            site,
+            sample=site["adapter"] == "sample",
+            rssOnly=bool(rss_search.categories(site)),
+        )
 
 
 def validate_site(rows, s):
+    if cats := rss_search.categories(s):
+        if (
+            s["kind"] != "tv"
+            or s["category"] != (cats["tv"] if s["adapter"] == "nexusphp" else 0)
+            or s.get("extra_categories")
+        ):
+            fail(422, "CATEGORY", "请使用本站 RSS 模板，分类由站点自动匹配")
+        if s["handoff"] or s["packs"] != "off":
+            fail(422, "RSS_ONLY", "本站 RSS 追更只支持动画单集，不支持合集或换源")
     if not s["label"].strip() or not s["label"].isprintable():
         fail(422, "LABEL", "请填写有效站名")
     if any(

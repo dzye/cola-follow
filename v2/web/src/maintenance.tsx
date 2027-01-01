@@ -3,19 +3,30 @@ import { useState, useEffect } from "react";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
 import Tabs from "./sera/tabs";
-import { MultiSelect } from "./sera/multiselector";
 import { api, date, useJob, useRead } from "./client";
-import { Remote, Field, Message, Pager, Picker, fields } from "./ui";
+import {
+  Loading,
+  EmptyState,
+  SiteSelect,
+  Remote,
+  Field,
+  Message,
+  Pager,
+  Picker,
+  fields,
+} from "./ui";
 import { kinds, type Site } from "./sites";
 import "./maintenance.css";
 
 const stamp = (v?: number) => (v ? date(v) : "—");
 function Title({
   name,
+  loading,
   kind,
   refresh,
 }: {
   name: string;
+  loading: boolean;
   kind: string;
   refresh: () => void;
 }) {
@@ -35,7 +46,7 @@ function Title({
             执行记录
           </a>
         </Button>
-        <Button variant="outline" onClick={refresh}>
+        <Button variant="outline" loading={loading} onClick={refresh}>
           刷新
         </Button>
       </div>
@@ -134,6 +145,9 @@ function CreateWatch({
     [sub, setSub] = useState("manual");
   const standalone = ["movie", "music", "private"].includes(kind);
   const special = ["music", "private"].includes(kind);
+  const choices = (src.data?.items ?? []).filter(
+    (s) => s.ready && ((!special && s.sample) || s.kind === kind),
+  );
   const season = data.subscriptions.find((s) => s.id === sub)?.season;
   return (
     <EditorDialog title="新建监听" close={cancel} busy={job.busy} wide>
@@ -180,6 +194,7 @@ function CreateWatch({
             value={kind}
             onChange={(v) => {
               setKind(v);
+              setVerify("no");
               setQuality("any");
               select([]);
               setSub("manual");
@@ -250,19 +265,25 @@ function CreateWatch({
         <div className="mgrid">
           <div className="field mwide">
             监听站点
-            <MultiSelect
-              aria-label="监听站点"
-              placeholder="选择站点"
-              searchPlaceholder="查找站点"
-              emptyText="没有可用站点"
-              options={options(
-                (src.data?.items || []).filter(
-                  (s) => s.ready && ((!special && s.sample) || s.kind === kind),
-                ),
-              )}
-              value={sites}
-              onValueChange={select}
-            />
+            {src.loading ? (
+              <Loading>正在读取站点…</Loading>
+            ) : (
+              <SiteSelect
+                aria-label="监听站点"
+                placeholder="选择站点"
+                emptyText="没有可用站点"
+                options={choices.map((s) => ({
+                  value: s.id,
+                  label: s.label + (!special && s.rssOnly ? " · 仅搜索" : ""),
+                  disabled: !special && verify === "yes" && s.rssOnly,
+                }))}
+                value={sites}
+                onValueChange={select}
+              />
+            )}
+            {!special && verify === "yes" && choices.some((s) => s.rssOnly) && (
+              <small>已排除仅支持搜索的站点。</small>
+            )}
           </div>
           <Choice
             label="检查顺序"
@@ -282,7 +303,15 @@ function CreateWatch({
               label="核验方式"
               items={{ no: "仅搜索", yes: "取种核验文件" }}
               value={verify}
-              onChange={setVerify}
+              onChange={(v) => {
+                setVerify(v);
+                if (v === "yes")
+                  select(
+                    sites.filter((id) =>
+                      choices.some((s) => s.id === id && !s.rssOnly),
+                    ),
+                  );
+              }}
             />
           )}
         </div>
@@ -307,14 +336,15 @@ function CreateWatch({
   );
 }
 export function Watches() {
-  const { data, error, refresh } = useRead<WatchesData>("/me/watches"),
+  const { data, error, refresh, loading, poll } =
+      useRead<WatchesData>("/me/watches"),
     job = useJob();
   const [show, set] = useState(false),
     [removing, remove] = useState(""),
     [selected, inspect] = useState("");
   useEffect(() => {
     if (!data?.items.some((w) => w.enabled && (!w.checked || w.queued))) return;
-    const t = setInterval(refresh, 3000);
+    const t = setInterval(poll, 3000);
     return () => clearInterval(t);
   }, [data]);
   function act(w: Watch, a: string) {
@@ -328,7 +358,7 @@ export function Watches() {
   }
   return (
     <section className="maintenance tc">
-      <Title name="资源监听" kind="watch" refresh={refresh} />
+      <Title loading={loading} name="资源监听" kind="watch" refresh={refresh} />
       <Message text={error || job.error} />
       {data ? (
         <>
@@ -352,7 +382,9 @@ export function Watches() {
               )}
             </Remote>
           )}
-          {!show && !data.items.length && <p className="empty">暂无监听规则</p>}
+          {!show && !data.items.length && (
+            <EmptyState loading={loading}>暂无监听规则</EmptyState>
+          )}
           <Paged>
             {data.items.map((w) => (
               <div className="row" key={w.id}>
@@ -462,7 +494,7 @@ export function Watches() {
           </Paged>
         </>
       ) : (
-        !error && "正在读取监听…"
+        !error && <Loading>正在读取监听…</Loading>
       )}
     </section>
   );
@@ -828,13 +860,13 @@ function FileControls({
   );
 }
 export function Cleanup() {
-  const { data, error, refresh } = useRead<{
+  const { data, error, refresh, loading, poll } = useRead<{
     items: FileSummary[];
     rules: Rule[];
   }>("/me/cleanup");
   useEffect(() => {
     if (!data?.items.some((i) => i.pending)) return;
-    const t = setInterval(refresh, 10000);
+    const t = setInterval(poll, 10000);
     return () => clearInterval(t);
   }, [data]);
   function list(pin: boolean) {
@@ -846,12 +878,19 @@ export function Cleanup() {
         ))}
       </Paged>
     ) : (
-      <p className="empty">{pin ? "暂无永久保留的文件" : "暂无待清理文件"}</p>
+      <EmptyState loading={loading}>
+        {pin ? "暂无永久保留的文件" : "暂无待清理文件"}
+      </EmptyState>
     );
   }
   return (
     <section className="maintenance tc">
-      <Title name="文件清理" kind="cleanup" refresh={refresh} />
+      <Title
+        loading={loading}
+        name="文件清理"
+        kind="cleanup"
+        refresh={refresh}
+      />
       <Message text={error} />
       {data ? (
         <Tabs
@@ -874,13 +913,15 @@ export function Cleanup() {
                   ))}
                 </Paged>
               ) : (
-                <p className="empty">暂无订阅，可先在「找资源」订阅剧集。</p>
+                <EmptyState loading={loading}>
+                  暂无订阅，可先在「找资源」订阅剧集。
+                </EmptyState>
               ),
             },
           ]}
         />
       ) : (
-        !error && "正在读取文件…"
+        !error && <Loading>正在读取文件…</Loading>
       )}
     </section>
   );
@@ -968,6 +1009,34 @@ function RefillForm({
         });
       }}
     >
+      <div className="settings-bar">
+        <small>
+          独立目录 · {d.directory || "未配置"}
+          {!d.ready ? " · 需在 v2 连接文件中授权独立下载器和挂载。" : ""}
+        </small>
+        <div className="line">
+          <Button
+            disabled={job.busy || (p.enabled && (!d.ready || !p.sites.length))}
+          >
+            {confirm ? "确认启用补种" : "保存策略"}
+          </Button>
+          {confirm && (
+            <Button type="button" variant="ghost" onClick={() => ask(false)}>
+              取消
+            </Button>
+          )}
+        </div>
+      </div>
+      {confirm && (
+        <p className="mwarn">
+          将向 {p.sites.join("、") || "未选站点"}{" "}
+          提交独立下载，消耗流量和磁盘空间。
+          {p.free !== "only" && "可能产生费用。"}
+          {p.hr !== "exclude" && "可能承担保种义务。"}保留天数大于 0
+          时，符合条件的到期文件会被永久删除。
+        </p>
+      )}
+      <Message text={job.error} />
       <div className="mgrid">
         <Choice
           label="自动补种"
@@ -977,12 +1046,12 @@ function RefillForm({
         />
         <div className="field mwide">
           授权站点
-          <MultiSelect
+          <SiteSelect
             aria-label="授权站点"
             options={options(d.sites)}
             placeholder="选择允许补种的站点"
             emptyText="暂无已绑定的兼容站点"
-            searchPlaceholder="查找站点"
+
             value={p.sites}
             onValueChange={(sites) => update({ sites })}
           />
@@ -1026,37 +1095,16 @@ function RefillForm({
           onChange={(hr) => update({ hr })}
         />
       </div>
-      <small>
-        独立目录 · {d.directory || "未配置"}
-        {!d.ready ? " · 需在 v2 连接文件中授权独立下载器和挂载。" : ""}
-      </small>
-      {confirm && (
-        <p className="mwarn">
-          将向 {p.sites.join("、") || "未选站点"}{" "}
-          提交独立下载，消耗流量和磁盘空间。
-          {p.free !== "only" && "可能产生费用。"}
-          {p.hr !== "exclude" && "可能承担保种义务。"}保留天数大于 0
-          时，符合条件的到期文件会被永久删除。
-        </p>
-      )}
-      <Message text={job.error} />
-      <div className="line">
-        <Button
-          disabled={job.busy || (p.enabled && (!d.ready || !p.sites.length))}
-        >
-          {confirm ? "确认启用补种" : "保存策略"}
-        </Button>
-        {confirm && (
-          <Button type="button" variant="ghost" onClick={() => ask(false)}>
-            取消
-          </Button>
-        )}
-      </div>
     </form>
   );
 }
 export function Refill() {
-  const { data: d, error, refresh } = useRead<RefillData>("/admin/refill"),
+  const {
+      data: d,
+      error,
+      refresh,
+      loading,
+    } = useRead<RefillData>("/admin/refill"),
     job = useJob();
   const [version, reload] = useState(0);
   const [stats, set] = useState<{
@@ -1070,6 +1118,7 @@ export function Refill() {
   return (
     <section className="maintenance tc">
       <Title
+        loading={loading}
         name="自动补种"
         kind="refill"
         refresh={() => {
@@ -1102,16 +1151,21 @@ export function Refill() {
               <Button
                 variant="outline"
                 disabled={job.busy}
+                loading={job.action === "inspect"}
                 onClick={() =>
-                  void job.run(async () =>
-                    set(await api("/admin/protection/inspect", "POST")),
-                  )
+                  void job.run(async () => {
+                    set(undefined);
+                    set(await api("/admin/protection/inspect", "POST"));
+                  }, "inspect")
                 }
               >
                 刷新做种统计
               </Button>
             </div>
           </div>
+          {stats && !stats.items.length && (
+            <EmptyState compact>暂无做种统计</EmptyState>
+          )}
           {stats?.items.map((s) => (
             <div key={s.label} className="row">
               <strong>{s.label}</strong>
@@ -1173,7 +1227,7 @@ export function Refill() {
                           ))}
                         </Paged>
                       ) : (
-                        <p className="empty">暂无补种记录</p>
+                        <EmptyState>暂无补种记录</EmptyState>
                       )
                     }
                   </Remote>
@@ -1183,7 +1237,7 @@ export function Refill() {
           />
         </>
       ) : (
-        !error && "正在读取策略…"
+        !error && <Loading>正在读取策略…</Loading>
       )}
     </section>
   );
@@ -1331,7 +1385,7 @@ function ReclaimRow({
               </Button>
             </>
           ) : (
-            <Button variant="outline" disabled={job.busy} onClick={inspect}>
+            <Button variant="outline" loading={job.busy} onClick={inspect}>
               {job.busy ? "正在核验文件…" : "安全检查"}
             </Button>
           )}
@@ -1341,7 +1395,7 @@ function ReclaimRow({
   );
 }
 export function Reclaim() {
-  const { data, error, refresh } = useRead<{
+  const { data, error, refresh, loading } = useRead<{
     items: UnusedDownload[];
     minimum: number;
     checked: number;
@@ -1362,15 +1416,22 @@ export function Reclaim() {
   }
   return (
     <>
-      <Title name="共享资源回收" kind="reclaim" refresh={() => finish("")} />
+      <Title
+        loading={loading}
+        name="共享资源回收"
+        kind="reclaim"
+        refresh={() => finish("")}
+      />
       <Message text={error} />
       {message && <p role="status">{message}</p>}
-      {!data && !error && <p className="empty">正在核对占用和做种状态…</p>}
-      {data && !all.length && <p className="empty">暂无无人使用的下载资源</p>}
+      {loading && !all.length && <Loading>正在核对占用和做种状态…</Loading>}
+      {!loading && data && !all.length && (
+        <EmptyState>暂无无人使用的下载资源</EmptyState>
+      )}
       {data && !!all.length && (
         <div className="maintenance">
-          <div className="line">
-            <div className="w-full sm:w-48">
+          <div className="line list-filter">
+            <div className="filter-picker">
               <Picker
                 label="回收状态"
                 items={{
@@ -1385,22 +1446,28 @@ export function Reclaim() {
                 }}
               />
             </div>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                choose("all");
-                go(1);
-              }}
-            >
-              重置
-            </Button>
             <small>
               无人使用 {all.length} 份 · 已核实占用 {disk(amount)}
               {unknown ? " · 另有 " + unknown + " 份待核对" : ""} · 做种下限{" "}
               {data.minimum} 个
             </small>
+            <div className="line filter-actions">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  choose("all");
+                  go(1);
+                }}
+              >
+                重置
+              </Button>
+            </div>
           </div>
-          {!rows.length && <p className="empty">没有符合条件的资源</p>}
+          {!rows.length && (
+            <EmptyState loading={loading} kind="filtered">
+              没有符合条件的资源
+            </EmptyState>
+          )}
           {rows.slice((n - 1) * 10, n * 10).map((item) => (
             <ReclaimRow
               key={item.id + ":" + data.checked}

@@ -11,9 +11,17 @@ import {
 } from "./sera/dropdown";
 import Search from "./sera/search";
 import Badge from "./sera/badge";
-import { MultiSelect } from "./sera/multiselector";
 import { api, useRead, useJob, date, percent, type Page } from "./client";
-import { Message, Picker, Pager, Field, fields } from "./ui";
+import {
+  Loading,
+  EmptyState,
+  SiteSelect,
+  Message,
+  Picker,
+  Pager,
+  Field,
+  fields,
+} from "./ui";
 import { kinds, type Site } from "./sites";
 
 type Work = {
@@ -25,7 +33,7 @@ type Work = {
   hr: number | null;
   quality: string;
   cost: string;
-  seeds: number;
+  seeds: number | null;
   size: number;
   site: string;
 };
@@ -157,7 +165,7 @@ function describe(w: Work | Preview) {
     w.quality,
     w.cost,
     w.hr === 1 ? "有保种标记" : w.hr === null ? "保种状态未知" : "",
-    w.seeds + " 人做种",
+    w.seeds === null ? "做种人数未知" : w.seeds + " 人做种",
     w.size ? (w.size / 1024 ** 3).toFixed(2) + " GB" : "",
   ]
     .filter(Boolean)
@@ -221,7 +229,12 @@ function volume(n: number) {
 type SourceMode = "global" | "custom";
 function followOptions(sites: Site[], kind: string, sample: boolean) {
   return sites.filter(
-    (s) => supports(s, kind) && s.follow && s.ready && s.sample === sample,
+    (s) =>
+      supports(s, kind) &&
+      (s.followKinds ?? [kind]).includes(kind) &&
+      s.follow &&
+      s.ready &&
+      s.sample === sample,
   );
 }
 function FollowScope({
@@ -259,16 +272,14 @@ function FollowScope({
       ) : (
         <div className="field">
           追更站点（按站点优先级）
-          <MultiSelect
+          <SiteSelect
             aria-label="追更站点"
-            disabled={!options.length}
+            requiredSite={first}
             value={selected}
             options={options.map((s) => ({ value: s.id, label: s.label }))}
-            onValueChange={(v) =>
-              select(first && !v.includes(first) ? [first, ...v] : v)
-            }
+            onValueChange={select}
             placeholder="选择追更站点"
-            searchPlaceholder="查找站点"
+
             emptyText="没有匹配的追更站点"
           />
           {first && <small>首次下载站点需保留，订阅后可调整。</small>}
@@ -310,7 +321,8 @@ export function Find() {
       .filter((s) => s.sample && s.ready)
       .slice(0, 1)
       .map((s) => s.id);
-  const targets = sites.filter((s) => selected.includes(s.id));
+  const targets = sites.filter((s) => s.ready && selected.includes(s.id));
+  const searching = job.action === "search";
   const [movieNotification, toggleNotification] = useState("off");
   function clear() {
     toggleNotification("off");
@@ -327,19 +339,23 @@ export function Find() {
     clear();
     if (only) select([only]);
     number(p);
-    void job.run(async () =>
-      set(
-        await api<Results>("/searches", "POST", {
-          query: q,
-          kind,
-          season: Number(season),
-          quality: quality === "all" ? "" : quality,
-          freeOnly: free === "free",
-          page: p,
-          sites: only ? [only] : selected,
-          revisions: Object.fromEntries(targets.map((s) => [s.id, s.revision])),
-        }),
-      ),
+    void job.run(
+      async () =>
+        set(
+          await api<Results>("/searches", "POST", {
+            query: q,
+            kind,
+            season: Number(season),
+            quality: quality === "all" ? "" : quality,
+            freeOnly: free === "free",
+            page: p,
+            sites: only ? [only] : targets.map((s) => s.id),
+            revisions: Object.fromEntries(
+              targets.map((s) => [s.id, s.revision]),
+            ),
+          }),
+        ),
+      "search",
     );
   }
   function verify(w: Work) {
@@ -604,85 +620,29 @@ export function Find() {
       )}
       <h1>找资源</h1>
       <div inert={job.busy} className="finder">
-        <Search
-          aria-label="搜索资源"
-          disabled={job.busy}
-          placeholder={
-            kind === "music"
-              ? "输入歌手或专辑"
-              : kind === "private"
-                ? "输入关键词"
-                : "输入片名"
-          }
-          value={q}
-          onValueChange={(v) => {
-            query(v);
-            clear();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) search();
-          }}
-        />
-        <div className="criteria top">
-          <Picker
-            label="类型"
-            items={kinds}
-            value={kind}
-            onChange={(v) => {
-              changeKind(v);
-              setQuality("all");
-              setSeason("1");
-              select(undefined);
+        <div className="finder-query">
+          <Search
+            aria-label="搜索资源"
+            disabled={job.busy}
+            placeholder={
+              kind === "music"
+                ? "输入歌手或专辑"
+                : kind === "private"
+                  ? "输入关键词"
+                  : "输入片名"
+            }
+            value={q}
+            onValueChange={(v) => {
+              query(v);
               clear();
             }}
-          />
-          {["anime", "tv"].includes(kind) && (
-            <Picker
-              label="季"
-              items={Object.fromEntries(
-                Array.from({ length: 99 }, (_, i) => [
-                  i + 1,
-                  "第 " + (i + 1) + " 季",
-                ]),
-              )}
-              value={season}
-              onChange={(v) => {
-                setSeason(v);
-                clear();
-              }}
-            />
-          )}
-          {kind !== "music" && (
-            <Picker
-              label="画质"
-              items={{
-                all: "全部画质",
-                "2160p": "2160p",
-                "1080p": "1080p",
-                "720p": "720p",
-              }}
-              value={quality}
-              onChange={(v) => {
-                setQuality(v);
-                clear();
-              }}
-            />
-          )}
-          <Picker
-            label="计费"
-            value={free}
-            items={{ all: "全部费用", free: "只看免费" }}
-            onChange={(v) => {
-              cost(v);
-              clear();
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) search();
             }}
           />
-        </div>
-        <div className="field top">
-          {kinds[kind]}搜索站点{data && "（" + sites.length + " 个）"}
-          <MultiSelect
+          <SiteSelect
             key={kind}
-            disabled={!sites.length}
+
             aria-label="站点"
             value={selected}
             onValueChange={(v) => {
@@ -695,44 +655,124 @@ export function Find() {
               disabled: !s.ready,
             }))}
             placeholder="选择站点"
-            searchPlaceholder="添加站点"
-            emptyText="没有可选站点"
+
+            emptyText={data ? "没有可选站点" : "选择站点"}
           />
         </div>
-        <div className="line top">
-          <Button
-            disabled={!q.trim() || job.busy || !targets.length}
-            onClick={() => search()}
-          >
-            搜索
-          </Button>
-          <Button
-            variant="outline"
-            disabled={job.busy}
-            onClick={() => {
-              query("");
-              changeKind("tv");
-              setSeason("1");
-              setQuality("all");
-              cost("all");
-              select(undefined);
-              number(1);
-              clear();
-            }}
-          >
-            重置
-          </Button>
+        <div className="finder-options">
+          <div className="criteria">
+            <Picker
+              label="类型"
+              items={kinds}
+              value={kind}
+              onChange={(v) => {
+                changeKind(v);
+                setQuality("all");
+                setSeason("1");
+                select(undefined);
+                clear();
+              }}
+            />
+            {["anime", "tv"].includes(kind) && (
+              <Picker
+                label="季"
+                items={Object.fromEntries(
+                  Array.from({ length: 99 }, (_, i) => [
+                    i + 1,
+                    "第 " + (i + 1) + " 季",
+                  ]),
+                )}
+                value={season}
+                onChange={(v) => {
+                  setSeason(v);
+                  clear();
+                }}
+              />
+            )}
+            {kind !== "music" && (
+              <Picker
+                label="画质"
+                items={{
+                  all: "全部画质",
+                  "2160p": "2160p",
+                  "1080p": "1080p",
+                  "720p": "720p",
+                }}
+                value={quality}
+                onChange={(v) => {
+                  setQuality(v);
+                  clear();
+                }}
+              />
+            )}
+            <Picker
+              label="计费"
+              value={free}
+              items={{ all: "全部费用", free: "只看免费" }}
+              onChange={(v) => {
+                cost(v);
+                clear();
+              }}
+            />
+          </div>
+          <div className="line filter-actions">
+            <Button
+              loading={searching}
+              disabled={!q.trim() || job.busy || !targets.length}
+              onClick={() => search()}
+            >
+              搜索
+            </Button>
+            <Button
+              variant="outline"
+              disabled={job.busy}
+              onClick={() => {
+                query("");
+                changeKind("tv");
+                setSeason("1");
+                setQuality("all");
+                cost("all");
+                select(undefined);
+                number(1);
+                clear();
+              }}
+            >
+              重置
+            </Button>
+          </div>
         </div>
       </div>
       <Message text={error || (!choice ? job.error : undefined)} />
-      {!data && !error && <p>正在读取站点…</p>}
-      {data && !sites.length && <p className="empty">此类型暂无已授权站点</p>}
+      {!data && !error && <Loading>正在读取站点…</Loading>}
+      {data && !sites.length && <EmptyState>此类型暂无已授权站点</EmptyState>}
       {targets.length > 0 && targets.every((t) => t.sample) && (
         <p className="subtle">
           本地样本含《远岸》《森林来信》《夜航》。不会连接外部站点或下载文件。
         </p>
       )}
-      {job.busy && <p role="status">正在查询或核验所选来源…</p>}
+      {job.busy && !choice && (
+        <Loading>{searching ? "正在搜索资源…" : "正在核验所选来源…"}</Loading>
+      )}
+      {data &&
+        sites.length > 0 &&
+        !job.busy &&
+        !results &&
+        !result &&
+        !job.error &&
+        (!targets.length || !q.trim()) &&
+        (!sites.some((s) => s.ready) ? (
+          <EmptyState>站点尚未配置凭据</EmptyState>
+        ) : (
+          <EmptyState kind="search">
+            {!targets.length
+              ? "请选择搜索站点"
+              : kind === "music"
+                ? "请输入歌手或专辑"
+                : kind === "private"
+                  ? "请输入关键词"
+                  : "请输入片名"}
+          </EmptyState>
+        ))}
       {result ? (
         <div className="row">
           <p>
@@ -785,27 +825,16 @@ export function Find() {
           ))}
           {results &&
             results.items.length === 0 &&
-            !results.sources.every((s) => s.error) && (
-              <p className="empty">没有匹配的资源</p>
+            (!results.sources.length ||
+              !results.sources.every((s) => s.error)) && (
+              <EmptyState kind="filtered">没有匹配的资源</EmptyState>
             )}
           {results && (page > 1 || results.sources.some((r) => r.more)) && (
-            <div className="line top">
-              <Button
-                variant="outline"
-                disabled={page === 1}
-                onClick={() => search(page - 1)}
-              >
-                上一页
-              </Button>
-              {page}
-              <Button
-                variant="outline"
-                disabled={!results.sources.some((r) => r.more)}
-                onClick={() => search(page + 1)}
-              >
-                下一页
-              </Button>
-            </div>
+            <Pager
+              number={page}
+              next={results.sources.some((r) => r.more) ? page + 1 : null}
+              go={search}
+            />
           )}
         </>
       )}
@@ -887,12 +916,12 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
         {unavailable && options.length > 0 && (
           <small>部分原站点已不可用，保存后仅保留当前所选站点。</small>
         )}
-        {!data && !error && <small>正在读取站点…</small>}
+        {!data && !error && <Loading>正在读取站点…</Loading>}
         {data && !options.length && (
-          <small>
+          <EmptyState>
             暂无可用的{kinds[row.category]}
             追更站点，请核对站点类型、凭据和追更授权。
-          </small>
+          </EmptyState>
         )}
         <Picker
           label="检查频率"
@@ -975,7 +1004,7 @@ function Shelf() {
     "/me/subscriptions?pageSize=6&shelf=true",
   );
   if (error) return <Message text={error} />;
-  if (!data?.items.length) return null;
+  if (!data) return <Loading>正在读取订阅…</Loading>;
   return (
     <section className="shelf">
       <div className="heading">
@@ -984,6 +1013,7 @@ function Shelf() {
           <a href="/subscriptions">全部订阅 →</a>
         </Button>
       </div>
+      {!data.items.length && <EmptyState compact>暂无订阅</EmptyState>}
       <div
         className={
           data.items.some((row) => row.metadata?.poster)
@@ -1047,7 +1077,7 @@ function DownloadList({
   items: DownloadRow[];
   open: (id: string) => void;
 }) {
-  if (!items.length) return <p className="empty">暂无下载记录</p>;
+  if (!items.length) return <EmptyState>暂无下载记录</EmptyState>;
   return (
     <section className="downloads">
       <div className="download-line download-head" aria-hidden="true">
@@ -1133,7 +1163,7 @@ function Details({
           </Button>
         </>
       ) : !row ? (
-        <p role="status">正在读取详情…</p>
+        <Loading>正在读取详情…</Loading>
       ) : (
         <div className="record-info">
           <div className="line">
@@ -1516,6 +1546,9 @@ function SeriesDialog({
     [mode, setMode] = useState("auto");
   const { data, error } = useRead<{ items: Site[] }>("/sources");
   const sites = followOptions(data?.items || [], kind, false);
+  const [station, setStation] = useState("global");
+  const pinned = sites.find((s) => s.id === station);
+  const invalidStation = station !== "global" && !pinned;
   function cover(m: SeriesHit) {
     return (
       m.poster && (
@@ -1561,8 +1594,8 @@ function SeriesDialog({
                 job.setError("");
               }}
             />
-            <div className="line">
-              <Button disabled={job.busy || !query.trim()}>
+            <div className="line filter-actions">
+              <Button loading={job.busy} disabled={!query.trim()}>
                 {job.busy ? "搜索中…" : "搜索 TMDB"}
               </Button>
               <Button
@@ -1580,7 +1613,9 @@ function SeriesDialog({
             </div>
           </form>
           {hits?.length === 0 && (
-            <p className="empty">没有找到作品，试试原名或其他译名。</p>
+            <EmptyState kind="filtered">
+              没有找到作品，试试原名或其他译名。
+            </EmptyState>
           )}
           {hits?.map((m) => (
             <div className="series-hit" key={m.candidate}>
@@ -1607,10 +1642,14 @@ function SeriesDialog({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (invalidStation) return;
             const f = fields(e.currentTarget);
             void job.run(async () => {
               await api("/me/series", "POST", {
                 candidate: chosen.candidate,
+                ...(pinned
+                  ? { sources: { [pinned.id]: pinned.revision } }
+                  : {}),
                 season: Number(f.season),
                 start: Number(f.start),
                 kind,
@@ -1653,14 +1692,37 @@ function SeriesDialog({
               />
             </div>
             <div className="field">
-              画质
+              追更站点
               <Picker
-                label="画质"
-                items={{ "1080p": "1080p", "2160p": "2160p", "720p": "720p" }}
-                value={quality}
-                onChange={setQuality}
+                label="追更站点"
+                value={invalidStation ? "" : station}
+                items={{
+                  global: "自动选站",
+                  ...Object.fromEntries(sites.map((s) => [s.id, s.label])),
+                }}
+                onChange={setStation}
               />
+              {error ? (
+                <small>{error}</small>
+              ) : invalidStation ? (
+                <small>原站点不支持当前类型，请重新选择。</small>
+              ) : !data ? (
+                <Loading>正在读取站点…</Loading>
+              ) : !sites.length ? (
+                <EmptyState>暂无可用追更站点，订阅可先保存。</EmptyState>
+              ) : null}
             </div>
+          </div>
+          <div className="field">
+            画质
+            <Picker
+              label="画质"
+              items={{ "1080p": "1080p", "2160p": "2160p", "720p": "720p" }}
+              value={quality}
+              onChange={setQuality}
+            />
+          </div>
+          <div className="series-fields">
             <Field
               label="季度"
               name="season"
@@ -1690,17 +1752,6 @@ function SeriesDialog({
             </div>
             {mode === "auto" && plan.controls(false)}
           </div>
-          <div>
-            跟随全局站点优先级
-            <small className="source-order">
-              {error ||
-                (data
-                  ? sites.length
-                    ? sites.map((s) => s.label).join(" → ")
-                    : "暂无可用追更站点，订阅可先保存。"
-                  : "正在读取站点…")}
-            </small>
-          </div>
           <small>
             从起始集补缺，仅下载确认免费且无 H&amp;R 的匹配资源。
             {mode === "auto"
@@ -1708,7 +1759,11 @@ function SeriesDialog({
               : "保存后需手动检查。"}
           </small>
           <div className="line">
-            <Button disabled={job.busy || (mode === "auto" && !plan.valid)}>
+            <Button
+              disabled={
+                job.busy || invalidStation || (mode === "auto" && !plan.valid)
+              }
+            >
               确认订阅
             </Button>
             <Button
@@ -1739,7 +1794,9 @@ export function Listing({
   const [adding, setAdding] = useState(false);
   const [n, go] = useState(1);
   const [record, open] = useState("");
-  const { data, error, refresh } = useRead<Page<Row> | Page<DownloadRow>>(
+  const { data, error, refresh, loading, poll } = useRead<
+    Page<Row> | Page<DownloadRow>
+  >(
     home
       ? "/me/records?pageSize=5"
       : `/me/${subscriptions ? "subscriptions" : "records"}?page=${n}`,
@@ -1747,7 +1804,7 @@ export function Listing({
   useEffect(() => {
     if (subscriptions || rehearsal) return;
     const timer = setInterval(() => {
-      if (!document.hidden) refresh();
+      if (!document.hidden) poll();
     }, 30000);
     return () => clearInterval(timer);
   }, [subscriptions, rehearsal]);
@@ -1798,14 +1855,14 @@ export function Listing({
                 <a href="/cleanup?rules=1">清理规则</a>
               </Button>
             )}
-            <Button variant="outline" onClick={refresh}>
+            <Button variant="outline" loading={loading} onClick={refresh}>
               刷新
             </Button>
           </div>
         )}
       </div>
       <Message text={error} />
-      {!data && !error && <p>正在加载…</p>}
+      {loading && !data?.items.length && <Loading>正在加载…</Loading>}
       {record && (
         <Details
           id={record}
@@ -1816,6 +1873,7 @@ export function Listing({
         />
       )}
       {data &&
+        !(loading && !data.items.length) &&
         (subscriptions ? (
           data.items.length ? (
             (data.items as Row[]).map((row) => (
@@ -1827,7 +1885,7 @@ export function Listing({
               />
             ))
           ) : (
-            <p className="empty">暂无订阅</p>
+            <EmptyState>暂无订阅</EmptyState>
           )
         ) : (
           <DownloadList items={data.items} open={open} />

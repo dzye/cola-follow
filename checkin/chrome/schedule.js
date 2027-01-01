@@ -1,6 +1,7 @@
 // The browser clock and the paired receiver both use Beijing calendar days.
 const labels = Object.freeze({colapt:'COLAPT',ptsbao:'烧包',novahd:'NovaHD',lemonhd:'LemonHD',
-  lunacd:'LunaCD',retrotoon:'RetroToon',digitalcore:'DigitalCore',bitporn:'BitPorn'})
+  lunacd:'LunaCD',retrotoon:'RetroToon',digitalcore:'DigitalCore',bitporn:'BitPorn',
+  btschool:'BTSCHOOL',carpt:'CarPT',c411:'C411（每日访问）'})
 const sites = Object.keys(labels)
 function chinaTime(now=Date.now()) {
   const iso = new Date(now+8*3600000).toISOString()

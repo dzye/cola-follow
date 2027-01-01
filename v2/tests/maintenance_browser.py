@@ -73,9 +73,31 @@ with sync_playwright() as pl:
         click("资源监听", "link")
         pg.get_by_text("暂无监听规则").wait_for()
         shot("empty")
+
+        def watch_sites(route):
+            result = route.fetch().json()
+            result["items"].append(
+                dict(id="feed", label="测试订阅源", kind="tv", ready=True, rssOnly=True)
+            )
+            route.fulfill(json=result)
+
+        pg.route(url + "/api/v2/sources", watch_sites, times=1)
         click("新建监听")
         fill("query", "远岸")
         fill("episodes", "1, 3, 12")
+        click("全选")
+        count = pg.locator(".site-select .selection-count")
+        selected = int(count.inner_text().rstrip("项"))
+        assert selected >= 2
+        pg.get_by_role("combobox", name="核验方式").click()
+        pg.get_by_role("option", name="取种核验文件").click()
+        assert count.inner_text() == f"{selected - 1}项"
+        click("清空")
+        click("全选")
+        assert count.inner_text() == f"{selected - 1}项"
+        click("清空")
+        pg.get_by_role("combobox", name="核验方式").click()
+        pg.get_by_role("option", name="仅搜索").click()
         pg.get_by_role("combobox", name="监听站点").click()
         pg.get_by_role("option", name="本地片库").click()
         pg.keyboard.press("Escape")

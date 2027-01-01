@@ -15,7 +15,7 @@ from .common import Body, Store, digest, fail, now, page, station_key, token
 from .connectors import CATALOG, SAMPLE
 from .identity import actor
 from .legacy.clients import Problem
-from .sites import find_site, follow_sources, permit, snapshot, source_mode
+from .sites import find_site, follow_sources, followable, permit, snapshot, source_mode
 
 router = APIRouter()
 
@@ -604,8 +604,8 @@ def subscribe_rule(db, u, item, body, hub=None):
         for s in snapshot(db):
             if (
                 s["id"] in spec["sites"]
-                and s["adapter"]
-                in (("sample",) if item["client"] == SAMPLE else ("nexusphp", "colapt"))
+                and followable(s, spec["kind"])
+                and (s["adapter"] == "sample") == (item["client"] == SAMPLE)
                 and permit(s, u, True)
                 and spec["revisions"].get(s["id"]) == s["revision"]
             ):

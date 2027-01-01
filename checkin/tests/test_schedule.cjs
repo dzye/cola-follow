@@ -18,7 +18,9 @@ test('independent site clocks, no default visits and no replay after restart',()
   const plan=schedule()
   const clock=chinaTime(Date.parse('2026-12-29T01:04:00Z'))
   assert.deepEqual(clock,{day:'2026-12-29',time:'09:04'})
-  assert.equal(Object.keys(plan).length,8)
+  assert.deepEqual(Object.keys(plan),Object.keys(require('../chrome/stations.json')))
+  assert.equal(plan.btschool.time,'09:40')
+  assert.equal(plan.carpt.time,'09:45')
   assert.deepEqual(due(plan,{},clock),[])
   plan.ptsbao.enabled=plan.novahd.enabled=true
   plan.ptsbao.time='09:04'

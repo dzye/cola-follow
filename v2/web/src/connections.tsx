@@ -4,7 +4,7 @@ import Button from "./sera/button";
 import Password from "./sera/password";
 import Badge from "./sera/badge";
 import { api, date, useRead, useJob } from "./client";
-import { Message, Field, Picker, fields } from "./ui";
+import { Loading, EmptyState, Message, Field, Picker, fields } from "./ui";
 
 type Binding = { revision: number; pending: boolean; override: boolean };
 type Directory = {
@@ -98,7 +98,7 @@ function FolderPicker({ select }: { select: (s: string) => void }) {
             授权根目录
           </Button>
         )}
-        {job.busy && <span>读取中…</span>}
+        {job.busy && <Loading>读取中…</Loading>}
       </div>
       <Message text={job.error} />
       {folder && (
@@ -148,7 +148,9 @@ function FolderPicker({ select }: { select: (s: string) => void }) {
           </div>
           {notice && <small role="status">{notice}</small>}
           <div style={{ maxHeight: 240, overflow: "auto" }}>
-            {folder.folders.length === 0 && <small>无可浏览的子目录</small>}
+            {!job.busy && !job.error && folder.folders.length === 0 && (
+              <EmptyState compact>无可浏览的子目录</EmptyState>
+            )}
             {folder.folders.map((name) => (
               <div key={name}>
                 <Button
@@ -191,7 +193,7 @@ function DirectoryList({
     job.setError("");
   }
   return (
-    <section className="top">
+    <section className="settings-section">
       <div className="heading">
         <h2>常用下载目录</h2>
         {!edit && (
@@ -261,7 +263,7 @@ function DirectoryList({
                 onChange={allow}
               />
             </div>
-            <div className="line">
+            <div className="line settings-actions">
               <Button disabled={job.busy}>保存目录</Button>
               <Button
                 type="button"
@@ -279,7 +281,9 @@ function DirectoryList({
           <Message text={job.error} />
         </EditorDialog>
       )}
-      {!data.directories.length && <small>暂无目录预设</small>}
+      {!data.directories.length && (
+        <EmptyState compact>暂无目录预设</EmptyState>
+      )}
       <Paged>
         {data.directories.map((d) => (
           <div className="row" key={d.id}>
@@ -379,71 +383,8 @@ function Editor({
   if (id && !site) return <Message text="站点不存在，请返回站点管理重新选择" />;
   return (
     <>
-      {!embedded && (
-        <div className="heading">
-          <h1>{site ? site.label + " · 凭据与验证" : "下载器与目录"}</h1>
-          <Button variant="outline" asChild>
-            <a href="/admin/sites">站点管理</a>
-          </Button>
-        </div>
-      )}
-      <div className="line">
-        <Badge>
-          {info.override
-            ? "后台配置"
-            : (site ? site.configured : q.qb_url)
-              ? "部署配置"
-              : "未配置"}
-        </Badge>
-        {site ? (
-          <small>
-            {site.adapter} · {site.domain}
-          </small>
-        ) : (
-          <strong>qBittorrent</strong>
-        )}
-        {info.pending && (
-          <small role="status">已保存，重启新版服务后生效</small>
-        )}
-      </div>
-      {site?.session && (
-        <div className="line my-4">
-          <strong>浏览器登录态</strong>
-          <span>
-            {site.session.state}
-            {site.session.synced ? " · " + date(site.session.synced) : ""}
-          </span>
-          <small>{site.session.seed ? "签到与保种查询共用" : "自动签到"}</small>
-          <Button
-            variant="outline"
-            disabled={sessionJob.busy || job.busy || !site.session.ready}
-            onClick={() =>
-              void sessionJob.run(async () => {
-                showSession("");
-                const r = await api<{ message: string }>(
-                  endpoint + "/" + site.id + "/session",
-                  "POST",
-                  {},
-                );
-                showSession(r.message);
-              })
-            }
-          >
-            验证登录态
-          </Button>
-          <Button asChild variant="ghost">
-            <a href="/tasks/system?view=plans">签到计划</a>
-          </Button>
-          {site.session.seed && (
-            <Button asChild variant="ghost">
-              <a href="/admin/seed-issues">异常做种</a>
-            </Button>
-          )}
-          <Message text={sessionJob.error} />
-          {sessionResult && <span role="status">{sessionResult}</span>}
-        </div>
-      )}
       <form
+        className="settings-form"
         key={info.revision}
         onChange={() => {
           ask("");
@@ -520,44 +461,197 @@ function Editor({
               refresh();
               form.reset();
             }
-          });
+          }, action);
         }}
       >
+        <div className="heading">
+          {!embedded && (
+            <h1>{site ? site.label + " · 凭据与验证" : "下载器与目录"}</h1>
+          )}
+          <div className="line settings-actions">
+            {!embedded && (
+              <Button variant="ghost" asChild>
+                <a href="/admin/sites">站点管理</a>
+              </Button>
+            )}
+
+            <Button
+              value="test"
+              loading={job.action === "test"}
+              type="submit"
+              variant="outline"
+              disabled={job.busy}
+              formNoValidate
+            >
+              {site ? "测试搜索" : "只读测试"}
+            </Button>
+            {site && (
+              <Button
+                type="submit"
+                value="rss"
+                loading={job.action === "rss"}
+                variant="outline"
+                disabled={job.busy}
+                formNoValidate
+              >
+                {site.adapter === "nexusphp" ? "测试 Reader RSS" : "测试 RSS"}
+              </Button>
+            )}
+            {site?.adapter === "nexusphp" && (
+              <Button
+                type="submit"
+                value="rss_bt"
+                loading={job.action === "rss_bt"}
+                variant="outline"
+                disabled={job.busy}
+                formNoValidate
+              >
+                测试 BT RSS
+              </Button>
+            )}
+            <Button value="save" type="submit" disabled={job.busy}>
+              {confirm === "save" ? "确认保存" : "保存配置"}
+            </Button>
+            {info.override && (
+              <Button
+                type="submit"
+                value="restore"
+                variant="ghost"
+                formNoValidate
+                disabled={job.busy}
+              >
+                {confirm === "restore" ? "确认恢复" : "恢复部署配置"}
+              </Button>
+            )}
+            {confirm && (
+              <Button type="button" variant="ghost" onClick={() => ask("")}>
+                取消
+              </Button>
+            )}
+          </div>
+        </div>
+        {confirm && (
+          <p role="status">
+            当前有 {impact.tasks} 个下载任务、{impact.seeds} 个补种任务、
+            {impact.subscriptions} 条订阅。
+            {impact.pending.length
+              ? "待核对任务 " + impact.pending.join("、") + "。"
+              : ""}
+            {confirm === "restore"
+              ? "清除后台覆盖，恢复部署配置。"
+              : "配置将在新版服务重启后生效。"}
+            已有订阅可能需要重新核对连接。
+          </p>
+        )}
+        <Message text={job.error} />
+        {message && <p role="status">{message}</p>}
+        <div className="line connection-status">
+          {!site && <h2>qBittorrent</h2>}
+          <Badge>
+            {info.override
+              ? "后台配置"
+              : (site ? site.configured : q.qb_url)
+                ? "部署配置"
+                : "未配置"}
+          </Badge>
+          {site ? (
+            <small>
+              {site.adapter} · {site.domain}
+            </small>
+          ) : null}
+          {info.pending && (
+            <small role="status">已保存，重启新版服务后生效</small>
+          )}
+        </div>
+        {site?.session && (
+          <div className="line">
+            <strong>浏览器登录态</strong>
+            <span>
+              {site.session.state}
+              {site.session.synced ? " · " + date(site.session.synced) : ""}
+            </span>
+            <small>
+              {site.session.seed ? "签到与保种查询共用" : "自动签到"}
+            </small>
+            <Button
+              variant="outline"
+              type="button"
+              loading={sessionJob.busy}
+              disabled={job.busy || !site.session.ready}
+              onClick={() =>
+                void sessionJob.run(async () => {
+                  showSession("");
+                  const r = await api<{ message: string }>(
+                    endpoint + "/" + site.id + "/session",
+                    "POST",
+                    {},
+                  );
+                  showSession(r.message);
+                })
+              }
+            >
+              验证登录态
+            </Button>
+            <Button asChild variant="ghost">
+              <a href="/tasks/system?view=plans">签到计划</a>
+            </Button>
+            {site.session.seed && (
+              <Button asChild variant="ghost">
+                <a href="/admin/seed-issues">异常做种</a>
+              </Button>
+            )}
+            <Message text={sessionJob.error} />
+            {sessionResult && <span role="status">{sessionResult}</span>}
+          </div>
+        )}
         {site ? (
           <>
-            <label className="field">
-              搜索凭据 · {site.auth}
-              <Password
-                name="credential"
-                autoComplete="new-password"
-                placeholder={
-                  site.configured ? "已保存，留空沿用" : "填写站点凭据"
-                }
+            <div className="settings-grid">
+              <label className="field">
+                搜索凭据 · {site.auth}
+                <Password
+                  name="credential"
+                  autoComplete="new-password"
+                  placeholder={
+                    site.configured ? "已保存，留空沿用" : "填写站点凭据"
+                  }
+                />
+              </label>
+              <Field
+                label="验证搜索词"
+                name="query"
+                placeholder="仅测试时使用"
+                maxLength={80}
               />
-            </label>
-            <label className="field">
-              {site.adapter === "nexusphp" ? "Reader RSS 地址" : "RSS 地址"}
-              <Password
-                name="rss"
-                autoComplete="new-password"
-                placeholder={
-                  site.rss ? "已保存，留空沿用" : "可选，同域 HTTPS 地址"
-                }
-              />
-            </label>
-            {site.rss && (
-              <Picker
-                label="RSS 处理方式"
-                value={clear}
-                onChange={(v) => {
-                  rss(v);
-                  ask("");
-                }}
-                items={{ keep: "保留或更新 RSS", clear: "清除 RSS" }}
-              />
-            )}
+            </div>
+            <div className="settings-grid">
+              <label className="field">
+                {site.adapter === "nexusphp" ? "Reader RSS 地址" : "RSS 地址"}
+                <Password
+                  name="rss"
+                  autoComplete="new-password"
+                  placeholder={
+                    site.rss ? "已保存，留空沿用" : "可选，同域 HTTPS 地址"
+                  }
+                />
+              </label>
+              {site.rss && (
+                <div className="field">
+                  RSS 处理方式
+                  <Picker
+                    label="RSS 处理方式"
+                    value={clear}
+                    onChange={(v) => {
+                      rss(v);
+                      ask("");
+                    }}
+                    items={{ keep: "保留或更新 RSS", clear: "清除 RSS" }}
+                  />
+                </div>
+              )}
+            </div>
             {site.adapter === "nexusphp" && (
-              <>
+              <div className="settings-grid">
                 <label className="field">
                   BT RSS 地址
                   <Password
@@ -569,26 +663,47 @@ function Editor({
                   />
                 </label>
                 {site.rss_bt && (
-                  <Picker
-                    label="BT RSS 处理方式"
-                    value={bt}
-                    onChange={(v) => {
-                      setBt(v);
-                      ask("");
-                    }}
-                    items={{ keep: "保留或更新 BT RSS", clear: "清除 BT RSS" }}
-                  />
+                  <div className="field">
+                    BT RSS 处理方式
+                    <Picker
+                      label="BT RSS 处理方式"
+                      value={bt}
+                      onChange={(v) => {
+                        setBt(v);
+                        ask("");
+                      }}
+                      items={{
+                        keep: "保留或更新 BT RSS",
+                        clear: "清除 BT RSS",
+                      }}
+                    />
+                  </div>
                 )}
-              </>
+              </div>
             )}
-
-            <h2>可信作品映射</h2>
+            <div className="heading settings-section">
+              <h2>可信作品映射</h2>
+              <div className="line">
+                {[false, true].map((template) => (
+                  <Button
+                    key={String(template)}
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      alter([...rules, { template, work: "", pattern: "" }])
+                    }
+                  >
+                    {template ? "新增分集模板" : "新增资源映射"}
+                  </Button>
+                ))}
+              </div>
+            </div>
             <small>
               相同作品跨站使用同一作品键。分集模板用 {"{episode}"}{" "}
               代替集号。未映射的资源只能搜索。
             </small>
             {rules.map((r, i) => (
-              <div key={i} className="top">
+              <div key={i} className="mapping-fields">
                 <Field
                   label={r.template ? "分集标题模板" : "站内资源编号"}
                   value={r.pattern}
@@ -623,174 +738,93 @@ function Editor({
                 </Button>
               </div>
             ))}
-            <div className="line">
-              {[false, true].map((template) => (
-                <Button
-                  key={String(template)}
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    alter([...rules, { template, work: "", pattern: "" }])
-                  }
-                >
-                  {template ? "新增分集模板" : "新增资源映射"}
-                </Button>
-              ))}
-            </div>
-            <Field
-              label="验证搜索词"
-              name="query"
-              placeholder="仅测试时使用"
-              maxLength={80}
-            />
           </>
         ) : (
           <>
-            <Field
-              label="实例名称"
-              name="instance"
-              defaultValue={q.instance}
-              placeholder="例如 NAS 主下载器"
-              maxLength={80}
-            />
-            <Field
-              label="WebUI 地址"
-              name="qb_url"
-              defaultValue={q.qb_url}
-              placeholder="http://下载器地址:8080"
-            />
-            <Field
-              label="下载器用户名"
-              name="qb_user"
-              defaultValue={q.qb_user}
-              autoComplete="off"
-            />
-            <label className="field">
-              下载器密码
-              <Password
-                name="qb_pass"
-                autoComplete="new-password"
-                placeholder={
-                  q.password ? "地址与账号不变时留空沿用" : "填写密码"
-                }
+            <div className="settings-grid">
+              <Field
+                label="实例名称"
+                name="instance"
+                defaultValue={q.instance}
+                placeholder="例如 NAS 主下载器"
+                maxLength={80}
               />
-            </label>
-            <Field
-              label="默认下载根目录"
-              name="directory"
-              value={directory}
-              onChange={(e) => set(e.target.value)}
-              hint={
-                data.mapping
+              <Field
+                label="WebUI 地址"
+                name="qb_url"
+                defaultValue={q.qb_url}
+                placeholder="http://下载器地址:8080"
+              />
+              <Field
+                label="下载器用户名"
+                name="qb_user"
+                defaultValue={q.qb_user}
+                autoComplete="off"
+              />
+              <label className="field">
+                下载器密码
+                <Password
+                  name="qb_pass"
+                  autoComplete="new-password"
+                  placeholder={
+                    q.password ? "地址与账号不变时留空沿用" : "填写密码"
+                  }
+                />
+              </label>
+            </div>
+            <div className="folder-field">
+              <Field
+                label="默认下载根目录"
+                name="directory"
+                value={directory}
+                onChange={(e) => set(e.target.value)}
+              />
+              {data.mapping && (
+                <FolderPicker
+                  select={(v) => {
+                    set(v);
+                    ask("");
+                  }}
+                />
+              )}
+              <small>
+                {data.mapping
                   ? "NAS 只读映射至 " + data.mapping
-                  : "未挂载 NAS 浏览目录，可手动填写下载器绝对路径。"
-              }
-            />
-            {data.mapping && (
-              <FolderPicker
-                select={(v) => {
-                  set(v);
-                  ask("");
-                }}
+                  : "未挂载 NAS 浏览目录，可手动填写下载器绝对路径。"}
+              </small>
+            </div>
+            <div className="settings-grid settings-triple">
+              <Field
+                label="下载状态同步间隔（分钟）"
+                name="sync_minutes"
+                type="number"
+                min={1}
+                max={1440}
+                defaultValue={q.sync_minutes}
               />
-            )}
-            <Field
-              label="下载状态同步间隔（分钟）"
-              name="sync_minutes"
-              type="number"
-              min={1}
-              max={1440}
-              defaultValue={q.sync_minutes}
-            />
-            <Field
-              label="新订阅默认检查间隔（分钟）"
-              name="interval"
-              type="number"
-              min={15}
-              max={1440}
-              defaultValue={q.interval}
-            />
-            <div className="field">
-              下载授权
-              <Picker
-                label="下载授权"
-                items={{ no: "仅配置，不允许提交", yes: "允许提交下载" }}
-                value={add}
-                onChange={(v) => {
-                  enable(v);
-                  ask("");
-                }}
+              <Field
+                label="新订阅默认检查间隔（分钟）"
+                name="interval"
+                type="number"
+                min={15}
+                max={1440}
+                defaultValue={q.interval}
               />
+              <div className="field">
+                下载授权
+                <Picker
+                  label="下载授权"
+                  items={{ no: "仅配置，不允许提交", yes: "允许提交下载" }}
+                  value={add}
+                  onChange={(v) => {
+                    enable(v);
+                    ask("");
+                  }}
+                />
+              </div>
             </div>
           </>
         )}
-        {confirm && (
-          <p role="status">
-            当前有 {impact.tasks} 个下载任务、{impact.seeds} 个补种任务、
-            {impact.subscriptions} 条订阅。
-            {impact.pending.length
-              ? "待核对任务 " + impact.pending.join("、") + "。"
-              : ""}
-            {confirm === "restore"
-              ? "清除后台覆盖，恢复部署配置。"
-              : "配置将在新版服务重启后生效。"}
-            已有订阅可能需要重新核对连接。
-          </p>
-        )}
-        <Message text={job.error} />
-        {message && <p role="status">{message}</p>}
-        <div className="line top">
-          <Button
-            value="test"
-            type="submit"
-            variant="outline"
-            disabled={job.busy}
-            formNoValidate
-          >
-            {site ? "测试搜索" : "只读测试"}
-          </Button>
-          {site && (
-            <Button
-              type="submit"
-              value="rss"
-              variant="outline"
-              disabled={job.busy}
-              formNoValidate
-            >
-              {site.adapter === "nexusphp" ? "测试 Reader RSS" : "测试 RSS"}
-            </Button>
-          )}
-          {site?.adapter === "nexusphp" && (
-            <Button
-              type="submit"
-              value="rss_bt"
-              variant="outline"
-              disabled={job.busy}
-              formNoValidate
-            >
-              测试 BT RSS
-            </Button>
-          )}
-          <Button value="save" type="submit" disabled={job.busy}>
-            {confirm === "save" ? "确认保存" : "保存配置"}
-          </Button>
-          {info.override && (
-            <Button
-              type="submit"
-              value="restore"
-              variant="ghost"
-              formNoValidate
-              disabled={job.busy}
-            >
-              {confirm === "restore" ? "确认恢复" : "恢复部署配置"}
-            </Button>
-          )}
-          {confirm && (
-            <Button type="button" variant="ghost" onClick={() => ask("")}>
-              取消
-            </Button>
-          )}
-        </div>
       </form>
       {!site && <DirectoryList data={data} refresh={refresh} />}
     </>
@@ -803,7 +837,7 @@ export function Connections({ embedded = "" }: { embedded?: string }) {
     id ? endpoint + "/sites/" + encodeURIComponent(id) : endpoint,
   );
   return (
-    <section className="narrow">
+    <section className="connection-settings">
       <Message text={error} />
       {data ? (
         <Editor
@@ -814,7 +848,7 @@ export function Connections({ embedded = "" }: { embedded?: string }) {
           refresh={refresh}
         />
       ) : (
-        !error && <p>正在加载连接配置…</p>
+        !error && <Loading>正在加载连接配置…</Loading>
       )}
     </section>
   );

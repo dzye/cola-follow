@@ -12,6 +12,7 @@ from . import packs, runs
 from .catalog import Search
 from .common import Store, digest, fail, now, token
 from .identity import actor, revision
+from .legacy import rss_search
 from .legacy.clients import Problem
 from .legacy.source_audit import (
     check_files,
@@ -101,6 +102,8 @@ def create(body: Watch, req: Request, store: Store):
         rows = snapshot(db)
         for k in body.sites:
             s = find_site(rows, k)
+            if s and permit(s, u) and rss_search.categories(s) and body.verify:
+                fail(422, "VERIFY", "RSS 搜索站不支持种子核验，请关闭核验或更换站点")
             if (
                 not permit(s, u)
                 or (s["adapter"] != "sample" or body.kind in ("music", "private"))
@@ -261,6 +264,8 @@ def validate_rss(site, url):
     path = {"digitalcore": "/api/v1/rss", "torznab": "/rss.php"}.get(
         site["adapter"], "/torrentrss.php"
     )
+    if rss_search.categories(site) and site["adapter"] == "torznab":
+        path = "/api"
     valid = (
         re.fullmatch(r"/rss/[a-zA-Z0-9._~-]+/?", parts.path)
         if site["adapter"] == "unit3d"

@@ -5,12 +5,14 @@ import secrets
 import sqlite3
 import time
 
-SITES = ("colapt", "retrotoon", "bitporn", "digitalcore", "lunacd", "lemonhd", "ptsbao", "novahd")
+SITES = ("colapt", "retrotoon", "bitporn", "digitalcore", "lunacd", "lemonhd", "ptsbao", "novahd", "btschool", "carpt", "c411")
 ZONE = timezone(timedelta(hours=8))
 STATES = ("available", "claimed", "login", "challenge", "visit", "unknown")
 FIELDS = {
     "colapt": {"balance", "weeklyAt", "daily", "amount"},
     "retrotoon": {"balance", "amount"}, "bitporn": {"balance", "streak", "amount"},
+    "c411": set(),
+    "btschool": {"amount"}, "carpt": {"amount"},
     "ptsbao": {"amount"}, "novahd": {"amount"},
     "digitalcore": {"streak"}, "lunacd": {"amount"}, "lemonhd": {"amount"},
 }
@@ -30,7 +32,9 @@ def validate(site, state):
     s = state["status"]
     if s in ("login", "challenge", "unknown"):
         require(len(state) == 1)
-    if s == "visit":
+    if site == "c411":
+        require(s in ("visit", "login", "challenge", "unknown"))
+    elif s == "visit":
         require(site == "digitalcore" and 1 <= state.get("streak", 0) <= 7)
     if s == "available" and site == "bitporn":
         require(state.get("amount", 0) > 0 and "streak" in state and "balance" in state)
@@ -42,7 +46,7 @@ def matches(site, before, after, now):
     amount = after.get("amount", 0)
     if not amount:
         return False
-    if site in ("lemonhd", "lunacd", "ptsbao", "novahd"):
+    if site in ("lemonhd", "lunacd", "ptsbao", "novahd", "carpt", "btschool"):
         return True
     if "balance" not in before or after.get("balance") != before["balance"] + amount:
         return False

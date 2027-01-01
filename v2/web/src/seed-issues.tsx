@@ -3,7 +3,7 @@ import { useState } from "react";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
 import { date, useRead } from "./client";
-import { Picker, Message, Remote } from "./ui";
+import { Loading, EmptyState, Picker, Message, Remote } from "./ui";
 import "./seed-issues.css";
 
 const actions = {
@@ -181,7 +181,7 @@ function Row({ item: i }: { item: Issue }) {
   );
 }
 export default function SeedIssues() {
-  const { data, error, refresh } = useRead<{
+  const { data, error, refresh, loading } = useRead<{
     observed: number | null;
     items: (Pick<
       Issue,
@@ -203,25 +203,27 @@ export default function SeedIssues() {
     <section className="seed-audit">
       <div className="heading">
         <h1>异常做种</h1>
-        <Button variant="outline" onClick={refresh}>
-          重读快照
-        </Button>
+        <div className="line">
+          {data?.sync && (
+            <Button variant="ghost" asChild>
+              <a href="/tasks/system?kind=seed_sync&view=history">同步记录</a>
+            </Button>
+          )}
+          <Button variant="outline" loading={loading} onClick={refresh}>
+            重读快照
+          </Button>
+        </div>
       </div>
       <Message text={error} />
-      {!data && !error && <p>正在读取做种快照…</p>}
+      {!data && !error && <Loading>正在读取做种快照…</Loading>}
       {data?.sync && (
-        <div className="line">
-          <Button variant="ghost" asChild>
-            <a href="/tasks/system?kind=seed_sync&view=history">同步记录</a>
-          </Button>
-          <p role="status">
-            {data.sync.summary || "等待首次同步"}
-            {data.sync.due ? " · 下次 " + date(data.sync.due) : ""}
-          </p>
-        </div>
+        <p role="status">
+          {data.sync.summary || "等待首次同步"}
+          {data.sync.due ? " · 下次 " + date(data.sync.due) : ""}
+        </p>
       )}
       {data && !data.sync && !data.observed && (
-        <section className="empty">
+        <EmptyState loading={loading}>
           <strong>还没有做种快照，暂时无法判断异常</strong>
           <p>请在部署配置中指定快照文件，或检查站方同步计划。</p>
           <Button variant="outline" asChild>
@@ -231,12 +233,12 @@ export default function SeedIssues() {
             <summary>部署配置</summary>
             <code>COLA2_SEED_AUDIT_FILE</code>
           </details>
-        </section>
+        </EmptyState>
       )}
       {!!data?.observed && (
         <>
-          <div className="line">
-            <div className="w-full sm:w-48">
+          <div className="line list-filter">
+            <div className="filter-picker">
               <Picker
                 label="异常类型"
                 value={filter}
@@ -249,22 +251,27 @@ export default function SeedIssues() {
                 onChange={choose}
               />
             </div>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                choose("all");
-              }}
-            >
-              重置
-            </Button>
             <p>
               下载器快照 {date(data.observed)} · 只读，所有项目均禁止删除文件
             </p>
+            <div className="line filter-actions">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  choose("all");
+                }}
+              >
+                重置
+              </Button>
+            </div>
           </div>
           {!rows.length ? (
-            <p className="empty">
+            <EmptyState
+              loading={loading}
+              kind={all.length ? "filtered" : "empty"}
+            >
               {all.length ? "没有符合条件的任务" : "此快照未发现异常做种"}
-            </p>
+            </EmptyState>
           ) : (
             <>
               <div className="seed-line seed-head">

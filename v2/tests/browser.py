@@ -124,7 +124,7 @@ with sync_playwright() as pl:
         click("撤销")
         click("确认撤销")
         pg.get_by_text("已撤销", exact=False).first.wait_for()
-        click("查看最近 50 条")
+        click("操作记录")
         pg.get_by_text("撤销令牌 · 成功", exact=False).first.wait_for()
         assert "cola_mcp_" not in pg.locator("body").inner_text()
         snap("agent-desktop")
@@ -164,6 +164,18 @@ with sync_playwright() as pl:
         dialog.get_by_text("验证登录态", exact=True).or_(
             dialog.locator("form")
         ).first.wait_for()
+        dialog.get_by_role("button", name="新增资源映射").click()
+        for width in (1360, 375):
+            pg.set_viewport_size(dict(width=width, height=820))
+            pg.wait_for_timeout(160)
+            assert dialog.evaluate(
+                "d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().width<=innerWidth"
+            )
+            assert dialog.locator(".mapping-fields").last.evaluate(
+                "d=>d.scrollWidth<=d.clientWidth"
+            )
+            snap("credentials-" + str(width))
+        pg.set_viewport_size(dict(width=1360, height=880))
         pg.keyboard.press("Escape")
         dialog.wait_for(state="hidden")
 

@@ -58,5 +58,9 @@
   "modal.tsx": {
     "url": "https://seraui.com/registry/modal.json",
     "upstreamSha256": "f78eb5c93e331b2920a679b6cf50ef84b2de85639cf7b55ffc85502e02c3b543"
+  },
+  "loaders.tsx": {
+    "url": "https://seraui.com/registry/loaders.json",
+    "upstreamSha256": "ee2719042209b157e784db082c38ddc1584857bb53f587508d904379f8f59dc8"
   }
 }

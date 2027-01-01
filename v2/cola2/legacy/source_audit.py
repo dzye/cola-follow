@@ -7,7 +7,7 @@ import time
 import unicodedata
 from urllib.parse import parse_qs, urljoin, urlsplit
 
-from . import pack_meta
+from . import pack_meta, rss_search
 from .clients import Problem
 from .metainfo import torrent_digest
 from .source_config import DEFAULT
@@ -154,13 +154,33 @@ def authorized_link(site, rid, link, registry=DEFAULT):
 
 def fetch_manifest(client, site, token, row, season, *, before_download=None):
     registry = client.registry
+    entry = registry.entries[site]
+    feed = before_download is not None and rss_search.follow_feed(entry)
+    if not feed and rss_search.categories(entry):
+        raise Problem("本站 RSS 仅支持搜索，无法核验种子")
     adapter = registry.adapter(site)
     base = "https://" + registry.sites[site][1]
     rid, expected, flag = row.rid, row.digest, row.hr
-    if not re.fullmatch(r"[1-9]\d{0,18}", rid):
+    if not (feed and site == "c411") and not re.fullmatch(r"[1-9]\d{0,18}", rid):
         raise Problem("资源编号无效")
     detail = {}
-    if site == "cola":
+    if feed:
+        if (
+            row.kind != "anime"
+            or row.free is not True
+            or type(flag) is not int
+            or flag != 0
+            or not re.fullmatch("[0-9a-fA-F]{40}", expected or "")
+            or not row.size
+            or type(row.seeds) is not int
+            or row.seeds <= 0
+            or (site == "c411" and rid.lower() != expected.lower())
+            or not rss_search.checked_link(entry, rid, token, row.link)
+        ):
+            raise Problem("动画取种条件未核实")
+        before_download({"hr": flag})
+        raw = client.get(site, row.link, {})
+    elif site == "cola":
         api = client.site_factory(token)
         detail = api.detail(int(rid))
         if str(detail.get("id")) != rid or detail.get("download_allowed") is False:
@@ -262,7 +282,7 @@ def site_for(url, registry=SITES):
     for site, (_, domain, _) in registry.items():
         domain = (
             domain.removeprefix("www.")
-            if site != "nova"
+            if site not in ("nova", "btschool")
             else domain.removeprefix("pt.")
         )
         if host == domain or host.endswith("." + domain):

@@ -18,7 +18,15 @@ import {
   DropdownMenuSeparator,
 } from "./sera/dropdown";
 import { Dock, DockItem } from "./sera/dock";
-import { Message, Name, Field, NewPassword, fields, Account } from "./ui";
+import {
+  Loading,
+  Message,
+  Name,
+  Field,
+  NewPassword,
+  fields,
+  Account,
+} from "./ui";
 
 import { Sites } from "./sites";
 import { Users } from "./users";
@@ -148,12 +156,12 @@ function Shell({ me }: { me: User }) {
       <main className="content">
         <div className="heading">
           <strong>旧库迁移演练 · 只读</strong>
-          {admin && (
-            <Button asChild variant="outline">
-              <a href="/admin/seed-issues">异常做种</a>
-            </Button>
-          )}
           <div className="line">
+            {admin && (
+              <Button asChild variant="outline">
+                <a href="/admin/seed-issues">异常做种</a>
+              </Button>
+            )}
             <Button asChild variant="outline">
               <a
                 href={
@@ -178,7 +186,7 @@ function Shell({ me }: { me: User }) {
         </div>
         <Message text={job.error} />
         {admin && route === "/admin/seed-issues" ? (
-          <Suspense fallback={<p>正在加载…</p>}>
+          <Suspense fallback={<Loading>正在加载…</Loading>}>
             <SeedIssues />
           </Suspense>
         ) : (
@@ -291,7 +299,7 @@ function Shell({ me }: { me: User }) {
       </Navbar>
       <main className="content">
         <Message text={job.error} />
-        <Suspense fallback={<p>正在加载…</p>}>
+        <Suspense fallback={<Loading>正在加载…</Loading>}>
           {[
             "/subtitles",
             "/metadata",
@@ -425,7 +433,11 @@ function App() {
       </main>
     );
   if (view === "loading")
-    return <main className="auth">正在连接本地服务…</main>;
+    return (
+      <main className="auth">
+        <Loading>正在连接本地服务…</Loading>
+      </main>
+    );
   return typeof view === "string" ? (
     <Auth setup={view === "setup"} />
   ) : (

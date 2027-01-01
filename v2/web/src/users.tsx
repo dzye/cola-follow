@@ -2,6 +2,8 @@ import { EditorDialog } from "./overlays";
 import { useState } from "react";
 import { api, useRead, useJob, date, type Page, type User } from "./client";
 import {
+  Loading,
+  EmptyState,
   Remote,
   Message,
   Picker,
@@ -72,7 +74,10 @@ function Details({ user, back }: { user: User; back: () => void }) {
       </small>
       <h2>账号管理记录</h2>
       <Message text={error} />
-      {!data && !error && <p>正在读取记录…</p>}
+      {!data && !error && <Loading>正在读取记录…</Loading>}
+      {data && !data.items.length && (
+        <EmptyState compact>暂无账号管理记录</EmptyState>
+      )}
       {data?.items.map((e) => (
         <div className="row" key={e.id}>
           <span>{labels[e.action] || e.action}</span>
@@ -207,9 +212,15 @@ export function Users({ me }: { me: User }) {
     [n, go] = useState(1),
     [size, limit] = useState("10");
   const [view, open] = useState<View>();
-  const { data, error, refresh } = useRead<Page<UserRow>>(
+  const {
+    data: rows,
+    error,
+    refresh,
+    loading,
+  } = useRead<Page<UserRow>>(
     `/admin/users?page=${n}&pageSize=${size}&${params}`,
   );
+  const data = loading ? undefined : rows;
   function controls(u: User) {
     const list: string[] = u.status === "deleted" ? ["restore"] : ["edit"];
     if (u.id !== me.id && u.status !== "deleted") {
@@ -298,8 +309,10 @@ export function Users({ me }: { me: User }) {
           items={{ all: "未删除", ...statuses }}
           onChange={filter}
         />
-        <div className="line">
-          <Button variant="outline">查询</Button>
+        <div className="line filter-actions">
+          <Button loading={loading} variant="outline">
+            查询
+          </Button>
           <Button
             variant="ghost"
             type="button"
@@ -318,8 +331,10 @@ export function Users({ me }: { me: User }) {
       </form>
       <Divider />
       <Message text={error} />
-      {!data && !error && <p>正在读取用户…</p>}
-      {data?.items.length === 0 && <p className="empty">没有符合条件的用户</p>}
+      {!data && !error && <Loading>正在读取用户…</Loading>}
+      {data?.items.length === 0 && (
+        <EmptyState kind="filtered">没有符合条件的用户</EmptyState>
+      )}
       {data?.items.map((u) => (
         <article className="person" key={u.id}>
           <div>
@@ -360,7 +375,7 @@ export function Users({ me }: { me: User }) {
         </article>
       ))}
       {data && (
-        <div className="foot">
+        <Pager number={n} total={data.total} next={data.nextPage} go={go}>
           <Picker
             label="每页条数"
             value={size}
@@ -370,8 +385,7 @@ export function Users({ me }: { me: User }) {
               go(1);
             }}
           />
-          <Pager number={n} total={data.total} next={data.nextPage} go={go} />
-        </div>
+        </Pager>
       )}
     </>
   );

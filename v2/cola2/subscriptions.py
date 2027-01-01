@@ -22,18 +22,21 @@ from .delivery import (
     save_subscription,
 )
 from .identity import actor, revision
+from .legacy import rss_search
 from .legacy.clients import Problem
 from .legacy.source_preview import normalized
 from .legacy.subtitles.match import prefix
 from .metadata import Lookup
 from .series_identity import evidence
-from .sites import find_site, follow_sources, permit, snapshot, source_mode, supports
+from .sites import find_site, follow_sources, followable, permit, snapshot, source_mode
 
 router = APIRouter()
 
 
 class Reservation(Body):
     candidate: str = Field(min_length=20, max_length=128)
+    # Omitted for automatic selection. A pinned source must match its displayed revision.
+    sources: dict[str, int] | None = Field(default=None, min_length=1, max_length=1)
     kind: Literal["tv", "anime"] = "tv"
     season: int = Field(default=1, ge=1, le=999)
     start: int = Field(default=1, ge=1, le=9999)
@@ -75,6 +78,10 @@ def reserve_series(body: Reservation, req: Request, store: Store):
         ).fetchone():
             fail(409, "ALREADY_SUBSCRIBED", "你已订阅本季")
         sources = follow_sources(snapshot(db), u, hub, body.kind, False)
+        if body.sources is not None:
+            if any(sources.get(k) != v for k, v in body.sources.items()):
+                fail(409, "SOURCE", "追更站点已变更或不可用，请刷新后重选")
+            sources = body.sources
         spec = Search(
             query=title,
             kind=body.kind,
@@ -100,7 +107,7 @@ def reserve_series(body: Reservation, req: Request, store: Store):
             work = previous["work"]
         policy = dict(
             seriesId=ident,
-            sourceMode="global",
+            sourceMode="custom" if body.sources else "global",
             generation=token(),
             fileTitle=title,
             folder="",
@@ -205,6 +212,10 @@ def fresh_site(store, sub, site):
 def releases(store, hub, sub, rows, s, policy):
     seen = set()
     candidates = []
+    feed = rss_search.follow_feed(s)
+    if feed and (policy["spec"]["kind"] != "anime" or not s["follow"]):
+        return []
+    rejected = set()
     for number in range(1, 4):
         fresh_site(store, sub, s)
         spec = {
@@ -213,11 +224,22 @@ def releases(store, hub, sub, rows, s, policy):
             "freeOnly": True,
             "page": number,
         }
+        if feed:
+            spec.update(
+                _feed=True,
+                _start=sub["start"],
+                _skip=policy.get("_covered", set()),
+                _round=now() // (60 * max(15, policy.get("interval", 30))),
+            )
         hits, more = hub.lookup(rows, spec, s)
+        spec.pop("_skip", None)
+        spec.pop("_round", None)
         for item, _ in hits:
             if item["rid"] in seen:
                 continue
             seen.add(item["rid"])
+            if feed and item["reason"]:
+                rejected.add(item["reason"])
             if (
                 (
                     not sub["work"].startswith("pending:tmdb:")
@@ -236,6 +258,15 @@ def releases(store, hub, sub, rows, s, policy):
             candidates.append(result(hub, spec, s, item))
         if not more:
             break
+    if rejected and not candidates:
+        policy.setdefault("_notes", []).append(
+            s["label"]
+            + "跳过"
+            + str(len(seen))
+            + "条（"
+            + "、".join(sorted(rejected)[:2])
+            + "）"
+        )
     group = policy.get("preferredGroup") or ""
     return sorted(
         candidates,
@@ -451,6 +482,7 @@ def scan(store, hub, sink, sub, run_id):
             + "、".join(map(str, sorted(blocked)[:12]))
         )
         existing.update(blocked)
+    policy["_covered"] = existing
     groups = []
     unavailable = {key for key, hits in cache.items() if hits is None}
     for site in sources:
@@ -464,6 +496,7 @@ def scan(store, hub, sink, sub, run_id):
             continue
         if s["revision"] != policy["sources"][s["id"]]:
             failed += 1
+            notes.append(s["label"] + "设置已变更，请重新选择站点")
             continue
         try:
             hits = cache.get((s["id"], s["revision"]))
@@ -474,6 +507,7 @@ def scan(store, hub, sink, sub, run_id):
             )
         except packs.ERRORS:
             failed += 1
+            notes.append(s["label"] + "查询或核验失败")
             continue
         groups.append((s, results))
     # Choose the first 29 gaps and the newest across sites, then expand a
@@ -599,6 +633,7 @@ def scan(store, hub, sink, sub, run_id):
                 ):
                     raise
                 failed += 1
+    notes.extend(policy.get("_notes", []))
     remaining = historical_gaps(sub["start"], existing)
     if remaining:
         notes.insert(
@@ -684,18 +719,14 @@ def update(sid: str, body: EditRule, req: Request, store: Store):
             fail(422, "SOURCE", "请至少选择一个可用追更站点")
         for key, rev in body.sources.items():
             site = find_site(rows, key)
-            if not permit(site, user, True) or not supports(
+            if not permit(site, user, True) or not followable(
                 site, policy["spec"]["kind"]
             ):
                 fail(403, "SOURCE", "站点未授权追更")
             if site["revision"] != rev:
                 fail(412, "STALE", "站点设置已变化，请刷新")
             if (local and (site["adapter"] != "sample" or body.start > 12)) or (
-                not local
-                and (
-                    site["adapter"] not in ("colapt", "nexusphp")
-                    or not hub.secret(site)
-                )
+                not local and (site["adapter"] == "sample" or not hub.secret(site))
             ):
                 fail(422, "SOURCE", "起点或来源与订阅不兼容")
         if body.switch and (

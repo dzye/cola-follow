@@ -1,4 +1,4 @@
-"""Direct HTTPS for the four NexusPHP attendance flows. No script execution or redirect replay."""
+"""Direct HTTPS for NexusPHP attendance and C411 profile visits. No script execution or redirect replay."""
 import http.client
 from html.parser import HTMLParser
 from http.cookies import SimpleCookie
@@ -10,14 +10,37 @@ from .nas import HOMES
 from .nexus import _label
 from .recognize import recognize
 
-DIRECT={'lunacd','ptsbao','novahd','lemonhd'}
+DIRECT={'lunacd','ptsbao','novahd','lemonhd','btschool','carpt','c411'}
+
+
+def attendance_url(home):
+    if home == HOMES['btschool']:
+        return home + '?action=addbonus'
+    if home == HOMES['c411']:
+        return home
+    return urljoin(home,'/attendance.php')
 
 
 class Page(HTMLParser):
     def __init__(self,home,html):
         super().__init__()
         self.home=home
-        self.entry=urljoin(home,'/attendance.php')
+        self.profile = None
+        self.shell = False
+        if home == HOMES['c411']:
+            if html is None or re.search(r'<title[^>]*>\s*Connexion|<input[^>]+type=["\']password',html,re.I):
+                self.profile='login'
+            elif re.search('cf-turnstile|challenges.cloudflare.com|Just a moment',html,re.I):
+                self.profile='challenge'
+            elif 'Menu du compte' in html and 'Modifier le profil' in html:
+                self.profile='visit'
+            else:
+                # Some versions render the account menu only after JavaScript runs.
+                self.shell=bool(re.search(r'<title[^>]*>\s*C411 - Tracker BitTorrent francophone\s*</title>',html,re.I))
+                self.profile='unknown'
+            return
+        self.entry=attendance_url(home)
+        self.school_text=[]
         self.logout=False
         self.links=[]
         self.anchor=None
@@ -38,7 +61,11 @@ class Page(HTMLParser):
             href=urljoin(self.home,a.get('href') or '')
             if href.split('?')[0]==urljoin(self.home,'/logout.php'):
                 self.logout=True
-            if urlsplit(href).path=='/attendance.php':
+            if self.home == HOMES['btschool'] and href == self.entry:
+                if 'onclick' in a or 'download' in a:
+                    self.blocked=True
+                self.links.append([])
+            elif self.home != HOMES['btschool'] and urlsplit(href).path=='/attendance.php':
                 parent=parents[-1] if parents else {}
                 classes=(parent.get('class') or '').split()
                 if (self.home!=HOMES['novahd'] and 'medium' in classes and any(p.get('id')=='info_block' for p in parents) or
@@ -77,14 +104,30 @@ class Page(HTMLParser):
                 break
 
     def handle_data(self,text):
+        if self.home == HOMES['btschool'] and not any(tag in ('script','style') for tag,_ in self.stack):
+            self.school_text.append(text)
         if self.anchor is not None:
             self.anchor.append(text)
         if self.form:
             self.form['text'].append(text)
 
     def state(self):
+        if self.profile is not None:
+            return dict(status=self.profile)
         if not self.logout:
             return {'status':'login'}
+        if self.home == HOMES['btschool']:
+            if self.blocked or self.dialog or len(self.links)>1:
+                return {'status':'unknown'}
+            text=''.join(''.join(self.school_text).split())
+            amounts=re.findall(r'今天签到您获得([1-9][0-9]{0,8})(?![0-9.])',text)
+            if len(amounts)==1 and not self.links:
+                return dict(status='claimed',amount=int(amounts[0]))
+            if amounts:
+                return {'status':'unknown'}
+            if re.search(r'(?:今天|今日)(?:您)?已(?:经)?签到',text) and not self.links:
+                return {'status':'claimed'}
+            return {'status':'available' if self.links else 'unknown'}
         if self.blocked or len(self.links)!=1:
             return {'status':'unknown'}
         result=_label(''.join(self.links[0]))
@@ -130,11 +173,15 @@ class Client:
     def __init__(self,site,items):
         self.home=HOMES[site]
         self.host=urlsplit(self.home).hostname
-        self.entry=urljoin(self.home,'/attendance.php')
+        self.entry=attendance_url(self.home)
         self.jar={c['name']:c['value'] for c in items if c['expires']==-1 or c['expires']>time.time()}
 
     def request(self,url,fields=None):
+        if self.home == HOMES['c411'] and (url != self.home or fields is not None):
+            raise ValueError('profile only')
         if url not in (self.home,self.entry) and url.split('?')[0]!=urljoin(self.home,'/image.php'):
+            raise ValueError('destination')
+        if self.home == HOMES['btschool'] and (url not in (self.home,self.entry) or fields is not None):
             raise ValueError('destination')
         if fields is not None and url!=self.entry:
             raise ValueError('form')
@@ -156,6 +203,12 @@ class Client:
             if fields is not None:
                 # Never follow the response redirect. Only the fresh home receipt counts.
                 return None
+            if self.home == HOMES['c411']:
+                if response.status == 401 or (response.status in (301,302,303,307,308) and
+                        urlsplit(response.getheader('Location','')).path == '/login'):
+                    return Page(self.home,None)
+                if response.status == 403:
+                    return Page(self.home,'cf-turnstile')
             if response.status in (301,302,303,307,308) and '/login.php' in response.getheader('Location',''):
                 return Page(self.home,'')
             if response.status!=200:
@@ -172,7 +225,13 @@ class Client:
 
 def check(nas,site,day,items,audit,continuation):
     client=Client(site,items)
-    state=client.request(client.home).state()
+    page=client.request(client.home)
+    state=page.state()
+    if site=='c411' and page.shell and client.jar:
+        # A generic app shell alone proves nothing. Verify the same private URL
+        # actually rejects an anonymous browser before counting it as a visit.
+        if Client(site,[]).request(client.home).state()['status']=='login':
+            state={'status':'visit'}
     if audit or not nas.may_act(site,day):
         return state['status']
     def record(result,run=False):
@@ -189,6 +248,7 @@ def check(nas,site,day,items,audit,continuation):
         if decision['action']!='claim':
             return decision['status']
     detail=None
+    landing=None
     try:
         if nas.may_act(site,day):
             landing=client.request(client.entry)
@@ -205,7 +265,9 @@ def check(nas,site,day,items,audit,continuation):
     except Exception:
         pass
     try:
-        after=client.request(client.home).state()
+        after=landing.state() if site=='btschool' and landing else None
+        if not after or after['status']!='claimed':
+            after=client.request(client.home).state()
         if after['status']=='available' and not detail:
             time.sleep(3)
             after=client.request(client.home).state()

@@ -1,3 +1,4 @@
+import Spinner from "./sera/loaders";
 import { EditorDialog, Paged } from "./overlays";
 export { Pager } from "./overlays";
 import { type InputHTMLAttributes, type ReactNode, useState } from "react";
@@ -5,7 +6,110 @@ import { inputClass } from "./sera/login";
 import Password from "./sera/password";
 import Button from "./sera/button";
 import ComboBox from "./sera/combo-box";
+import Card from "./sera/card";
+import MultiSelect, { type MultiSelectOption } from "./sera/multiselector";
+import { Inbox, Search, SearchX } from "lucide-react";
 import { api, useJob, useRead, date, type User } from "./client";
+
+export function Loading({ children = "加载中…" }: { children?: string }) {
+  return (
+    <span className="loading-state" role="status">
+      <Spinner size="sm" label="" aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
+export function EmptyState({
+  children,
+  kind = "empty",
+  compact = false,
+  loading = false,
+}: {
+  children: ReactNode;
+  kind?: "empty" | "search" | "filtered";
+  compact?: boolean;
+  loading?: boolean;
+}) {
+  if (loading) return <Loading />;
+  const Icon = { empty: Inbox, search: Search, filtered: SearchX }[kind];
+  return (
+    <Card role="status" className="empty" size={compact ? "sm" : "default"}>
+      <Icon aria-hidden="true" size={compact ? 22 : 32} strokeWidth={1.5} />
+      <div>{children}</div>
+    </Card>
+  );
+}
+
+// The search, watch, subscription and refill APIs accept at most 32 explicit sites.
+const siteLimit = 32;
+export function SiteSelect({
+  options,
+  value,
+  onValueChange,
+  requiredSite,
+  ...props
+}: {
+  "aria-label": string;
+  options: MultiSelectOption[];
+  value: string[];
+  onValueChange: (ids: string[]) => void;
+  requiredSite?: string;
+  placeholder: string;
+  emptyText: string;
+}) {
+  const available = options.filter((o) => !o.disabled).map((o) => o.value);
+  const all =
+    available.length > 0 && available.every((id) => value.includes(id));
+  const tooMany = available.length > siteLimit;
+  const locked = requiredSite ? [requiredSite] : [];
+  function change(ids: string[]) {
+    onValueChange(
+      requiredSite && !ids.includes(requiredSite)
+        ? [requiredSite, ...ids]
+        : ids,
+    );
+  }
+  return (
+    <div className="site-select">
+      <MultiSelect
+        {...props}
+        placeholder={available.length ? props.placeholder : props.emptyText}
+        compact
+        searchPlaceholder="查找站点"
+        disabled={!available.length}
+        options={options.map((o) => ({
+          ...o,
+          disabled:
+            o.disabled ||
+            o.value === requiredSite ||
+            (value.length >= siteLimit && !value.includes(o.value)),
+        }))}
+        value={value}
+        onValueChange={change}
+        clearable={!all && value.length > locked.length}
+      />
+      <Button
+        type="button"
+        variant="outline"
+        disabled={tooMany || available.length <= locked.length}
+        onClick={() =>
+          change(
+            all
+              ? locked
+              : [
+                  ...value.filter((id) => available.includes(id)),
+                  ...available.filter((id) => !value.includes(id)),
+                ],
+          )
+        }
+      >
+        {all ? "清空" : "全选"}
+      </Button>
+      {tooMany && <small>最多选择 {siteLimit} 个站点，请逐个选择。</small>}
+    </div>
+  );
+}
 
 export function Remote<T>({
   path,
@@ -24,7 +128,7 @@ export function Remote<T>({
         </Button>
       </>
     );
-  return data === undefined ? <p role="status">正在读取…</p> : children(data);
+  return data === undefined ? <Loading>正在读取…</Loading> : children(data);
 }
 
 export function Message({ text }: { text?: string }) {
@@ -133,9 +237,9 @@ export function Account({ user }: { user: User }) {
     b = useJob();
   const [saved, set] = useState(false);
   return (
-    <section className="narrow">
-      <h1>我的账号</h1>
+    <section className="account-settings">
       <form
+        className="settings-form"
         onSubmit={(e) => {
           e.preventDefault();
           const values = fields(e.currentTarget);
@@ -147,20 +251,28 @@ export function Account({ user }: { user: User }) {
           });
         }}
       >
-        <p>
-          {user.username} · {user.role === "admin" ? "管理员" : "普通用户"}
-        </p>
-        <Field
-          label="显示名"
-          name="display"
-          maxLength={40}
-          defaultValue={user.display}
-        />
+        <div className="heading">
+          <h1>我的账号</h1>
+          <Button loading={a.busy}>保存显示名</Button>
+        </div>
+        <div className="settings-grid">
+          <div className="field">
+            账号
+            <span className="account-identity">
+              {user.username} · {user.role === "admin" ? "管理员" : "普通用户"}
+            </span>
+          </div>
+          <Field
+            label="显示名"
+            name="display"
+            maxLength={40}
+            defaultValue={user.display}
+          />
+        </div>
         <Message text={a.error} />
-        <Button disabled={a.busy}>保存显示名</Button>
       </form>
-      <h2>修改密码</h2>
       <form
+        className="settings-form settings-section"
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
@@ -174,12 +286,17 @@ export function Account({ user }: { user: User }) {
           });
         }}
       >
-        <Secret label="当前密码" name="current" />
-        <NewPassword />
+        <div className="heading">
+          <h2>修改密码</h2>
+          <Button loading={b.busy}>更新密码</Button>
+        </div>
+        <div className="settings-grid settings-triple">
+          <Secret label="当前密码" name="current" />
+          <NewPassword />
+        </div>
         <small>修改后其他设备将退出登录，现有 Agent 令牌将失效。</small>
         <Message text={b.error} />
         {saved && <p role="status">密码已修改</p>}
-        <Button disabled={b.busy}>更新密码</Button>
       </form>
       <Agents key={String(saved)} />
     </section>
@@ -228,7 +345,7 @@ const outcomes: Record<string, string> = {
   FAILED: "未完成",
 };
 function Agents() {
-  const { data, error, refresh } = useRead<AgentPanel>("/me/agent");
+  const { data, error, refresh, loading } = useRead<AgentPanel>("/me/agent");
   const job = useJob();
   const [creating, show] = useState(false);
   const [site, select] = useState("");
@@ -239,29 +356,38 @@ function Agents() {
   const [audit, history] = useState(false);
   return (
     <>
-      <div className="row">
-        <strong>我的 Agent</strong>
-        {data && !creating && !raw && Object.keys(data.sites).length > 0 && (
-          <Button
-            variant="outline"
-            onClick={() => {
-              scope("read");
-              select("");
-              show(true);
-              job.setError("");
-            }}
-          >
-            创建令牌
-          </Button>
-        )}
+      <div className="heading settings-section">
+        <h2>我的 Agent</h2>
+        <div className="line">
+          {data && (
+            <Button variant="outline" onClick={() => history(true)}>
+              操作记录
+            </Button>
+          )}
+          {data && !creating && !raw && Object.keys(data.sites).length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                scope("read");
+                select("");
+                show(true);
+                job.setError("");
+              }}
+            >
+              创建令牌
+            </Button>
+          )}
+        </div>
       </div>
       <p>
         MCP 地址{" "}
         <code style={{ overflowWrap: "anywhere" }}>{location.origin}/mcp</code>
       </p>
       <Message text={error} />
-      {!data && !error && <p>正在读取令牌…</p>}
-      {data && !Object.keys(data.sites).length && <p>没有可授权的剧集站点。</p>}
+      {!data && !error && <Loading>正在读取令牌…</Loading>}
+      {data && !Object.keys(data.sites).length && (
+        <EmptyState compact>没有可授权的剧集站点。</EmptyState>
+      )}
       {data && creating && (
         <EditorDialog
           title="创建令牌"
@@ -394,7 +520,14 @@ function Agents() {
         </EditorDialog>
       )}
       {!creating && !raw && <Message text={job.error} />}
-      {data && !data.keys.length && !creating && <p>暂无令牌</p>}
+      {data &&
+        !!Object.keys(data.sites).length &&
+        !data.keys.length &&
+        !creating && (
+          <EmptyState loading={loading} compact>
+            暂无令牌
+          </EmptyState>
+        )}
       <Paged>
         {data?.keys.map((k) => (
           <div className="row" key={k.id}>
@@ -441,35 +574,35 @@ function Agents() {
           </div>
         ))}
       </Paged>
-      <div className="row">
-        <strong>Agent 操作记录</strong>
-        <Button variant="outline" onClick={() => history(!audit)}>
-          {audit ? "收起" : "查看最近 50 条"}
-        </Button>
-      </div>
       {audit && data && (
-        <Remote<AgentPanel["events"]> path="/me/agent/events">
-          {(events) =>
-            !events.length ? (
-              <p>暂无操作记录</p>
-            ) : (
-              <Paged>
-                {events.map((e, i) => (
-                  <div className="row" key={i}>
-                    <div>
-                      {actions[e.action] || e.action} ·{" "}
-                      {outcomes[e.outcome] || e.outcome}
-                      <br />
-                      <small>
-                        {e.name} · {data.sites[e.site] || e.site} · {date(e.at)}
-                      </small>
+        <EditorDialog
+          title="Agent 操作记录 · 最近 50 条"
+          close={() => history(false)}
+        >
+          <Remote<AgentPanel["events"]> path="/me/agent/events">
+            {(events) =>
+              !events.length ? (
+                <EmptyState compact>暂无操作记录</EmptyState>
+              ) : (
+                <Paged>
+                  {events.map((e, i) => (
+                    <div className="row" key={i}>
+                      <div>
+                        {actions[e.action] || e.action} ·{" "}
+                        {outcomes[e.outcome] || e.outcome}
+                        <br />
+                        <small>
+                          {e.name} · {data.sites[e.site] || e.site} ·{" "}
+                          {date(e.at)}
+                        </small>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </Paged>
-            )
-          }
-        </Remote>
+                  ))}
+                </Paged>
+              )
+            }
+          </Remote>
+        </EditorDialog>
       )}
     </>
   );

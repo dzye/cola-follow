@@ -101,6 +101,7 @@ python3 tests/browser.py
 - `sites.py` 管理站点授权，`catalog.py` 处理搜索与核验，`connectors.py` 绑定独立凭据，`subscriptions.py` 管理追更。协议解析与下载器客户端位于 `cola2/legacy/`，运行时不导入旧工程。
 - `packs.py` 核对真实文件索引、优先级、命名与分集进度。`switching.py` 处理停滞采样、换源与中断保护。`protection.py` 处理每站共用的做种下限、库存核对与个人锁定。
 - `web/src/sera` 为官方组件源码、[来源摘要](web/src/sera/sources.json)及 [MIT 许可](web/src/sera/LICENSE)。登录沿用[第八阶段适配结论](../Cola%202.0%20重构项目/08-技术可行性验证/01-组件与三端验证.md)，改为用户名、中文校验及显隐文案，通用字段复用 Login 的输入样式。搜索使用受控值与显式提交。筛选复用 ComboBox，导航与菜单使用 Navbar、Dock、Dropdown。无第二套 UI 库。
+- `web/src/ui.tsx` 组合 Sera UI 的 [Spinner](https://seraui.com/docs/loaders)、Card、MultiSelect 和 Button。首次读取和用户主动查询显示加载反馈，后台轮询保留已有内容。请求失败显示接口错误，成功且无结果才显示空状态。站点全选只选当前可用项，保留必选来源和已有顺序。取种核验依据 `/sources` 的 `rssOnly` 排除不支持核验的站点，服务端再次校验。
 - [第九阶段范围与验收](../Cola%202.0%20重构项目/09-工程初始化与基础框架开发/00-工程交付与验证.md)
 
 ## 第十阶段 · 任务中心与签到
@@ -156,3 +157,21 @@ python3 tests/browser.py
 追更优先使用已配置的作品映射。未配置的来源可在本次扫描内按 TMDB 核验的剧名或原名、首播年、季号及分集信息匹配。同年重名、证据不足或存在冲突时不自动建立新映射。追更仍受站点授权、优先级和下载策略限制。
 
 生产配置默认直连。仅当 NAS 有可信且可长期访问的 HTTP CONNECT 服务时，才设置 `COLA2_NOVA_PROXY=http://host:port`。仅 NovaHD 的 Catalogs 请求经该地址建立 HTTPS 隧道，保留证书验证。地址不能带账号密码。代理故障时不自动改为直连。该变量不改变下载器或 Tracker 的网络配置。
+
+## BTSCHOOL、CarPT 和 C411 搜索
+
+管理员在「站点管理」里选择相应的 RSS 搜索模板。保存后进入「凭据与验证」。BTSCHOOL 和 CarPT 使用本站生成的 BT RSS 地址中的 32 位 Passkey，C411 使用「Intégrations API」中只有 Torznab/RSS 读取权限的 API Key。不要把完整链接或登录 Cookie 填进搜索凭据。保存凭据后重启 Web 服务，再到「找资源」勾选来源。新站默认关闭成员授权和自动追更。
+
+|站点 ID|主机|检索入口|剧集 / 动画 / 电影 / 音乐|
+|---|---|---|---|
+|btschool|pt.btschool.club|/torrentrss.php|406 / 407 / 405 / 409|
+|carpt|carpt.net|/torrentrss.php|402 / 403 / 401 / 406|
+|c411|c411.org|/api，Torznab|5000 / 5070 / 2000 / 3010|
+
+前两站每次检索最多返回 50 条。RSS 没有提供人数时显示未知，不能确认免费的结果在「只看免费」下不会显示。独立搜索和监听不支持从这三站直接取种。搜索授权与浏览器登录会话分开管理。
+
+## 动画订阅选站
+
+管理员在站点管理中开启追更后，选择「我的订阅 → 添加订阅」，搜索作品并将类型设为「动漫」。选择「自动选站」可按现有全局优先级查询。选择具体站点后只查询该站，站点不可用时请在订阅设置中重新选择。原有自定义订阅保留原范围。
+
+RetroToon、BTSCHOOL、CarPT 和 C411 仅新增动画单集追更，不参与合集或自动换源。只有缺集且能够核实作品、季集、画质、免费、无 H&R、做种和文件信息时才可交付。保种义务未确认豁免时跳过。BTSCHOOL、CarPT 和 C411 的站内核验还需要[配对接收器](../checkin/README.md)的本地通信接口，以及对应站点有效的登录会话和已启用的计划。只开启搜索授权无法完成这些核验。

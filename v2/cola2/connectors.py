@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from . import packs
 from .common import digest, now
+from .legacy import rss_search
 from .legacy.clients import QB, Cola, Problem, valid_path
 from .legacy.cola_terms import free_status
 from .legacy.source_audit import (
@@ -34,6 +35,59 @@ from .sites import registry
 
 CATALOG = {"coast": "远岸", "forest": "森林来信", "night": "夜航"}
 SAMPLE = "sandbox-v1"
+
+
+def anime_receipt(key, rid):
+    from .attendance import Client
+
+    client = Client()
+    try:
+        if not client.path:
+            raise ValueError
+        instance = client.exchange({})["instance"]
+        reply = client.exchange(
+            dict(
+                operation="anime_detail",
+                key=key,
+                ids=[] if key == "c411" else [int(rid)],
+                instance=instance,
+            )
+        )
+        if not isinstance(reply, dict) or "hr" not in reply:
+            raise ValueError
+        return reply
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Problem("无法核对站内规则，请检查签到接收器和登录状态") from None
+
+
+def check_anime(site, row, token, receipts):
+    key = site["id"]
+    if (
+        not re.fullmatch("[a-fA-F0-9]{40}", row.digest or "")
+        or not row.size
+        or not rss_search.checked_link(site, row.rid, token, row.link)
+    ):
+        return "缺少可核对的 Hash 或取种地址"
+    if site["adapter"] == "nexusphp":
+        if len(receipts) >= 3:
+            return "本轮详情核验已达上限"
+        info = receipts[row.rid] = anime_receipt(key, row.rid)
+        if info.get("hash") != row.digest:
+            return "详情 Hash 不匹配"
+        row.free = info.get("free") is True
+        row.seeds = info.get("seeds")
+        row.hr = info["hr"]
+    if row.free is not True:
+        return "目前仅允许已确认免费的版本"
+    if key == "c411":
+        if key not in receipts:
+            receipts[key] = anime_receipt(key, row.rid)
+        row.hr = receipts[key]["hr"]
+    if type(row.hr) is not int or row.hr != 0:
+        return "存在 H&R 或未确认豁免"
+    if type(row.seeds) is not int or row.seeds <= 0:
+        return "无做种或做种未知"
+    return ""
 
 
 def feed_binding(site):
@@ -265,14 +319,29 @@ class Hub:
         if self.site_observer:
             self.site_observer(key)
         items = []
+        rss_only = bool(rss_search.categories(site))
+        feed = (
+            spec.get("_feed") is True
+            and kind == "anime"
+            and site.get("follow")
+            and rss_search.follow_feed(site)
+        )
+        receipts = {}
+        if feed and site["adapter"] == "nexusphp" and releases and "_round" in spec:
+            # Rotate the detail budget so older gaps are not starved.
+            offset = 3 * spec["_round"] % len(releases)
+            releases = releases[offset:] + releases[:offset]
         for row in releases[:100]:
+            if feed and spec.get("_target", row.rid) != row.rid:
+                continue
             if evaluate(
                 row,
                 kind,
                 normalized(spec["query"]),
                 spec.get("year", ""),
                 [spec["quality"]] if spec["quality"] else [],
-                spec["freeOnly"],
+                spec["freeOnly"] and not feed,
+                rss_site=key if rss_only else None,
             ):
                 continue
             # Only explicit, operator-approved identities. Never fuzzy title matching.
@@ -291,6 +360,14 @@ class Hub:
                     )
                     if match and declared(row, season) == {int(match[1])}:
                         bindings.add(canonical)
+            if (
+                feed
+                and row.media_id
+                and row.media_id == str(spec.get("_series", {}).get("id", ""))
+            ):
+                # A matching TMDB identifier supplies a missing year only.
+                # Any explicit conflicting year still fails matches_release.
+                row.year = spec["_series"]["year"]
             explicit = bool(bindings)
             if key == "cola" and kind in ("tv", "anime"):
                 canonical = rules.get("media", {}).get(row.media_id, "")
@@ -306,7 +383,7 @@ class Hub:
                 binding = ""
             if (
                 not explicit
-                and site["adapter"] in ("nexusphp", "colapt")
+                and (feed or site["adapter"] in ("nexusphp", "colapt"))
                 and (key != "cola" or row.media_id)
                 and matches_release(row, spec)
             ):
@@ -330,7 +407,9 @@ class Hub:
                 and not CHINESE.search(row.title + " " + row.extra)
             )
             reason = ""
-            if kind in ("music", "private"):
+            if rss_only and not feed:
+                reason = "RSS 仅支持搜索，下载条件请到站内核对"
+            elif kind in ("music", "private"):
                 reason = "此分组仅支持搜索与监听"
             elif not self.qb:
                 reason = "未授权下载器"
@@ -346,6 +425,24 @@ class Hub:
                 reason = "资源类型待核对"
             elif row.warnings and key == "dc":
                 reason = "分卷待核对"
+            elif feed:
+                if (
+                    len(eps) != 1
+                    or eps[0] < spec.get("_start", 1)
+                    or eps[0] in spec.get("_skip", ())
+                ):
+                    continue
+                if row.media_id and row.media_id != str(
+                    spec.get("_series", {}).get("id", "")
+                ):
+                    reason = "站点作品编号不匹配"
+                elif any(
+                    int(a) != eps[0] or int(b or a) != eps[0]
+                    for a, b in CHINESE.findall(row.title)
+                ):
+                    reason = "集号冲突"
+                else:
+                    reason = check_anime(site, row, secret, receipts)
             elif row.free is not True:
                 reason = "目前仅允许已确认免费的版本"
             if not re.fullmatch("[a-fA-F0-9]{40}", str(row.digest or "")):
@@ -378,7 +475,7 @@ class Hub:
                 )
             )
         return sorted(
-            items, key=lambda item: (bool(item[0]["reason"]), -item[0]["seeds"])
+            items, key=lambda item: (bool(item[0]["reason"]), -(item[0]["seeds"] or 0))
         ), more
 
     def prepare(self, rows, s, item, automatic=False):
@@ -393,7 +490,22 @@ class Hub:
             }, None
         # Re-read the exact site. An explicit choice never falls back to another source.
         spec = item["spec"]
-        results, _ = self.lookup(rows, spec, s)
+        feed = (
+            rss_search.follow_feed(s)
+            and spec.get("_feed") is True
+            and spec["kind"] == "anime"
+        )
+        if feed and not (
+            automatic
+            and s["follow"]
+            and item["free"] is True
+            and item["hr"] == 0
+            and len(item["episodes"]) == 1
+        ):
+            raise Problem("仅允许已核验的动画单集追更")
+        results, _ = self.lookup(
+            rows, dict(spec, _target=item["rid"]) if feed else spec, s
+        )
         pair = next(((a, b) for a, b in results if a["rid"] == item["rid"]), None)
         if not pair or any(pair[0][k] != item[k] for k in pair[0] if k != "seeds"):
             raise Problem("来源、费用或版本已变化，请重新搜索")
@@ -402,6 +514,8 @@ class Hub:
         client = self.catalog(rows)
 
         def check(detail):
+            if feed:
+                return
             if key == "cola":
                 check_cola(detail, item)
                 return
@@ -418,7 +532,9 @@ class Hub:
             if automatic and detail.get("hr") != 0:
                 raise Problem("保种状态未确认")
 
-        if automatic and (s["adapter"] not in ("colapt", "nexusphp") or row.hr != 0):
+        if automatic and (
+            (not feed and s["adapter"] not in ("colapt", "nexusphp")) or row.hr != 0
+        ):
             raise Problem("自动交付要求明确无 H&R 标记")
         report, raw = client.read(
             key,
@@ -468,7 +584,11 @@ class Hub:
 
     def recheck(self, rows, s, item):
         # A fresh lookup is read-only. Never re-fetch a torrent on submit.
-        hits, _ = self.lookup(rows, item["spec"], s)
+        spec = item["spec"]
+        feed = spec.get("_feed") is True and rss_search.follow_feed(s)
+        hits, _ = self.lookup(
+            rows, dict(spec, _target=item["rid"]) if feed else spec, s
+        )
         match = next((a for a, b in hits if a["rid"] == item["rid"]), None)
         if not match or any(
             match[k] != (item.get("declared", item[k]) if k == "episodes" else item[k])
@@ -480,6 +600,8 @@ class Hub:
             match["size"] and match["size"] != item["size"]
         ):
             raise Problem("文件发生变化，请重新核验")
+        if feed:
+            return
         if s["adapter"] == "nexusphp":
             self.detail(rows, s, item)
         elif s["adapter"] == "colapt":

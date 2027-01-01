@@ -13,6 +13,7 @@ from pydantic import Field
 from . import attendance, connectors, site_login
 from .common import Body, Store, digest, fail, token
 from .identity import actor, audit, revision
+from .legacy import rss_search
 from .legacy.clients import QB, Problem, valid_qb_url
 from .legacy.source_clients import xml_channel
 from .legacy.source_registry import AUTH
@@ -385,7 +386,11 @@ def site_settings(key: str, req: Request, store: Store):
                 "label": s["label"],
                 "domain": s["domain"],
                 "adapter": s["adapter"],
-                "auth": AUTH[s["adapter"]],
+                "auth": (
+                    "Torznab API Key" if s["adapter"] == "torznab" else "RSS Passkey"
+                )
+                if rss_search.categories(s)
+                else AUTH[s["adapter"]],
                 "session": site_login.session_view(s, sessions, bool(receiver.path)),
                 "works": binding.get("works", {}),
                 "series": binding.get("series", {}),
@@ -449,6 +454,12 @@ def candidate(body, name, cfg, rows):
     secret = body.credential or old.get("token")
     if not secret or not secret.isprintable():
         fail(422, "TOKEN", "请填写站点凭据")
+    if (
+        rss_search.categories(site)
+        and site["adapter"] == "nexusphp"
+        and not rss_search.valid_key(secret)
+    ):
+        fail(422, "TOKEN", "请填写本站 RSS 链接中的 32 位 Passkey")
     rss = "" if body.clearRSS else body.rss or old.get("rss", "")
     if rss and body.action != "test":
         validate_rss(site, rss)

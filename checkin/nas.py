@@ -55,6 +55,13 @@ class Scheduler:
                 CREATE TABLE IF NOT EXISTS luna_posts(day TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS cola_daily(day TEXT PRIMARY KEY);
             """)
+            # Extend only a complete pre-upgrade plan. New sites require opt-in.
+            previous = {r[0] for r in db.execute("SELECT site FROM timetable")}
+            if previous == set(SITES[:8]):
+                with db:
+                    for index, site in enumerate(SITES[8:], 8):
+                        db.execute("INSERT OR IGNORE INTO timetable VALUES(?,0,?)",
+                                   (site, f"09:{index * 5:02d}"))
         self.wake = threading.Event()
 
     def dashboard(self, db):

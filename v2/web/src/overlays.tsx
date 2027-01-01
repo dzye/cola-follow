@@ -58,17 +58,21 @@ export function Pager({
   next,
   total,
   go,
+  children,
 }: {
+  children?: ReactNode;
   number: number;
   next: number | null;
-  total: number;
+  total?: number;
   go: (v: number) => void;
 }) {
+  if (total === 0 && number === 1 && !next && !children) return null;
   return (
     <div className="line pager">
-      <small>共 {total} 条</small>
+      {children}
+      {total !== undefined && <small>共 {total} 条</small>}
       {next || number > 1 ? (
-        <>
+        <div className="line page-buttons">
           <Button
             variant="outline"
             disabled={number === 1}
@@ -84,7 +88,7 @@ export function Pager({
           >
             下一页
           </Button>
-        </>
+        </div>
       ) : null}
     </div>
   );

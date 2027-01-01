@@ -135,7 +135,7 @@ class TestReceiver(unittest.TestCase):
                         enabled=False,
                     )
                 )
-                self.assertEqual(len(settings["events"]), 7)
+                self.assertEqual(len(settings["events"]), len(nas.SITES) - 1)
                 with self.assertRaises(ValueError):
                     scheduler.dispatch(
                         dict(
@@ -157,10 +157,10 @@ class TestReceiver(unittest.TestCase):
                         enabled=False,
                     )
                 )
-                self.assertEqual(len(final["events"]), 7)
+                self.assertEqual(len(final["events"]), len(nas.SITES) - 1)
                 self.assertTrue(all(e["at"] == "12:00" for e in final["events"]))
                 scheduler.tick()
-                self.assertEqual(len(scheduler.manage({})["events"]), 7)
+                self.assertEqual(len(scheduler.manage({})["events"]), len(nas.SITES) - 1)
 
     def test_clock(self):
         with TemporaryDirectory(
@@ -217,7 +217,7 @@ class TestReceiver(unittest.TestCase):
             CenterScheduler(root, Ledger(root)).tick()
         self.assertEqual(sorted(called), sorted(nas.SITES))
         info = Snapshot.model_validate(client.exchange({}))
-        self.assertEqual(len(info.events), 8)
+        self.assertEqual(len(info.events), len(nas.SITES))
         self.assertNotIn("private-fixture", str(info))
         self.assertEqual(
             next(e for e in info.events if e.site == "lunacd").result, "error"
@@ -233,11 +233,11 @@ class TestReceiver(unittest.TestCase):
         after = Snapshot.model_validate(client.exchange(cmd))
         self.assertNotIn("lunacd", after.synced)
         self.assertFalse(after.plan["lunacd"].enabled)
-        self.assertEqual(len(after.events), 8)
+        self.assertEqual(len(after.events), len(nas.SITES))
         self.assertTrue(all(e.at == "00:00" for e in after.events))
         self.assertTrue(client.exchange(cmd)["conflict"])
-        self.assertEqual(len(called), 8)
-        self.assertEqual(len(after.synced), 7)
+        self.assertEqual(len(called), len(nas.SITES))
+        self.assertEqual(len(after.synced), len(nas.SITES) - 1)
 
 
 if __name__ == "__main__":

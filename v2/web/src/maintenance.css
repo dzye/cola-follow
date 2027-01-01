@@ -44,9 +44,6 @@
   .maintenance .mwide {
     grid-column: auto;
   }
-  .maintenance .row .line {
-    justify-content: start;
-  }
   .maintenance [role="tab"] {
     padding-inline: 7px;
   }

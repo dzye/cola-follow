@@ -1,12 +1,15 @@
-# Cola Follow 2.0 · RC4
+# Cola Follow 2.0 · RC8
 
-新版源码和部署配置位于 [v2](v2/)。本次更新包含顶部系统管理菜单、紧凑多选、分页列表及弹窗编辑。
+在「我的订阅 → 添加订阅」中选择作品后，可在「类型」旁直接指定追更站点，也可以保留自动选站。固定站点不可用时不会切换来源。动画新增 RetroToon、BTSCHOOL、CarPT、C411 四个可选来源，沿用免费、无 H&R 和只补缺集的限制。部分站点有保种义务，无法确认豁免时会跳过。
+
+本版一并更新列表分页与筛选布局、站点选择、加载反馈、空状态和错误提示。源码、测试与部署说明见 [v2](v2/)。签到接收器支持十一站，C411 仅记录每日访问。配对与本地核验接口见[签到说明](checkin/README.md)。
 
 ```sh
-docker pull mikey9302/cola-follow:2.0.0-rc4
+docker pull mikey9302/cola-follow:2.0.0-rc8
+docker pull mikey9302/cola-follow:checkin-0.3.4
 ```
 
-镜像平台为 linux/amd64。生产部署请先核对 [环境变量](v2/production.env.example) 和 [容器配置](v2/compose.production.yaml)，保持单实例写入。旧版用户请勿直接替换镜像或共用生产数据卷。升级前请备份数据库、配置和写入锁，保留原容器及镜像。
+主程序沿用 RC7 的 `linux/amd64` 平台。生产部署请先核对[环境变量](v2/production.env.example)和[容器配置](v2/compose.production.yaml)，保持单实例写入。升级前备份数据库、配置和写入锁，保留原容器及镜像。已挂载旧源码或静态资源的部署需检查挂载路径。1.x 用户请勿直接替换镜像或共用生产数据卷。
 
 ## 旧版 1.x 使用说明
 

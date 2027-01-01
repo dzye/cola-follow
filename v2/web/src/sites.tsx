@@ -4,7 +4,15 @@ import { useState } from "react";
 import { date, api, useJob, useRead } from "./client";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
-import { Field, Message, Picker, fields, Remote } from "./ui";
+import {
+  Loading,
+  EmptyState,
+  Field,
+  Message,
+  Picker,
+  fields,
+  Remote,
+} from "./ui";
 
 export type Site = {
   id: string;
@@ -27,6 +35,8 @@ export type Site = {
   sample: boolean;
   kind: string;
   supportedKinds?: string[];
+  followKinds?: string[];
+  rssOnly?: boolean;
   revision: number;
 };
 type Definitions = { templates: Site[] };
@@ -69,11 +79,16 @@ function Edit({
   const [handoff, permitSwitch] = useState(flag(!!site?.handoff));
   const [packs, changePacks] = useState(site?.packs ?? "off");
   const special = ["music", "private"].includes(current?.kind ?? kind);
+  const animationFeed =
+    !!current?.rssOnly ||
+    (current?.id === "retro" && current?.adapter === "torznab");
   const canFollow =
-    !special &&
-    (current?.kind ?? kind) !== "movie" &&
-    ["nexusphp", "colapt", "sample"].includes(current?.adapter ?? protocol);
+    animationFeed ||
+    (!special &&
+      (current?.kind ?? kind) !== "movie" &&
+      ["nexusphp", "colapt", "sample"].includes(current?.adapter ?? protocol));
   const eligible =
+    !current?.rssOnly &&
     !special &&
     (current?.adapter ?? protocol) === "nexusphp" &&
     (current?.kind ?? kind) !== "movie";
@@ -121,7 +136,7 @@ function Edit({
                 adapter: current?.adapter ?? protocol,
                 domain: current?.domain ?? v.domain,
                 kind: current?.kind ?? kind,
-                category: Number(v.category || 0),
+                category: Number(current?.category || v.category || 0),
               });
             back();
             refresh();
@@ -146,7 +161,7 @@ function Edit({
                   ...Object.fromEntries(
                     data.templates.map((t) => [
                       t.id + "-" + t.kind,
-                      t.label + " · " + kinds[t.kind],
+                      t.label + " · " + (t.rssOnly ? "RSS" : kinds[t.kind]),
                     ]),
                   ),
                 }}
@@ -226,17 +241,18 @@ function Edit({
         />
         {!site?.sample && (
           <>
-            {(current?.adapter ?? protocol) === "nexusphp" && (
-              <Field
-                label="附加分类编号"
-                name="extra_categories"
-                defaultValue={site?.extra_categories}
-                hint={
-                  (site?.category ? "主分类 " + site.category + "。" : "") +
-                  "同类型的多个编号用英文逗号分隔。"
-                }
-              />
-            )}
+            {!current?.rssOnly &&
+              (current?.adapter ?? protocol) === "nexusphp" && (
+                <Field
+                  label="附加分类编号"
+                  name="extra_categories"
+                  defaultValue={site?.extra_categories}
+                  hint={
+                    (site?.category ? "主分类 " + site.category + "。" : "") +
+                    "同类型的多个编号用英文逗号分隔。"
+                  }
+                />
+              )}
             <Field
               label="保种要求"
               name="seeding"
@@ -251,7 +267,7 @@ function Edit({
               max={1440}
               required
               name="minutes"
-              defaultValue={site?.minutes ?? 15}
+              defaultValue={site?.minutes ?? (current?.rssOnly ? 60 : 15)}
             />
           </>
         )}
@@ -285,7 +301,9 @@ function Edit({
               items={toggle}
             />
             <small>
-              开启后，匹配类型的全局订阅会向此站发送搜索词。优先级数字越小越优先。
+              {animationFeed
+                ? "仅追更动画单集。费用或 H&R 状态未确认时跳过。"
+                : "开启后，匹配类型的全局订阅会向此站发送搜索词。优先级数字越小越优先。"}
             </small>
           </div>
         )}
@@ -334,7 +352,9 @@ function Edit({
 }
 
 export function Sites() {
-  const { data, error, refresh } = useRead<{ items: Site[] }>("/admin/sites");
+  const { data, error, refresh, loading } = useRead<{ items: Site[] }>(
+    "/admin/sites",
+  );
   const [credentials, choose] = useState<Site>();
   const [editing, set] = useState<Site | null>();
   const back = () => {
@@ -376,34 +396,46 @@ export function Sites() {
             )}
           </Remote>
         )}
-        <Button disabled={!data} onClick={() => set(null)}>
-          新增站点
-        </Button>
+        <div className="line">
+          <Protection />
+          <Button disabled={!data} onClick={() => set(null)}>
+            新增站点
+          </Button>
+        </div>
       </div>
       <Message text={error} />
-      {!data && !error && <p>正在加载…</p>}
+      {!data && !error && <Loading>正在加载…</Loading>}
+      {data && !data.items.length && (
+        <EmptyState loading={loading}>暂无站点</EmptyState>
+      )}
       <Paged>
         {data?.items.map((s) => (
           <article className="row" key={s.id}>
             <div>
-              <strong>{s.label}</strong>　
-              <Badge variant={s.enabled && s.ready ? "success" : "secondary"}>
-                {!s.enabled
-                  ? "停用"
-                  : s.sample
-                    ? "本地样本"
-                    : !s.ready
-                      ? "未配置凭据"
-                      : s.delivery
-                        ? "已配置"
-                        : "仅搜索"}
-              </Badge>
+              <div className="line">
+                <strong>{s.label}</strong>
+                <Badge variant={s.enabled && s.ready ? "success" : "secondary"}>
+                  {!s.enabled
+                    ? "停用"
+                    : s.sample
+                      ? "本地样本"
+                      : !s.ready
+                        ? "未配置凭据"
+                        : s.delivery || s.follow
+                          ? "已配置"
+                          : "仅搜索"}
+                </Badge>
+              </div>
               <small>
                 {(s.supportedKinds ?? [s.kind])
                   .map((k) => kinds[k])
                   .join(" / ")}{" "}
                 · 优先级 {s.priority} · {s.members ? "全体成员" : "仅管理员"} ·{" "}
-                {s.follow ? "可追更" : "禁用追更"}
+                {s.follow
+                  ? s.followKinds?.length === 1 && s.followKinds[0] === "anime"
+                    ? "动画可追更"
+                    : "可追更"
+                  : "禁用追更"}
               </small>
               {!s.sample && (
                 <small>
@@ -435,7 +467,6 @@ export function Sites() {
           </article>
         ))}
       </Paged>
-      <Protection />
     </>
   );
 }
@@ -476,7 +507,7 @@ function Protection() {
   const [saved, done] = useState(false);
   const job = useJob();
   return (
-    <section className="top">
+    <>
       <Button variant="outline" onClick={() => setVisible(true)}>
         保种保护与换源
       </Button>
@@ -486,6 +517,7 @@ function Protection() {
           close={() => setVisible(false)}
           busy={job.busy}
         >
+          {!data && !error && <Loading />}
           {data && (
             <>
               <form
@@ -532,12 +564,13 @@ function Protection() {
                   <Button
                     variant="outline"
                     type="button"
+                    loading={job.action === "inspect"}
                     disabled={!data.ready || job.busy}
                     onClick={() =>
                       void job.run(async () => {
                         show(undefined);
                         show(await api<Inventory>(path + "/inspect", "POST"));
-                      })
+                      }, "inspect")
                     }
                   >
                     核对做种数
@@ -551,6 +584,9 @@ function Protection() {
                   <p>
                     核对于 {date(stats.checked)} · 未识别 {stats.unknown} 个任务
                   </p>
+                  {!stats.items.length && (
+                    <EmptyState compact>暂无做种统计</EmptyState>
+                  )}
                   <Paged>
                     {stats.items.map((s) => (
                       <div key={s.id} className="row">
@@ -572,6 +608,6 @@ function Protection() {
           <Message text={error || job.error} />
         </EditorDialog>
       )}
-    </section>
+    </>
   );
 }

@@ -8,7 +8,7 @@ from cola2.db import Database
 
 
 def snapshot(day, history=False):
-    keys = list(attendance.LABELS)
+    keys = list(attendance.LABELS)[:8]  # The historical calendar fixture predates additional sites.
 
     def build(s, i, d, code):
         target = attendance.stamp(d, "09:00")
@@ -42,7 +42,10 @@ def snapshot(day, history=False):
     return dict(
         instance="a" * 32,
         revision=1,
-        plan={r["site"]: dict(enabled=True, time=r["at"]) for r in receipts[:8]},
+        plan={
+            **{s: dict(enabled=False, time="09:00") for s in attendance.LABELS},
+            **{r["site"]: dict(enabled=True, time=r["at"]) for r in receipts[:8]},
+        },
         synced={},
         checks={},
         events=receipts,

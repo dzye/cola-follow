@@ -13,3 +13,8 @@
 !checkin/nexus.py
 !checkin/retrotoon.py
 !checkin/chrome/stations.json
+!v2/receiver.py
+!v2/cola2/__init__.py
+!v2/cola2/site_login.py
+!v2/cola2/seed_sources.py
+!v2/cola2/anime_detail.py

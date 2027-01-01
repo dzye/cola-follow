@@ -6,28 +6,38 @@
 
 0.3.x 起由 NAS 调度。本机扩展只负责设置计划、同步登录会话和显示记录，不再打开站点或执行领取。Mac 关机时，飞牛可在会话有效期内继续运行。站点可能要求重新登录或拒绝跨设备使用会话。
 
-1. 在已配对的 Chrome 打开「多站选源 → 站点管理 → 自动签到」或「扩展程序 → Cola 签到」。首次升级时会显示原来的八站计划。核对勾选和时间，点击「保存到飞牛并同步」。新安装默认全关。
+1. 在已配对的 Chrome 打开「多站选源 → 站点管理 → 自动签到」或「扩展程序 → Cola 签到」。0.3.3 版从完整八站计划升级时保留旧设置，新增三站默认关闭。先升级飞牛接收器与管理端，再重新加载 Chrome 扩展，允许新增的三站权限。核对勾选和时间，点击「保存到飞牛并同步」。新安装默认全关。
 2. 飞牛每 30 秒检查到期站点，按北京时间先后执行。当日已有记录或已开始执行的任务不会因重启重放。COLAPT 另有周锁。LunaCD 打开免费入口前记录尝试，提交表单前再写一次性记录。回执不明时不重试、不补签。
 3. 「同步登录状态」只同步已启用站点的会话。「刷新记录」不触发站点访问。首次保存后，Chrome 运行期间每 6 小时同步一次。已同步只表示飞牛接收了会话，是否有效以 NAS 实际检查为准。站点登录过期时，请在原浏览器重新登录并同步。
 4. 关闭站点并保存会停止该站定时并移除 NAS 上的该站会话。仅关闭 Chrome 不会停用飞牛定时。切换站点账号前先停用该站，不要同时使用旧版扩展。
 
 扩展声明 cookies、storage 和 alarms 权限。只有固定站点和配对 NAS 在授权范围内。会话通过配对密钥加密传输，并使用 NAS 本机生成的独立密钥加密写入 SQLite。登录会话可代表你访问站点，请将 /report 和备份视作敏感数据，限制完整目录的访问权限。禁用或退出浏览器不会撤销已同步的登录会话。
 
-八站均由 NAS 通过 HTTPS 请求固定站点的接口或解析 HTML。运行期间无需 Chrome、Chromium 或 Playwright。站点要求登录、弹出额外验证或结构改变时停止，不回退到浏览器。LunaCD 在本机 NAS 用 Pillow 读取固定尺寸图片并比对字形，无法确定时跳过。识别模板来源为 [libgd 的 Giant 位图字体](https://github.com/libgd/libgd/blob/master/src/gdfontg.c)，原字体署名保留在 recognize.py。
+0.3.4 版为 CarPT 和 BTSCHOOL 加入未标 Secure 的 Cookie 匹配权限，也覆盖 BTSCHOOL 主域的 Cookie。扩展仍只按两个站点各自的 HTTPS 首页筛选登录会话，并加密同步到配对的飞牛。更新后请在 Chrome 重新加载扩展，再点击「同步登录状态」。
+
+各站均由 NAS 通过 HTTPS 请求固定站点的接口或解析 HTML。运行期间无需 Chrome、Chromium 或 Playwright。站点要求登录、弹出额外验证或结构改变时停止，不回退到浏览器。LunaCD 在本机 NAS 用 Pillow 读取固定尺寸图片并比对字形，无法确定时跳过。识别模板来源为 [libgd 的 Giant 位图字体](https://github.com/libgd/libgd/blob/master/src/gdfontg.c)，原字体署名保留在 recognize.py。
 
 ### 使用独立接收器镜像
 
-主程序与签到接收器分别升级。使用 `mikey9302/cola-follow:checkin-0.3.2-r1` 时，容器已包含 NAS 签到代码，无需安装浏览器或复制 Python 源码。首次配对按下方步骤 1 生成公钥。将 `client.pub` 放在当前目录的 `code/`，预先建立仅 UID 1000 可读写的 `state/`，启动后继续步骤 4 和 5。
+主程序与签到接收器分别升级。`mikey9302/cola-follow:checkin-0.3.4` 包含十一站签到及每日访问支持，无需安装浏览器或复制 Python 源码。首次配对按下方步骤 1 生成公钥。将 `client.pub` 放在当前目录的 `code/`，预先建立仅 UID 1000 可读写的 `state/`，启动后继续步骤 4 和 5。
 
 ```sh
 docker run -d --name cola-checkin-bridge --restart always \
   -p 39877:8799 \
   --mount type=bind,src="$PWD/code/client.pub",dst=/probe/client.pub,readonly \
   --mount type=bind,src="$PWD/state",dst=/report \
-  mikey9302/cola-follow:checkin-0.3.2-r1
+  mikey9302/cola-follow:checkin-0.3.4
 ```
 
 端口仅供受信局域网访问。升级前先停止旧接收器并备份，沿用原配对公钥、状态目录和端口，避免两个实例同时调度。源码构建在仓库根目录执行 `docker build -f checkin/Dockerfile .`。
+
+### Cola 2.0 的本地核验接口
+
+默认命令用于独立签到。如需任务中心或动画订阅的站内核验，按以下方式调整上方同一个接收器的启动命令。
+
+- 为接收器创建 UID 1000 专用的通信目录，权限设为 0700。接收器挂载到 `/control`，另加 `-e CHECKIN_DATA=/report -e COLA2_ATTENDANCE_SOCKET=/control/attendance.sock`，在镜像名后指定 `python /opt/cola/receiver.py`。
+- Web 服务以相同 UID 只读挂载这个通信目录，设置相同的 `COLA2_ATTENDANCE_SOCKET`。不要把接收器状态库、配对文件或会话密钥挂进 Web 容器。
+- 使用过旧版源码挂载的部署需要核对挂载项，避免旧文件遮盖镜像内置代码。保留状态目录和原配对公钥。
 
 ### 配对和部署
 
@@ -53,6 +63,9 @@ node checkin/status.cjs
 | COLAPT | 每日登录奖励和每周签到分别加锁，分别请求 | 核对当天登录日期和奖励。周签核对周起点、领取时间、金额和余额增量，跨日不重复计入 |
 | RetroToon | 从首页每日礼物提示进入签到页，只允许每日奖励卡片里的免费领取表单 | 核对本次奖励回执、刷新后的日历已领状态和积分余额。首页没有提示时只从 Attendance 入口查看日历 |
 | BitPorn | 只领取明确的免费固定 BON，抽奖或其他奖励跳过 | 核对当日记录、金额、连续天数加一和 BON 余额增量 |
+| BTSCHOOL | 已登录首页存在唯一的同站 `index.php?action=addbonus` 入口时，每日最多请求一次 | 只按明确的当日签到回执记录魔力。无入口和回执时不推断已签 |
+| CarPT | 首页显示「签到得魔力」时访问一次 `attendance.php` | 首页显示「签到已得」及金额，已签到不再提交 |
+| C411 | 仅访问 `/user/profile`，不使用搜索密钥 | 登录跳转视为失效。若返回通用页面框架，须额外核对匿名访问受限。只记访问，不激活奖励或计算 Zen |
 | DigitalCore | 请求用户状态接口 | 仅当 claimedToday 为真时记录七天周期中的天数，不推断积分金额 |
 | 烧包、NovaHD、LunaCD、LemonHD | 仅在首页明确显示待签时访问一次签到链接 | 刷新首页后显示已签和奖励金额 |
 

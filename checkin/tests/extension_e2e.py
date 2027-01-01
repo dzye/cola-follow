@@ -58,7 +58,7 @@ def luna_picture():
             + chunk(b'IDAT',zlib.compress(b''.join(b'\0'+row for row in rows))) + chunk(b'IEND', b''))
 
 
-def exercise(context, endpoint):
+def exercise(context, endpoint, ext):
     blocked=[]
     def route_request(route):
         req=route.request
@@ -72,15 +72,22 @@ def exercise(context, endpoint):
     report=context.new_page()
     report.goto(worker.url.replace("worker.js","report.html"),wait_until="networkidle")
     report.locator("#results li").first.wait_for(timeout=6000)
-    assert report.locator("#results li").count()==8
+    assert report.locator("#results li").count()==len(json.loads((ext / "stations.json").read_text()))
     for width in (1280,390,320):
         report.set_viewport_size(dict(width=width,height=920))
         assert report.evaluate('document.documentElement.scrollWidth<=innerWidth')
-    context.add_cookies([dict(name="c_secure_uid",value="fixture",domain="www.lunacd.cc",httpOnly=True,secure=True,path="/")])
+    context.add_cookies([
+        dict(name="c_secure_uid",value="fixture",domain=domain,httpOnly=True,secure=secure,path="/")
+        for domain, secure in [("www.lunacd.cc",True),(".btschool.club",False),("carpt.net",False)]
+    ])
+    for label in ("BTSCHOOL","CarPT"):
+        report.locator('#results li').filter(has_text=label).locator("wa-checkbox").click()
     row=report.locator('#results li').filter(has_text="LunaCD")
     row.locator("wa-checkbox").click()
     report.locator("#save").click()
     row.filter(has_text="已同步").wait_for(timeout=7000)
+    for label in ("BTSCHOOL","CarPT"):
+        report.locator('#results li').filter(has_text=label).filter(has_text="已同步").wait_for(timeout=7000)
     assert not worker.evaluate("chrome.alarms.get('cola-daily')")
     assert worker.evaluate("chrome.alarms.get('cola-login-sync')")['periodInMinutes']==360
     assert not blocked
@@ -104,7 +111,7 @@ def run(source):
         for name in ("schedule.js", "worker.js", "transport.js", "stations.json", "report.html", "report.css", "report.js"):
             shutil.copyfile(source / name, ext / name)
         manifest = json.loads((source / "manifest.json").read_text())
-        manifest["host_permissions"] = [p for p in manifest["host_permissions"] if p.startswith("https://")]
+        # Keep the production cookie permissions. All actual site requests are blocked above.
         manifest["host_permissions"].append("http://127.0.0.1/*")
         (ext / "manifest.json").write_text(json.dumps(manifest))
         child = subprocess.Popen([sys.executable, "-B", "-m", "checkin.tests.extension_e2e", "--serve", temp],
@@ -120,7 +127,7 @@ def run(source):
                           "--disable-background-networking", "--no-proxy-server", "--disable-quic",
                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"])
                 try:
-                    exercise(ctx, endpoint)
+                    exercise(ctx, endpoint, ext)
                 finally:
                     ctx.close()
         finally:

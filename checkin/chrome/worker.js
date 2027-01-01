@@ -14,7 +14,8 @@ async function syncSite(cfg,site,home) {
   const scope={colapt:'/api/v1/me/cola',bitporn:'/api/daily',digitalcore:'/api/v1/status'}[site]
   const url=scope?new URL(scope,origin).href:home
   const rows=await chrome.cookies.getAll({url})
-  const loginCookie=c=>allowed.test(c.name) || (site==='colapt' && c.httpOnly && c.secure &&
+  const loginCookie=c=>allowed.test(c.name) ||
+    (site==='c411' && c.httpOnly && /^(?:__Host-|__Secure-)?(?:c411[._-])?(?:auth|token|session|sid|session_token|auth_token|authToken|remember_me(?:_web)?|remember_web|adonis-session|connect[.]sid|jwt)$/i.test(c.name)) || (site==='colapt' && c.httpOnly && c.secure &&
     /^(?:__Host-|__Secure-)?(?:(?:colapt|cola|better-auth|web|pt)[._-])?(?:auth|session|sid|login|token|access|refresh|session_token|auth_token|access_token|refresh_token|jwt)(?:[._-](?:id|key|session|v?[0-9]+))?$/i.test(c.name))
   const relevant=rows.filter(c=>!c.partitionKey && c.value &&
     (origin.hostname===c.domain || c.domain==='.'+origin.hostname ||

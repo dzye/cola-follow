@@ -13,6 +13,7 @@ from http.client import HTTPException, HTTPSConnection
 from urllib import error, parse, request
 from xml.etree import ElementTree as ET
 
+from . import rss_search
 from .clients import USER_AGENT, NoRedirect, Problem
 from .cola_terms import free_status, protection_flag
 from .episodes import coverage
@@ -124,6 +125,8 @@ def torznab(channel):
             clean(item.findtext("title")),
             seed_count(attrs),
             kind="anime",
+            hr=rss_search.torznab_flags(item, retro=True),
+            media_id=attrs.get("tmdbid") or "",
             size=int(item.findtext("size") or attrs.get("size") or 0),
             digest=attrs.get("infohash") or "",
             link=item.find("enclosure").get("url", "")
@@ -339,6 +342,10 @@ class Catalogs:
         registry = self.registry
         adapter = registry.adapter(site)
         base = "https://" + registry.sites[site][1]
+        if rss_search.categories(registry.entries[site]):
+            return rss_search.search(
+                self, registry.entries[site], token, query, kind, page
+            )
         fixed = registry.entries[site]["kind"]
         headers = {"Accept": "application/json", "Authorization": "Bearer " + token}
         if adapter == "torznab":

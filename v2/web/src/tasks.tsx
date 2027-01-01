@@ -6,7 +6,15 @@ import { api, useJob, useRead, percent } from "./client";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
 import Tabs from "./sera/tabs";
-import { Field, Message, Picker, Pager, fields } from "./ui";
+import {
+  Loading,
+  EmptyState,
+  Field,
+  Message,
+  Picker,
+  Pager,
+  fields,
+} from "./ui";
 import "./tasks.css";
 
 const tabs: Record<string, string> = {
@@ -229,7 +237,7 @@ function Runs({
       ))}
     </>
   ) : (
-    <p className="tc-empty">{empty}</p>
+    <EmptyState compact>{empty}</EmptyState>
   );
 }
 function Timeline({ id }: { id: string }) {
@@ -239,6 +247,8 @@ function Timeline({ id }: { id: string }) {
   return (
     <>
       <Message text={error} />
+      {!data && !error && <Loading />}
+      {data && !data.length && <EmptyState compact>暂无状态记录</EmptyState>}
       {data?.map((entry, n) => (
         <small key={n}>
           {stamp(entry.at)} · {entry.transfer}
@@ -324,7 +334,7 @@ function RunDetail({ row, refresh }: { row: Run; refresh: () => void }) {
         </Button>
       </>
     );
-  if (!r) return <p role="status">正在读取详情…</p>;
+  if (!r) return <Loading>正在读取详情…</Loading>;
   const cond = r.conditions,
     sign = r.kind === "attendance";
   return (
@@ -370,12 +380,12 @@ function RunDetail({ row, refresh }: { row: Run; refresh: () => void }) {
           <DownloadStatus row={i} />
         </p>
       ))}
-      {r.items?.length && <Timeline id={r.items[0].id} />}
+      {!!r.items?.length && <Timeline id={r.items[0].id} />}
       <div className="line">
         {sign ? (
           <Button
             variant="outline"
-            disabled={job.busy}
+            loading={job.busy}
             onClick={() =>
               void job.run(async () => {
                 try {
@@ -649,7 +659,7 @@ function Retention({
             )}
             <Message text={job.error} />
             <div>
-              <Button variant="outline" disabled={job.busy}>
+              <Button variant="outline" loading={job.busy}>
                 {preview ? "确认保存" : "预览影响"}
               </Button>
             </div>
@@ -784,9 +794,9 @@ function Overview({
           </div>
         ))
       ) : (
-        <p className="tc-empty">
+        <EmptyState compact>
           {info && !info.online ? "无法核实下次执行时间" : "暂无待执行计划"}
-        </p>
+        </EmptyState>
       )}
       <div className="tc-bar">
         <h2>最近执行</h2>
@@ -964,11 +974,13 @@ function Calendar({
 }
 
 function Filters({
+  loading,
   info,
   r: applied,
   go,
   sites,
 }: {
+  loading: boolean;
   info?: Pick<Receiver, "labels"> | null;
   r: Route;
   go: Go;
@@ -980,6 +992,18 @@ function Filters({
   const change: Go = calendar
     ? go
     : (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const reset = (
+    <Button
+      type="button"
+      variant="ghost"
+      onClick={() => {
+        setDraft({});
+        go({ ...initial, view: r.view, week: r.week });
+      }}
+    >
+      重置
+    </Button>
+  );
   return (
     <div className={calendar ? "tc-filters tc-cal-filters" : "tc-filters"}>
       {info ? (
@@ -1061,7 +1085,9 @@ function Filters({
           change({ day: e.target.value, onlyDay: !!e.target.value })
         }
       />
-      {!calendar && (
+      {calendar ? (
+        <div className="line filter-actions">{reset}</div>
+      ) : (
         <form
           className="tc-search"
           onSubmit={(e) => {
@@ -1077,18 +1103,12 @@ function Filters({
             maxLength={80}
             label="关键词"
           />
-          <Button>搜索</Button>
+          <div className="line filter-actions">
+            <Button loading={loading}>搜索</Button>
+            {reset}
+          </div>
         </form>
       )}
-      <Button
-        variant="ghost"
-        onClick={() => {
-          setDraft({});
-          go({ ...initial, view: r.view, week: r.week });
-        }}
-      >
-        重置
-      </Button>
     </div>
   );
 }
@@ -1114,6 +1134,8 @@ function Scope({ system }: { system: boolean }) {
     if (v && k !== "week") params.set(k, String(v));
   const {
     data: b,
+    loading,
+    poll,
     error,
     refresh,
   } = useRead<Board>((system ? "/system" : "/me") + "/tasks?" + params);
@@ -1121,11 +1143,13 @@ function Scope({ system }: { system: boolean }) {
     job = useJob();
   useEffect(() => {
     const timer = setInterval(() => {
-      if (!document.hidden) refresh();
+      if (!document.hidden) poll();
     }, 30000);
     return () => clearInterval(timer);
   }, []);
   const filter = ["history", "issues", "calendar"].includes(r.view);
+  const waiting =
+    loading && (!b || (filter && r.view !== "calendar" && !b.items.length));
   const content = (
     <>
       <Message text={error || job.error} />
@@ -1158,7 +1182,7 @@ function Scope({ system }: { system: boolean }) {
           {info.configured && (
             <Button
               variant="outline"
-              disabled={job.busy}
+              loading={job.busy}
               onClick={() =>
                 void job.run(async () => {
                   try {
@@ -1180,11 +1204,16 @@ function Scope({ system }: { system: boolean }) {
           r={{ ...r, day: r.day || b?.day || "" }}
           info={system ? info || { labels: {} } : null}
           sites={b?.sites || []}
-          go={go}
+          loading={loading}
+          go={(patch) => {
+            go(patch);
+            refresh();
+          }}
         />
       )}
-      {!b && !error && <p className="tc-empty">正在核对任务…</p>}
+      {waiting && <Loading>正在核对任务…</Loading>}
       {b &&
+        !waiting &&
         (r.view === "overview" ? (
           <Overview b={b} go={go} refresh={refresh} />
         ) : r.view === "calendar" ? (
@@ -1209,8 +1238,39 @@ function Scope({ system }: { system: boolean }) {
                     <a href={manage[k]}>{kinds[k]}</a>
                   </Button>
                 ))}
+                {info && (
+                  <Retention
+                    key={b.retention.revision}
+                    policy={b.retention}
+                    refresh={refresh}
+                  />
+                )}
               </div>
             </div>
+            {info && info.changes.length > 0 && (
+              <details className="tc-policy">
+                <summary>最近计划变更</summary>
+                <Paged>
+                  {info.changes.map((c) => (
+                    <div key={c.revision} className="row">
+                      <div>
+                        版本 {c.revision} · {stamp(c.at)}
+                        <small>
+                          {Object.entries(c.plan)
+                            .map(
+                              ([id, p]) =>
+                                info.labels[id] +
+                                " " +
+                                (p.enabled ? p.time : "暂停"),
+                            )
+                            .join(" · ") || "未配置"}
+                        </small>
+                      </div>
+                    </div>
+                  ))}
+                </Paged>
+              </details>
+            )}
             <Paged>
               {b.plans.map((p) => (
                 <PlanRow
@@ -1222,42 +1282,9 @@ function Scope({ system }: { system: boolean }) {
               ))}
             </Paged>
             {!b.plans.length && (
-              <p className="tc-empty">
+              <EmptyState compact>
                 {info ? "暂无可核实的站点计划" : "暂无个人计划"}
-              </p>
-            )}
-            {info && (
-              <>
-                {info.changes.length > 0 && (
-                  <details className="tc-policy">
-                    <summary>最近计划变更</summary>
-                    <Paged>
-                      {info.changes.map((c) => (
-                        <div key={c.revision} className="row">
-                          <div>
-                            版本 {c.revision} · {stamp(c.at)}
-                            <small>
-                              {Object.entries(c.plan)
-                                .map(
-                                  ([id, p]) =>
-                                    info.labels[id] +
-                                    " " +
-                                    (p.enabled ? p.time : "暂停"),
-                                )
-                                .join(" · ") || "未配置"}
-                            </small>
-                          </div>
-                        </div>
-                      ))}
-                    </Paged>
-                  </details>
-                )}
-                <Retention
-                  key={b.retention.revision}
-                  policy={b.retention}
-                  refresh={refresh}
-                />
-              </>
+              </EmptyState>
             )}
           </>
         ) : (

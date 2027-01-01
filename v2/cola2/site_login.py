@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from . import seed_sources
+from . import anime_detail, seed_sources
 
 # site id -> paired receiver id, immutable domain, search protocol
 IDENTITIES = {
@@ -35,7 +35,7 @@ def binding(sites, site):
 
 
 def session_cookie(db, cipher, key):
-    name = IDENTITIES[key][0]
+    name = key if key in anime_detail.HOSTS else IDENTITIES[key][0]
     row = db.execute(
         "SELECT sealed FROM sessions JOIN timetable USING(site) WHERE site=? AND enabled=1",
         (name,),
@@ -78,9 +78,11 @@ def request_session(db, cipher, request):
         raise ValueError("fields")
     key = request["key"]
     ids = request["ids"]
+    detail = request["operation"] == "anime_detail"
     if (
-        key not in IDENTITIES
-        or type(ids) is not list
+        type(ids) is not list
+        or (key not in (anime_detail.HOSTS if detail else IDENTITIES))
+        or (detail and len(ids) != (0 if key == "c411" else 1))
         or len(ids) > 100
         or any(type(i) is not int or not 0 < i < 10**15 for i in ids)
     ):
@@ -91,6 +93,8 @@ def request_session(db, cipher, request):
     ):
         raise ValueError("receiver")
     cookie = session_cookie(db, cipher, key)
+    if detail:
+        return anime_detail.read(key, ids, cookie)
     if request["operation"] == "verify" and not ids:
         return {"valid": verify(key, cookie)}
     if request["operation"] == "seeds" and ids and key in SEEDS:

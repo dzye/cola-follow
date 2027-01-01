@@ -13,8 +13,14 @@
   padding: 0;
   margin: 0;
 }
-.media-page .mgrid {
+.media-page fieldset > .mgrid:not(:last-child) {
   margin-bottom: 16px;
+}
+.media-page .settings-bar .subtle {
+  margin: 0;
+}
+.media-page .settings-bar {
+  overflow-wrap: anywhere;
 }
 .media-page pre {
   white-space: pre-wrap;

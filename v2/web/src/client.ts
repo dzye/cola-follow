@@ -47,7 +47,9 @@ export async function api<T = unknown>(
   }).catch(() => {
     throw Error("无法连接本地服务，请恢复连接后核对结果");
   });
-  const value = await response.json();
+  const value = await response.json().catch(() => {
+    throw Error("服务返回异常（HTTP " + response.status + "），请稍后重试");
+  });
   if (!response.ok) {
     if (response.status === 401 && identity) location.replace("/login");
     throw Error(value.message || "服务暂不可用");
@@ -63,44 +65,60 @@ export async function api<T = unknown>(
 
 export function useJob() {
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  async function run(fn: () => Promise<void>) {
+  const [action, setAction] = useState<string>();
+  const busy = action !== undefined;
+  async function run(fn: () => Promise<void>, name = "submit") {
     if (busy) return;
     setError("");
-    setBusy(true);
+    setAction(name);
     try {
       await fn();
     } catch (e) {
       setError(e instanceof Error ? e.message : "无法读取数据");
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
-  return { error, busy, run, setError };
+  return { error, busy, action, run, setError };
 }
 
 export function useRead<T>(path: string) {
-  const [state, set] = useState<{ data?: T; error?: string; path: string }>({
+  const [state, set] = useState<{
+    data?: T;
+    error?: string;
+    path: string;
+    version: number;
+  }>({
     path,
+    version: -1,
   });
-  const [version, reload] = useState(0);
+  // Preserve mounted forms on refresh. Background polling should not flash a busy button.
+  const [{ version, quiet }, reload] = useState({ version: 0, quiet: false });
+  const request = (quiet: boolean) =>
+    reload((prev) => ({ version: prev.version + 1, quiet }));
+  if (state.path !== path) set({ path, version: -1 });
   useEffect(() => {
     let live = true;
     api<T>(path).then(
       (data) => {
-        if (live) set({ data, path });
+        if (live) set({ data, path, version });
       },
       (err) => {
-        if (live) set({ error: err.message, path });
+        if (live) set({ error: err.message, path, version });
       },
     );
     return () => {
       live = false;
     };
   }, [path, version]);
+  const pending = state.path !== path || state.version !== version;
   return {
-    ...(state.path === path ? state : {}),
-    refresh: () => reload((x) => x + 1),
+    data: state.path === path ? state.data : undefined,
+    error: pending ? undefined : state.error,
+    loading:
+      pending && (!quiet || state.path !== path || state.data === undefined),
+    refresh: () => request(false),
+    poll: () => request(true),
   };
 }
 export function percent(value: number) {

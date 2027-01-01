@@ -56,7 +56,9 @@ def text(data, key):
     return value.strip()
 
 
-def valid_release(row):
+def valid_release(row, *, rss_site=None):
+    if rss_site == "c411" and re.fullmatch(r"[a-fA-F0-9]{40}", row.rid):
+        return bool(row.title)
     return bool(
         row.title
         and re.fullmatch(r"[1-9][0-9]{0,18}", row.rid)
@@ -70,8 +72,8 @@ def catalog_page(value):
     return value
 
 
-def evaluate(row, kind, query, year, qualities, free):
-    if not valid_release(row):
+def evaluate(row, kind, query, year, qualities, free, *, rss_site=None):
+    if not valid_release(row, rss_site=rss_site):
         return "缺少有效编号或标题"
     if not any(query in normalized(value) for value in (row.title, row.extra)):
         return "关键词未命中"
@@ -88,7 +90,7 @@ def evaluate(row, kind, query, year, qualities, free):
         return "年份不同或未知"
     if not row.allowed:
         return "受限或未发布"
-    if not row.seeds:
+    if not row.seeds and not (rss_site and row.seeds is None):
         return "无做种或做种未知"
     if qualities and (quality(row) or UNKNOWN_RESOLUTION) not in qualities:
         return "画质不同或未知"

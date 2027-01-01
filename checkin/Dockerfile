@@ -10,6 +10,9 @@ COPY checkin/__init__.py checkin/bridge.py checkin/bridge_server.py \
      checkin/http_api.py checkin/http_retro.py checkin/recognize.py \
      checkin/core.py checkin/nexus.py checkin/retrotoon.py ./checkin/
 COPY checkin/chrome/stations.json ./checkin/chrome/
+# Optional local management socket for Cola 2.0. Keep the standalone default.
+COPY v2/receiver.py ./
+COPY v2/cola2/__init__.py v2/cola2/site_login.py v2/cola2/seed_sources.py v2/cola2/anime_detail.py ./cola2/
 USER 1000:1000
 EXPOSE 8799
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

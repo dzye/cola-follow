@@ -2,17 +2,15 @@
   container-type: inline-size;
   overflow-wrap: anywhere;
 }
-.seed-audit .line {
-  margin: 16px 0;
+.seed-audit .list-filter {
   font-size: 14px;
 }
 .seed-line {
   display: grid;
   align-items: center;
-  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1fr) minmax(
-      180px,
-      1.5fr
-    ) 60px;
+  grid-template-columns:
+    minmax(120px, 1fr) minmax(160px, 1fr) minmax(180px, 1.5fr)
+    60px;
   gap: 12px;
   padding: 12px 0;
   font-size: 14px;

@@ -25,6 +25,9 @@ LABELS = {
     "retrotoon": "RetroToon",
     "digitalcore": "DigitalCore",
     "bitporn": "BitPorn",
+    "btschool": "BTSCHOOL",
+    "carpt": "CarPT",
+    "c411": "C411（每日访问）",
 }
 STATUSES = {
     "confirmed": ("success", "领取成功"),

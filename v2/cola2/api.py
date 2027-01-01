@@ -134,7 +134,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
 
     app = FastAPI(
         title="Cola 2" if production else "Cola 2 · 本地开发",
-        version="2.0.0-rc2" if production else "2.0.0-dev",
+        version="2.0.0-rc8" if production else "2.0.0-dev",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
