@@ -26,7 +26,8 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-[38px] px-3 py-2.5 has-[>svg]:px-2.5 has-data-[icon=inline-start]:pl-2.5",
+        default:
+          "h-[38px] px-3 py-2.5 has-[>svg]:px-2.5 has-data-[icon=inline-start]:pl-2.5",
         sm: "h-8 rounded-lg px-2.5 text-xs has-[>svg]:px-2 has-data-[icon=inline-start]:pl-2",
         lg: "h-11 rounded-xl px-6 text-base has-[>svg]:px-4 has-data-[icon=inline-start]:pl-5.5",
         icon: "size-[38px]",
@@ -38,7 +39,7 @@ const buttonVariants = cva(
       variant: "default",
       size: "default",
     },
-  }
+  },
 );
 
 type Ripple = { x: number; y: number; size: number; id: number };
@@ -50,8 +51,7 @@ const rippleColor: Record<string, string> = {
 };
 
 export interface ButtonProps
-  extends React.ComponentProps<"button">,
-    VariantProps<typeof buttonVariants> {
+  extends React.ComponentProps<"button">, VariantProps<typeof buttonVariants> {
   asChild?: boolean;
   loading?: boolean;
   iconLeft?: React.ReactNode;
@@ -84,7 +84,7 @@ function Button({
       : size;
 
   const classes = cn(
-    buttonVariants({ variant, size: resolvedSize, className })
+    buttonVariants({ variant, size: resolvedSize, className }),
   );
 
   if (asChild) {
@@ -119,20 +119,35 @@ function Button({
       onClick={handleClick}
       {...props}
     >
-      {loading ? (
-        <Loader2Icon className="relative z-10 animate-spin" />
-      ) : (
-        iconLeft && (
-          <span data-icon="inline-start" className="relative z-10 inline-flex">
-            {iconLeft}
-          </span>
-        )
+      {loading && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-0 grid place-items-center"
+        >
+          <Loader2Icon className="animate-spin" />
+        </span>
       )}
-      {children != null && <span className="relative z-10">{children}</span>}
-      {!loading && iconRight && (
-        <span className="relative z-10 inline-flex">{iconRight}</span>
+      {iconLeft && (
+        <span
+          data-icon="inline-start"
+          className={cn("relative z-10 inline-flex", loading && "opacity-0")}
+        >
+          {iconLeft}
+        </span>
       )}
-
+      {children != null && (
+        <span className={cn("relative z-10", loading && "opacity-0")}>
+          {children}
+        </span>
+      )}
+      {iconRight && (
+        <span
+          data-icon="inline-end"
+          className={cn("relative z-10 inline-flex", loading && "opacity-0")}
+        >
+          {iconRight}
+        </span>
+      )}
       <span
         aria-hidden
         className="pointer-events-none absolute inset-0 motion-reduce:hidden"
@@ -142,7 +157,7 @@ function Button({
             key={ripple.id}
             className={cn(
               "absolute animate-ripple rounded-full",
-              rippleColor[variant ?? "default"] ?? "bg-foreground/10"
+              rippleColor[variant ?? "default"] ?? "bg-foreground/10",
             )}
             onAnimationEnd={() =>
               setRipples((current) => current.filter((r) => r.id !== ripple.id))

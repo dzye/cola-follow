@@ -68,6 +68,31 @@ def describe(item):
     }
 
 
+def mark_history(db, owner, hits):
+    """Only match the signed-in user's visible records, never by display title."""
+    if not hits:
+        return
+    hashes = set()
+    releases = set()
+    for site, rid, info_hash in db.execute(
+        """
+        SELECT DISTINCT json_extract(o.proof,'$.site'),json_extract(o.proof,'$.rid'),lower(o.hash)
+        FROM visible_records r JOIN operations o ON r.operation=o.id WHERE r.owner=?
+    """,
+        (owner,),
+    ):
+        if info_hash:
+            hashes.add(info_hash)
+        if site and rid:
+            releases.add((site, str(rid)))
+    for hit in hits:
+        hit["hasRecord"] = (
+            hit["hash"].lower() in hashes
+            if hit["hash"]
+            else (hit["site"], hit["rid"]) in releases
+        )
+
+
 @router.post("/searches")
 def search(body: Search, req: Request, store: Store):
     hub = req.app.state.hub
@@ -128,7 +153,9 @@ def search(body: Search, req: Request, store: Store):
         current = actor(db, req)
         rows = snapshot(db)
         db.execute("DELETE FROM search_results WHERE expires<=?", (now(),))
+        mark_history(db, user["id"], hits)
         for item in hits:
+            has_record = item.pop("hasRecord")
             validate(rows, current, hub, item)
             key = token()
             db.execute(
@@ -138,6 +165,7 @@ def search(body: Search, req: Request, store: Store):
             summary = describe(item)
             for field in ("title", "free"):
                 summary.pop(field)
+            summary["hasRecord"] = has_record
             summary["episodeCount"] = len(summary.pop("episodes"))
             public.append({**summary, "id": key, "site": item["site"]})
         db.execute(

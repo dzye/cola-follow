@@ -308,6 +308,7 @@ function Modal({
               <button
                 type="button"
                 data-modal-close
+                disabled={!dismissible}
                 aria-label="关闭"
                 onClick={close}
                 className={cn(

@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { EditorDialog } from "./overlays";
 import { useState, useEffect, type ReactNode } from "react";
 import Badge from "./sera/badge";
@@ -266,7 +267,6 @@ function choices(items: string[]) {
 function Settings({ kind, data, refresh }: Props) {
   const [confirmSend, askSend] = useState(false);
   const [p, set] = useState(data.policy),
-    [msg, say] = useState(""),
     job = useJob();
   useEffect(() => {
     set(data.policy);
@@ -274,7 +274,6 @@ function Settings({ kind, data, refresh }: Props) {
   function change(k: keyof Policy) {
     return (v: string | number | boolean | string[]) => {
       set({ ...p, [k]: v });
-      say("");
     };
   }
   function toggle(k: keyof Policy, label: string) {
@@ -282,24 +281,24 @@ function Settings({ kind, data, refresh }: Props) {
   }
   const notice = kind.endsWith("notify");
   function test(path: string) {
-    say("");
     void job.run(async () => {
       const r = await api<{ summary?: string }>(path, "POST");
-      say(r.summary || "已排队，请核对投递结果");
+      askSend(false);
+      toast.info(r.summary || "已排队，请核对投递结果");
       refresh();
-    });
+    }, "test");
   }
   return (
     <>
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          say("");
+
           void job.run(async () => {
             await api("/media/" + kind, "PUT", p, {
               "If-Match": String(data.revision),
             });
-            say("已保存");
+            toast.success("已保存");
             refresh();
           });
         }}
@@ -314,15 +313,18 @@ function Settings({ kind, data, refresh }: Props) {
           </p>
           <div className="line">
             {data.due && <small>下次检查 {date(data.due)}</small>}
-            <Button disabled={job.busy}>保存设置</Button>
+            <Button loading={job.action === "submit"} disabled={job.busy}>
+              保存设置
+            </Button>
             {notice && (
               <Button
                 type="button"
                 variant="outline"
                 disabled={job.busy}
+                loading={job.action === "test"}
                 onClick={() => {
                   if (confirmSend) test("/media/" + kind + "/test");
-                  askSend(!confirmSend);
+                  else askSend(true);
                 }}
               >
                 {confirmSend ? "确认发送测试" : "发送测试消息"}
@@ -332,6 +334,7 @@ function Settings({ kind, data, refresh }: Props) {
               <Button
                 variant="ghost"
                 type="button"
+                disabled={job.busy}
                 onClick={() => askSend(false)}
               >
                 取消发送
@@ -482,7 +485,6 @@ function Settings({ kind, data, refresh }: Props) {
         </>
       )}
       <Message text={job.error} />
-      {msg && <p role="status">{msg}</p>}
     </>
   );
 }
@@ -516,7 +518,6 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
     [candidates, view] = useState(""),
     [site, setSite] = useState("all"),
     [batch, ask] = useState(false),
-    [msg, say] = useState(""),
     job = useJob();
   const list = useRead<Page<Video>>(
     "/me/subtitles?number=" + n + "&recordId=" + encodeURIComponent(object),
@@ -528,23 +529,28 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
     action: string,
     extra: Record<string, string> = {},
   ) {
-    void job.run(async () => {
-      const r = await api<{ queued: number }>("/me/subtitles", "POST", {
-        records,
-        action,
-        ...extra,
-      });
-      say(
-        r.queued
-          ? "已排队 " + r.queued + " 项"
-          : "没有符合条件的视频，请核对选集和下载状态",
-      );
-      ask(false);
-      view("");
-      show("");
-      list.refresh();
-      refresh();
-    });
+    void job.run(
+      async () => {
+        const r = await api<{ queued: number }>("/me/subtitles", "POST", {
+          records,
+          action,
+          ...extra,
+        });
+        toast.info(
+          r.queued
+            ? "已排队 " + r.queued + " 项"
+            : "没有符合条件的视频，请核对选集和下载状态",
+        );
+        ask(false);
+        view("");
+        show("");
+        list.refresh();
+        refresh();
+      },
+      action === "supplement"
+        ? action
+        : action + ":" + (extra.choice || records[0]),
+    );
   }
   useEffect(() => {
     if (items.some((r) => r.queue && !r.queue.attempts)) {
@@ -568,7 +574,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
           <Button
             variant="outline"
             onClick={() => ask(!batch)}
-            disabled={!ready.length}
+            disabled={job.busy || !ready.length}
           >
             {batch ? "取消" : object ? "补字幕" : "补本页字幕"}
           </Button>
@@ -579,6 +585,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
           <p>先检查本地，再在线匹配。高分候选将写入视频目录。</p>
           <Button
             disabled={job.busy}
+            loading={job.action === "supplement"}
             onClick={() =>
               run(
                 ready.map((i) => i.id),
@@ -593,7 +600,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
       <Message
         text={list.error || (!open && !candidates ? job.error : undefined)}
       />
-      {msg && <p role="status">{msg}</p>}
+
       {!list.error && !list.data && <Loading>正在读取下载记录…</Loading>}
       {list.data && !items.length && (
         <EmptyState loading={list.loading}>暂无可用下载记录</EmptyState>
@@ -643,6 +650,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
                     <Button
                       variant="outline"
                       disabled={job.busy}
+                      loading={job.action === "local:" + r.id}
                       onClick={() => run([r.id], "local")}
                     >
                       本地复查
@@ -658,6 +666,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
                     <Button
                       variant="ghost"
                       disabled={job.busy}
+                      loading={job.action === "ignore:" + r.id}
                       onClick={() => run([r.id], "ignore")}
                     >
                       无需字幕
@@ -709,7 +718,12 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
                   />
                 </div>
                 <div className="line filter-actions">
-                  <Button loading={job.busy}>搜索候选</Button>
+                  <Button
+                    disabled={job.busy}
+                    loading={job.action === "search:" + r.id}
+                  >
+                    搜索候选
+                  </Button>
                   <Button type="reset" variant="outline" disabled={job.busy}>
                     重置
                   </Button>
@@ -745,6 +759,7 @@ function Videos({ refresh, poll }: { refresh: () => void; poll: () => void }) {
                         </div>
                         <Button
                           disabled={job.busy || !!r.queue}
+                          loading={job.action === "apply:" + x.id}
                           onClick={() => run([r.id], "apply", { choice: x.id })}
                         >
                           确认写入或替换托管字幕
@@ -984,6 +999,7 @@ function Login({ data, refresh }: Props) {
           const creds = fields(form);
           form.reset();
           await api("/admin/scrape/login", "POST", creds);
+          toast.success("飞牛影视授权已保存");
           refresh();
         });
       }}
@@ -1000,17 +1016,24 @@ function Login({ data, refresh }: Props) {
           仅使用飞牛影视账号。登录信息加密保存，密钥与密文在同一数据卷。撤销后暂停扫描。
         </small>
         <div className="line">
-          <Button disabled={job.busy || !data.endpoint}>登录并保存授权</Button>
+          <Button
+            loading={job.action === "submit"}
+            disabled={job.busy || !data.endpoint}
+          >
+            登录并保存授权
+          </Button>
           {data.fnos && (
             <Button
               type="button"
               variant="outline"
               disabled={job.busy}
+              loading={job.action === "revoke"}
               onClick={() =>
                 void job.run(async () => {
                   await api("/admin/scrape/login", "DELETE");
+                  toast.success("飞牛影视授权已撤销");
                   refresh();
-                })
+                }, "revoke")
               }
             >
               撤销授权
@@ -1070,21 +1093,27 @@ function Imports() {
     );
   const { enabled, revision } = data;
   function change(item?: ImportJob) {
-    void job.run(async () => {
-      if (item)
-        await api(path + "/" + item.id + "/retry", "POST", undefined, {
-          "If-Match": String(item.revision),
-        });
-      else
-        await api(
-          path,
-          "PUT",
-          { enabled: !enabled, takeover: confirm },
-          { "If-Match": String(revision) },
+    void job.run(
+      async () => {
+        if (item)
+          await api(path + "/" + item.id + "/retry", "POST", undefined, {
+            "If-Match": String(item.revision),
+          });
+        else
+          await api(
+            path,
+            "PUT",
+            { enabled: !enabled, takeover: confirm },
+            { "If-Match": String(revision) },
+          );
+        ask(false);
+        toast.success(
+          item ? "已提交重试" : enabled ? "已暂停自动入库" : "已开启自动入库",
         );
-      ask(false);
-      refresh();
-    });
+        refresh();
+      },
+      item ? "retry:" + item.id : "toggle",
+    );
   }
   return (
     <>
@@ -1120,6 +1149,7 @@ function Imports() {
       <div className="line">
         <Button
           variant={enabled ? "outline" : "default"}
+          loading={job.action === "toggle"}
           disabled={job.busy || (!enabled && !!data.warning)}
           onClick={() => (enabled || confirm ? change() : ask(true))}
         >
@@ -1171,6 +1201,7 @@ function Imports() {
               <Button
                 variant="outline"
                 disabled={job.busy || !enabled}
+                loading={job.action === "retry:" + item.id}
                 onClick={() => change(item)}
               >
                 重试此步骤
@@ -1308,21 +1339,19 @@ function MetadataPolicy() {
     history: Run[];
   }>("/media/metadata");
   const [p, change] = useState<MetaPrefs>(),
-    [msg, say] = useState(""),
     job = useJob();
   useEffect(() => change(data?.policy), [data?.revision]);
   if (!p || !data)
     return error ? <Message text={error} /> : <Loading>正在读取设置…</Loading>;
   function test(action: string) {
-    say("");
     void job.run(async () => {
       const r = await api<{ summary: string }>(
         "/admin/metadata/" + action,
         "POST",
       );
-      say(r.summary);
+      toast.info(r.summary);
       refresh();
-    });
+    }, action);
   }
   return (
     <>
@@ -1338,12 +1367,12 @@ function MetadataPolicy() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          say("");
+
           void job.run(async () => {
             await api("/media/metadata", "PUT", p, {
               "If-Match": String(data.revision),
             });
-            say("已保存");
+            toast.success("已保存");
             refresh();
           });
         }}
@@ -1352,7 +1381,9 @@ function MetadataPolicy() {
           <p className="subtle">
             仅按管理员配置的可信 TMDB ID 查询新增条目，保留人工修改。
           </p>
-          <Button disabled={job.busy}>保存设置</Button>
+          <Button loading={job.action === "submit"} disabled={job.busy}>
+            保存设置
+          </Button>
         </div>
         <div className="mgrid">
           <Toggle
@@ -1405,6 +1436,7 @@ function MetadataPolicy() {
                   variant="outline"
                   disabled={job.busy}
                   key={k}
+                  loading={job.action === k}
                   onClick={() => test(k)}
                 >
                   {v}
@@ -1418,7 +1450,7 @@ function MetadataPolicy() {
         </>
       )}
       <Message text={job.error} />
-      {msg && <p role="status">{msg}</p>}
+
       <History loading={loading} rows={data.history} />
     </>
   );
@@ -1439,16 +1471,26 @@ function Metadata() {
     [language, choose] = useState("zh-CN"),
     job = useJob();
   function save(action: string, candidate?: string) {
-    void job.run(async () => {
-      await api(
-        "/me/metadata",
-        "POST",
-        { object, action, candidate },
-        { "If-Match": String(data?.revision) },
-      );
-      set(undefined);
-      refresh();
-    });
+    void job.run(
+      async () => {
+        await api(
+          "/me/metadata",
+          "POST",
+          { object, action, candidate },
+          { "If-Match": String(data?.revision) },
+        );
+        toast.success(
+          action === "bind"
+            ? "已关联影视资料"
+            : action === "undo"
+              ? "已撤销上次修改"
+              : "已恢复原名",
+        );
+        set(undefined);
+        refresh();
+      },
+      action + ":" + (candidate || ""),
+    );
   }
   function description(m: Item) {
     return (
@@ -1538,6 +1580,7 @@ function Metadata() {
           <Button
             disabled={job.busy}
             variant="outline"
+            loading={job.action === "bind:" + m.candidate}
             onClick={() => save("bind", m.candidate)}
           >
             确认关联
@@ -1546,6 +1589,7 @@ function Metadata() {
           <Button
             variant="outline"
             disabled={job.busy}
+            loading={job.action === "clear:"}
             onClick={() => save("clear")}
           >
             恢复原名
@@ -1573,6 +1617,7 @@ function Metadata() {
               <Button
                 variant="ghost"
                 disabled={job.busy}
+                loading={job.action === "undo:"}
                 onClick={() => save("undo")}
               >
                 撤销上次修改

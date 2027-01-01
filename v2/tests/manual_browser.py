@@ -104,7 +104,34 @@ with sync_playwright() as pl:
         click("全选")
         pg.get_by_role("searchbox").fill("Harbor")
         click("搜索")
-        click("下载")
+        download = pg.get_by_role("button", name="下载", exact=True)
+        row = pg.locator("main .row").filter(has_text="Harbor")
+        expect(download).to_be_visible()
+        expect(row.get_by_text("有下载记录")).to_have_count(0)
+        queue = []
+
+        def delay(endpoint, button):
+            pg.route(endpoint, lambda r: queue.append(r), times=1)
+            rect = button.bounding_box()
+            with pg.expect_request(endpoint):
+                button.click()
+            expect(button).to_have_attribute("aria-busy", "true")
+            expect(button).to_be_disabled()
+            expect(pg.locator("main .loading-state")).to_have_count(0)
+            assert rect == button.bounding_box(), (rect, button.bounding_box())
+
+        before = row.bounding_box()
+        delay("**/resource-verifications", download)
+        detail = "第 2 个文件「setup.exe」未通过检查。整包未提交给 qBittorrent。"
+        queue.pop().fulfill(status=409, json={"code": "VERIFY", "message": detail})
+        notice = pg.locator('[data-slot="toast"]')
+        expect(notice).to_contain_text("下载核验失败 · Harbor")
+        expect(notice).to_contain_text(detail)
+        assert row.bounding_box() == before
+        expect(download).to_be_enabled()
+        delay("**/resource-verifications", download)
+        assert row.bounding_box() == before
+        queue.pop().continue_()
         expect(pg.get_by_role("combobox", name="下载目录")).to_be_visible()
         click("浏览 NAS")
         pg.get_by_role("button", name="音乐 ›").click()
@@ -113,13 +140,29 @@ with sync_playwright() as pl:
         for width in [375, 1360]:
             pg.set_viewport_size({"width": width, "height": 830})
             pg.screenshot(path=root / f"confirm{width}.png")
+        button = pg.get_by_role("button", name="确认下载", exact=True)
+        delay("**/me/deliveries", button)
+        expect(pg.get_by_role("combobox", name="下载目录")).to_be_visible()
         with pg.expect_response("**/me/deliveries") as event:
-            click("确认下载")
+            queue.pop().continue_()
         res = event.value
         assert len(res.request.headers["idempotency-key"]) == 32
         assert res.status == 200 and res.json()["state"] == "accepted", res.text()
         assert (root / "receipt").read_text().startswith("1 /isolated/音乐/")
         expect(pg.get_by_text("查看下载记录")).to_be_visible()
+        expect(row.get_by_text("有下载记录")).to_be_visible()
+        expect(download).to_be_enabled()
+        expect(pg.locator("main").get_by_text("查看下载记录")).to_have_count(0)
+        expect(pg.locator('[data-slot="toast"]')).to_have_attribute(
+            "data-state", "open"
+        )
+        expect(pg.locator('[data-slot="toast"]')).to_have_css("opacity", "1")
+        pg.screenshot(path=root / "success.png")
+        with pg.expect_response("**/searches") as refreshed:
+            click("搜索")
+        assert refreshed.value.json()["items"][0]["hasRecord"]
+        expect(row.get_by_text("有下载记录")).to_be_visible()
+        expect(pg.locator('[data-slot="toast"]')).to_have_count(0, timeout=7000)
         assert not errors, errors
         print(
             "PASS HTTP music bundle -> selected folder -> accepted, one simulated qB add"

@@ -54,7 +54,11 @@ def read_manifest(raw, season):
     # Decode under the same size, depth, component and symlink constraints as pack selection.
     info = pack_meta._decode(raw).get(b"info")
     if isinstance(info, dict) and (b"meta version" in info or b"file tree" in info):
-        raise Problem("含 v2 元数据，仅支持可确认的私有 v1 种子")
+        kind = "同时含有 v1 和 v2 信息" if b"pieces" in info else "含有 v2 信息"
+        raise Problem(
+            f"这个种子{kind}。Cola 目前只支持纯 v1 格式的私有种子，"
+            "未向 qBittorrent 提交任务。请在站点选择纯 v1 版本。"
+        )
     if (
         not isinstance(info, dict)
         or info.get(b"private") != 1
@@ -107,7 +111,23 @@ def read_manifest(raw, season):
             elif re.search(r"\.(?:rar|r\d{2,3}|\d{3}|zip|7z)$", lower):
                 role = "分卷"
             elif lower.endswith(
-                (".flac", ".mp3", ".wav", ".ape", ".m4a", ".dsf", ".ogg")
+                (
+                    ".flac",
+                    ".mp3",
+                    ".wav",
+                    ".ape",
+                    ".m4a",
+                    ".dsf",
+                    ".ogg",
+                    ".dff",
+                    ".wv",
+                    ".tta",
+                    ".aif",
+                    ".aiff",
+                    ".opus",
+                    ".aac",
+                    ".wma",
+                )
             ):
                 role = "音频"
         files.append(

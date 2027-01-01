@@ -14,6 +14,7 @@ from cola2.db import Database
 from cola2.delivery import Sandbox
 from cola2.legacy.clients import Problem
 from cola2.legacy.metainfo import torrent_digest
+from cola2.legacy.source_audit import read_manifest
 from cola2.legacy.source_clients import Catalogs
 
 
@@ -481,7 +482,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r.status_code, code, r.text)
             self.assertEqual(self.adds, 1)
 
-    def audio_fixture(self):
+    def audio_fixture(self, extra="test.cue"):
         self.connectors()
         self.movie = True
         self.hub.sites["blue"]["works"] = {}
@@ -492,7 +493,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                     b"name": b"Test",
                     b"files": [
                         {b"path": [name], b"length": 6}
-                        for name in (b"test.flac", b"test.cue")
+                        for name in (b"test.flac", extra.encode())
                     ],
                     b"piece length": 16384,
                     b"pieces": b"x" * 20,
@@ -514,13 +515,32 @@ class Migration(unittest.IsolatedAsyncioTestCase):
         Catalogs.get.side_effect = response
         files = [
             dict(index=i, name=name, size=6, progress=i)
-            for i, name in enumerate(["test.flac", "test.cue"])
+            for i, name in enumerate(["test.flac", extra])
         ]
         self.hub.qb.files = lambda _: files
         patch("test_sources.torrent", return_value=raw).start()
 
+    def test_v2_verification_message(self):
+        for fields, reason in [
+            ({b"meta version": 2}, "含有 v2 信息"),
+            ({b"file tree": {}, b"pieces": b"x" * 20}, "同时含有 v1 和 v2 信息"),
+        ]:
+            with self.assertRaisesRegex(
+                Problem, reason + ".*未向 qBittorrent 提交任务"
+            ):
+                read_manifest(encode({b"info": fields}), 1)
+
+    async def test_audio_booklet(self):
+        await self.check_audio_bundle("booklet.PDF")
+
+    async def test_audio_unknown_attachment(self):
+        await self.check_audio_bundle("setup.exe", blocked=True)
+
     async def test_manual_audio_bundle(self):
-        self.audio_fixture()
+        await self.check_audio_bundle("test.cue")
+
+    async def check_audio_bundle(self, extra, blocked=False):
+        self.audio_fixture(extra)
         async with base.service(self.root, hub=self.hub) as c:
             await self.admin(c)
             r = await c.post(
@@ -538,6 +558,15 @@ class Migration(unittest.IsolatedAsyncioTestCase):
             )
             item = r.json()["items"][0]
             self.assertFalse(item["reason"])
+            if blocked:
+                r = await c.post("resource-verifications", json={"work": item["id"]})
+                self.assertEqual(r.status_code, 409, r.text)
+                message = r.json()["message"]
+                self.assertIn("第 2 个文件「setup.exe」", message)
+                self.assertIn("不支持将 .exe 文件作为附件下载", message)
+                self.assertIn("整包未提交给 qBittorrent", message)
+                self.assertEqual(self.adds, 0)
+                return
             body = await self.verify(c, item)
             body["episode"] = 0
             r = await c.post(
@@ -630,7 +659,9 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                 if site == "green":
                     await self.member(c)
                     self.assertEqual((await c.get("me/records")).json()["total"], 0)
-                body = await self.verify(c, (await self.search(c, [site]))["items"][0])
+                hit = (await self.search(c, [site]))["items"][0]
+                self.assertFalse(hit["hasRecord"])
+                body = await self.verify(c, hit)
                 r = await c.post(
                     "me/subscriptions",
                     json=body,
@@ -638,6 +669,7 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(r.json()["state"], "accepted", r.text)
                 records.append(r.json()["id"])
+                self.assertTrue((await self.search(c, [site]))["items"][0]["hasRecord"])
                 self.assertEqual((await c.get("me/records")).json()["total"], 1)
                 self.assertEqual((await c.get("me/subscriptions")).json()["total"], 1)
             self.assertNotEqual(*records)

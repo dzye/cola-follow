@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { Connections } from "./connections";
 import { EditorDialog, Paged } from "./overlays";
 import { useState } from "react";
@@ -151,6 +152,7 @@ function Edit({
                 kind: current?.kind ?? kind,
                 category: Number(current?.category || v.category || 0),
               });
+            toast.success("站点已保存");
             back();
             refresh();
           });
@@ -375,7 +377,7 @@ function Edit({
         )}
         <Message text={job.error} />
         <div className="line">
-          <Button disabled={job.busy}>保存站点</Button>
+          <Button loading={job.busy}>保存站点</Button>
           <Button variant="ghost" type="button" onClick={back}>
             取消
           </Button>
@@ -538,7 +540,7 @@ function Protection() {
   const { data, error, refresh } = useRead<Policy>(path);
   const [visible, setVisible] = useState(false);
   const [stats, show] = useState<Inventory>();
-  const [saved, done] = useState(false);
+
   const job = useJob();
   return (
     <>
@@ -556,7 +558,7 @@ function Protection() {
             <>
               <form
                 key={data.revision}
-                onChange={() => done(false)}
+
                 onSubmit={(e) => {
                   e.preventDefault();
                   const fieldsByName = fields(e.currentTarget);
@@ -570,7 +572,7 @@ function Protection() {
                       { "If-Match": String(data.revision) },
                     );
                     show(undefined);
-                    done(true);
+                    toast.success("保护设置已保存");
                     refresh();
                   });
                 }}
@@ -594,7 +596,9 @@ function Protection() {
                   会停用数量保护。换源还需站点和个人订阅授权。
                 </small>
                 <div className="line top">
-                  <Button disabled={job.busy}>保存保护设置</Button>
+                  <Button loading={job.action === "submit"} disabled={job.busy}>
+                    保存保护设置
+                  </Button>
                   <Button
                     variant="outline"
                     type="button"
@@ -602,14 +606,12 @@ function Protection() {
                     disabled={!data.ready || job.busy}
                     onClick={() =>
                       void job.run(async () => {
-                        show(undefined);
                         show(await api<Inventory>(path + "/inspect", "POST"));
                       }, "inspect")
                     }
                   >
                     核对做种数
                   </Button>
-                  {saved && <span role="status">保护设置已保存</span>}
                 </div>
               </form>
               {!data.ready && <small>未接入专用下载器，无法核对做种数。</small>}

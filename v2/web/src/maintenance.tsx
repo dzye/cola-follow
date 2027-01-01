@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { EditorDialog, Paged } from "./overlays";
 import { useState, useEffect } from "react";
 import Button from "./sera/button";
@@ -182,6 +183,7 @@ function CreateWatch({
               verify: !special && verify === "yes",
               freeOnly: free === "only",
             });
+            toast.success("监听已保存");
             done();
           });
         }}
@@ -265,7 +267,7 @@ function CreateWatch({
         <div className="mgrid">
           <div className="field mwide">
             监听站点
-            {src.loading ? (
+            {src.loading && !src.data ? (
               <Loading>正在读取站点…</Loading>
             ) : (
               <SiteSelect
@@ -321,7 +323,7 @@ function CreateWatch({
         </small>
         <Message text={src.error || job.error} />
         <div className="line">
-          <Button disabled={job.busy}>保存监听</Button>
+          <Button loading={job.busy}>保存监听</Button>
           <Button
             variant="ghost"
             type="button"
@@ -348,13 +350,25 @@ export function Watches() {
     return () => clearInterval(t);
   }, [data]);
   function act(w: Watch, a: string) {
-    void job.run(async () => {
-      await api("/me/watches/" + w.id + "/" + a, "POST", undefined, {
-        "If-Match": String(w.revision),
-      });
-      remove("");
-      refresh();
-    });
+    void job.run(
+      async () => {
+        await api("/me/watches/" + w.id + "/" + a, "POST", undefined, {
+          "If-Match": String(w.revision),
+        });
+        remove("");
+        toast.success(
+          a === "remove"
+            ? "已移除监听"
+            : a === "pause"
+              ? "已暂停监听"
+              : a === "resume"
+                ? "已恢复监听"
+                : "已提交检查",
+        );
+        refresh();
+      },
+      w.id + ":" + a,
+    );
   }
   return (
     <section className="maintenance tc">
@@ -440,6 +454,7 @@ export function Watches() {
                       <Button
                         variant="destructive"
                         disabled={job.busy}
+                        loading={job.action === w.id + ":remove"}
                         onClick={() => act(w, "remove")}
                       >
                         确认移除监听
@@ -457,6 +472,7 @@ export function Watches() {
                         <Button
                           variant="outline"
                           disabled={!!w.queued || job.busy}
+                          loading={job.action === w.id + ":check"}
                           onClick={() => act(w, "check")}
                         >
                           立即检查
@@ -465,6 +481,10 @@ export function Watches() {
                       <Button
                         variant="ghost"
                         disabled={job.busy}
+                        loading={
+                          job.action ===
+                          w.id + (w.enabled ? ":pause" : ":resume")
+                        }
                         onClick={() => act(w, w.enabled ? "pause" : "resume")}
                       >
                         {w.enabled ? "暂停" : "恢复"}
@@ -615,6 +635,7 @@ function SeasonRule({ r, refresh }: { r: Rule; refresh: () => void }) {
                   },
                 );
                 if (preview) {
+                  toast.success("清理规则已保存");
                   toggle(false);
                   refresh();
                 } else show(result);
@@ -666,7 +687,7 @@ function SeasonRule({ r, refresh }: { r: Rule; refresh: () => void }) {
             )}
             <Message text={job.error} />
             <div>
-              <Button disabled={job.busy}>
+              <Button loading={job.busy}>
                 {preview ? "确认保存规则" : "预览影响"}
               </Button>
             </div>
@@ -745,7 +766,7 @@ function FileControls({
       set("");
       extend(false);
       refresh();
-    });
+    }, action);
   }
   return (
     <article>
@@ -767,6 +788,7 @@ function FileControls({
               <Button
                 variant="outline"
                 disabled={job.busy || Date.now() < i.pending * 1000 + 60000}
+                loading={job.action === "retain"}
                 onClick={() => run("retain")}
               >
                 核对并保留
@@ -777,6 +799,7 @@ function FileControls({
               <Button
                 variant="ghost"
                 disabled={job.busy}
+                loading={job.action === "pin"}
                 onClick={() => run("pin")}
               >
                 {i.pinned ? "解除永久保留" : "永久保留"}
@@ -790,6 +813,7 @@ function FileControls({
                 <Button
                   variant="outline"
                   disabled={job.busy}
+                  loading={job.action === "preview"}
                   onClick={() => run("preview")}
                 >
                   预览删除
@@ -822,7 +846,7 @@ function FileControls({
                 min={1}
                 max={3650}
               />
-              <Button disabled={job.busy}>确认延期</Button>
+              <Button loading={job.busy}>确认延期</Button>
             </div>
           </form>
           <Message text={job.error} />
@@ -845,6 +869,7 @@ function FileControls({
             <Button
               variant="destructive"
               disabled={job.busy}
+              loading={job.action === "delete"}
               onClick={() => run("delete")}
             >
               确认永久删除
@@ -1005,6 +1030,7 @@ function RefillForm({
             },
             { "If-Match": String(d.revision) },
           );
+          toast.success("补种策略已保存");
           refresh();
         });
       }}
@@ -1016,6 +1042,7 @@ function RefillForm({
         </small>
         <div className="line">
           <Button
+            loading={job.busy}
             disabled={job.busy || (p.enabled && (!d.ready || !p.sites.length))}
           >
             {confirm ? "确认启用补种" : "保存策略"}
@@ -1372,9 +1399,10 @@ function ReclaimRow({
               <Button
                 variant="destructive"
                 disabled={job.busy}
+                loading={job.busy}
                 onClick={remove}
               >
-                {job.busy ? "正在复核并回收…" : "确认回收并删除文件"}
+                确认回收并删除文件
               </Button>
               <Button
                 variant="ghost"
@@ -1386,7 +1414,7 @@ function ReclaimRow({
             </>
           ) : (
             <Button variant="outline" loading={job.busy} onClick={inspect}>
-              {job.busy ? "正在核验文件…" : "安全检查"}
+              安全检查
             </Button>
           )}
         </div>
@@ -1400,7 +1428,7 @@ export function Reclaim() {
     minimum: number;
     checked: number;
   }>("/admin/reclaim");
-  const [message, notice] = useState("");
+
   const [page, go] = useState(1);
   const [filter, choose] = useState("all");
   const all = data?.items ?? [];
@@ -1411,7 +1439,7 @@ export function Reclaim() {
   const amount = all.reduce((a, i) => a + (i.allocated ?? 0), 0);
   const unknown = all.filter((i) => i.allocated === null).length;
   function finish(text: string) {
-    notice(text);
+    if (text) toast.info(text);
     refresh();
   }
   return (
@@ -1423,11 +1451,9 @@ export function Reclaim() {
         refresh={() => finish("")}
       />
       <Message text={error} />
-      {message && <p role="status">{message}</p>}
-      {loading && !all.length && <Loading>正在核对占用和做种状态…</Loading>}
-      {!loading && data && !all.length && (
-        <EmptyState>暂无无人使用的下载资源</EmptyState>
-      )}
+
+      {loading && !data && <Loading>正在核对占用和做种状态…</Loading>}
+      {data && !all.length && <EmptyState>暂无无人使用的下载资源</EmptyState>}
       {data && !!all.length && (
         <div className="maintenance">
           <div className="line list-filter">

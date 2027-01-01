@@ -605,7 +605,12 @@ class Hub:
             )
             files = report["files"]
             if not any(f["role"] in media and f["size"] for f in files):
-                raise Problem("未找到可识别的媒体文件")
+                required = "或".join(sorted(media))
+                examples = "、".join(Path(f["path"]).name for f in files[:2])
+                raise Problem(
+                    f"整包共 {len(files)} 个文件，没有找到大小大于 0 的受支持{required}文件。"
+                    f"请检查文件格式和大小（{examples}）。未向 qBittorrent 提交任务。"
+                )
             for f in files:
                 if f["role"] not in media and not (
                     f["role"] == "辅助"
@@ -627,10 +632,41 @@ class Hub:
                             ".m3u",
                             ".m3u8",
                             ".sfv",
+                            ".accurip",
+                            ".ffp",
+                            ".sha1",
+                            ".sha256",
+                            ".md5sum",
+                            ".bmp",
+                            ".tif",
+                            ".tiff",
+                            ".webp",
+                            ".avif",
+                            ".gif",
+                            ".pdf",
+                            ".smi",
                         )
                     )
                 ):
-                    raise Problem("整包包含无法核验的文件")
+                    name = Path(f["path"]).name
+                    suffix = Path(name).suffix.lower()
+                    reason = {
+                        "辅助": (
+                            f"Cola 暂不支持将 {suffix} 文件作为附件下载"
+                            if suffix
+                            else "文件没有扩展名，Cola 无法判断附件格式"
+                        ),
+                        "分卷": "这是压缩包或分卷文件，Cola 无法检查其中的内容",
+                        "填充": "这是种子填充文件，Cola 暂不支持核对这类文件",
+                        "季号冲突": "视频的季号与当前选择不一致",
+                        "样片": "Cola 将这段视频识别为样片，当前整包不支持附带样片",
+                        "视频": "音乐整包中含有视频，Cola 暂不支持音视频混合下载",
+                        "音频": "视频整包中含有独立音频，Cola 暂不支持这种组合",
+                    }.get(f["role"], "Cola 无法识别这个文件的类型")
+                    raise Problem(
+                        f"第 {f['index'] + 1} 个文件「{name}」未通过检查。"
+                        f"{reason}，因此整包未提交给 qBittorrent。"
+                    )
             if not report["single_file"]:
                 self.qb.login()
                 if self.qb.version < (5, 0):

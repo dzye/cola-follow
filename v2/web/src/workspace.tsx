@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { FolderPicker } from "./connections";
 import { EditorDialog } from "./overlays";
 import { DownloadStatus, type DownloadEvidence } from "./download-status";
@@ -28,6 +29,7 @@ import { kinds, type Site } from "./sites";
 type Work = {
   id: string;
   release: string;
+  hasRecord?: boolean;
   episodeCount: number;
   label: string;
   reason: string;
@@ -374,7 +376,7 @@ export function Find() {
   const [directory, selectDirectory] = useState("default");
   const [requestKey, key] = useState(""),
     [pending, hold] = useState(""),
-    [result, show] = useState<Row>();
+    [selectedHit, setSelectedHit] = useState("");
   const [mode, schedule] = useState("auto"),
     [range, expand] = useState<SourceMode>("global"),
     [custom, setCustom] = useState<string[]>([]),
@@ -394,7 +396,7 @@ export function Find() {
     toggleNotification("off");
     choose(undefined);
     set(undefined);
-    show(undefined);
+    setSelectedHit("");
     hold("");
     schedule("auto");
     expand("global");
@@ -402,33 +404,40 @@ export function Find() {
   }
   function search(p = 1, only?: string) {
     if (!q.trim() || !targets.length || job.busy) return;
-    clear();
-    if (only) select([only]);
-    number(p);
-    void job.run(
-      async () =>
-        set(
-          await api<Results>("/searches", "POST", {
-            query: q,
-            kind,
-            season: Number(season),
-            quality: quality === "all" ? "" : quality,
-            freeOnly: free === "free",
-            page: p,
-            sites: only ? [only] : targets.map((s) => s.id),
-            revisions: Object.fromEntries(
-              targets.map((s) => [s.id, s.revision]),
-            ),
-          }),
-        ),
-      "search",
-    );
+    job.setError("");
+    void job.run(async () => {
+      const next = await api<Results>("/searches", "POST", {
+        query: q,
+        kind,
+        season: Number(season),
+        quality: quality === "all" ? "" : quality,
+        freeOnly: free === "free",
+        page: p,
+        sites: only ? [only] : targets.map((s) => s.id),
+        revisions: Object.fromEntries(targets.map((s) => [s.id, s.revision])),
+      });
+      if (only) select([only]);
+      number(p);
+      set(next);
+    }, "search");
   }
   function verify(w: Work) {
     void job.run(async () => {
-      const info = await api<Preview>("/resource-verifications", "POST", {
-        work: w.id,
-      });
+      toast.dismiss("verify-error");
+      let info: Preview;
+      try {
+        info = await api<Preview>("/resource-verifications", "POST", {
+          work: w.id,
+        });
+      } catch (error) {
+        toast.error("下载核验失败 · " + w.release, {
+          id: "verify-error",
+          description:
+            error instanceof Error ? error.message : "未收到核验结果，请重试。",
+          duration: Infinity,
+        });
+        return;
+      }
       // randomUUID is unavailable on NAS HTTP origins. Keep one key across retries.
       const bytes = crypto.getRandomValues(new Uint8Array(16));
       key(Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""));
@@ -443,7 +452,8 @@ export function Find() {
       schedule("auto");
       expand("global");
       setCustom([info.site]);
-    });
+      setSelectedHit(w.id);
+    }, "verify:" + w.id);
   }
   function submit(action: string) {
     if (!choice) return;
@@ -481,7 +491,35 @@ export function Find() {
         },
         { "Idempotency-Key": requestKey },
       );
-      show(r);
+      const received = r.state === "accepted";
+      const message =
+        action === "subscriptions"
+          ? "已创建订阅"
+          : r.episodes.length > 1
+            ? "已提交 " + r.episodes.length + " 集"
+            : "下载任务已提交";
+      const notify = received ? toast.success : toast.warning;
+      notify(received ? message : "提交结果待核对", {
+        description:
+          choice.release +
+          " · " +
+          (received ? status(r) : states[r.state] || "请查看下载记录"),
+        duration: received ? 4500 : Infinity,
+        action: {
+          label: "查看下载记录",
+          onClick: () => location.assign("/records"),
+        },
+      });
+      set(
+        (prev) =>
+          prev && {
+            ...prev,
+            items: prev.items.map((hit) =>
+              hit.id === selectedHit ? { ...hit, hasRecord: true } : hit,
+            ),
+          },
+      );
+
       choose(undefined);
       hold("");
     });
@@ -514,160 +552,171 @@ export function Find() {
           {!choice.free && (
             <p>本次下载可能计入站点流量。请确认费用和保种要求。</p>
           )}
-          {!choice.sample && (
-            <div className="field">
-              {directoryError && <Message text={directoryError} />}
-              {destinations && !pending ? (
-                <>
-                  下载目录
-                  <Picker
-                    label="下载目录"
-                    value={directory}
-                    onChange={selectDirectory}
-                    items={{
-                      default: destinations.defaultPath
-                        ? "默认目录 · " + destinations.defaultPath
-                        : "默认目录",
-                      ...(directory !== "default" && JSON.parse(directory).path
-                        ? { [directory]: JSON.parse(directory).path }
-                        : {}),
-                      ...Object.fromEntries(
-                        destinations.items.map(({ id, revision, label }) => [
-                          JSON.stringify({ id, revision }),
-                          label,
-                        ]),
-                      ),
-                    }}
-                  />
-                  {destinations.browseRoot && (
-                    <FolderPicker
-                      download
-                      select={(path) =>
-                        selectDirectory(
-                          path === destinations.defaultPath
-                            ? "default"
-                            : JSON.stringify({ path }),
+          <div inert={!!pending}>
+            {!choice.sample && (
+              <div className="field">
+                {directoryError && <Message text={directoryError} />}
+                {destinations ? (
+                  <>
+                    下载目录
+                    <Picker
+                      label="下载目录"
+                      value={directory}
+                      onChange={selectDirectory}
+                      items={{
+                        default: destinations.defaultPath
+                          ? "默认目录 · " + destinations.defaultPath
+                          : "默认目录",
+                        ...(directory !== "default" &&
+                        JSON.parse(directory).path
+                          ? { [directory]: JSON.parse(directory).path }
+                          : {}),
+                        ...Object.fromEntries(
+                          destinations.items.map(({ id, revision, label }) => [
+                            JSON.stringify({ id, revision }),
+                            label,
+                          ]),
+                        ),
+                      }}
+                    />
+                    {destinations.browseRoot && (
+                      <FolderPicker
+                        download
+                        select={(path) =>
+                          selectDirectory(
+                            path === destinations.defaultPath
+                              ? "default"
+                              : JSON.stringify({ path }),
+                          )
+                        }
+                      />
+                    )}
+                  </>
+                ) : null}
+                <small>已有共享任务沿用原目录。</small>
+              </div>
+            )}
+            {choice.episodes.length > 1 && (
+              <section className="top">
+                <div className="line">
+                  <strong>
+                    已选 {episodes.length} / {choice.episodes.length} 集
+                  </strong>
+                  {choice.files.length > 0 && (
+                    <span>
+                      {volume(
+                        choice.files
+                          .filter((f) => episodes.includes(f.episode))
+                          .reduce((n, f) => n + f.size, 0),
+                      )}
+                    </span>
+                  )}
+                  {choice.partial && (
+                    <Button
+                      variant="ghost"
+                      onClick={() =>
+                        pick(
+                          episodes.length === choice.episodes.length
+                            ? []
+                            : choice.episodes,
                         )
                       }
-                    />
+                    >
+                      {episodes.length === choice.episodes.length
+                        ? "清空"
+                        : "全选"}
+                    </Button>
                   )}
-                </>
-              ) : null}
-              <small>已有共享任务沿用原目录。</small>
-            </div>
-          )}
-          {choice.episodes.length > 1 && (
-            <section className="top">
-              <div className="line">
-                <strong>
-                  已选 {episodes.length} / {choice.episodes.length} 集
-                </strong>
+                </div>
+                {!choice.partial && (
+                  <small>受站点或保种规则限制，只能整包下载。</small>
+                )}
+                <div className="episode-grid">
+                  {choice.episodes.map((n) => (
+                    <Button
+                      key={n}
+                      disabled={!choice.partial || !!pending}
+                      aria-label={`第 ${n} 集`}
+                      aria-pressed={episodes.includes(n)}
+                      variant={episodes.includes(n) ? "default" : "outline"}
+                      onClick={() =>
+                        pick(
+                          episodes.includes(n)
+                            ? episodes.filter((e) => e !== n)
+                            : [...episodes, n].sort((a, b) => a - b),
+                        )
+                      }
+                    >
+                      {n}
+                    </Button>
+                  ))}
+                </div>
                 {choice.files.length > 0 && (
-                  <span>
-                    {volume(
-                      choice.files
-                        .filter((f) => episodes.includes(f.episode))
-                        .reduce((n, f) => n + f.size, 0),
-                    )}
-                  </span>
+                  <>
+                    <small>
+                      文件共用分片时，实际传输量可能略大于所选大小。
+                    </small>
+                    <details>
+                      <summary>核对文件清单</summary>
+                      {choice.files.map((f) => (
+                        <small key={f.episode}>
+                          {episodes.includes(f.episode) ? "已选" : "跳过"} · 第{" "}
+                          {f.episode} 集 · {volume(f.size)} · {f.name}
+                        </small>
+                      ))}
+                    </details>
+                  </>
                 )}
-                {choice.partial && !pending && (
-                  <Button
-                    variant="ghost"
-                    onClick={() =>
-                      pick(
-                        episodes.length === choice.episodes.length
-                          ? []
-                          : choice.episodes,
-                      )
-                    }
-                  >
-                    {episodes.length === choice.episodes.length
-                      ? "清空"
-                      : "全选"}
-                  </Button>
-                )}
-              </div>
-              {!choice.partial && (
-                <small>受站点或保种规则限制，只能整包下载。</small>
-              )}
-              <div className="episode-grid">
-                {choice.episodes.map((n) => (
-                  <Button
-                    key={n}
-                    disabled={!choice.partial || !!pending}
-                    aria-label={`第 ${n} 集`}
-                    aria-pressed={episodes.includes(n)}
-                    variant={episodes.includes(n) ? "default" : "outline"}
-                    onClick={() =>
-                      pick(
-                        episodes.includes(n)
-                          ? episodes.filter((e) => e !== n)
-                          : [...episodes, n].sort((a, b) => a - b),
-                      )
-                    }
-                  >
-                    {n}
-                  </Button>
-                ))}
-              </div>
-              {choice.files.length > 0 && (
-                <>
-                  <small>文件共用分片时，实际传输量可能略大于所选大小。</small>
-                  <details>
-                    <summary>核对文件清单</summary>
-                    {choice.files.map((f) => (
-                      <small key={f.episode}>
-                        {episodes.includes(f.episode) ? "已选" : "跳过"} · 第{" "}
-                        {f.episode} 集 · {volume(f.size)} · {f.name}
-                      </small>
-                    ))}
-                  </details>
-                </>
-              )}
-            </section>
-          )}
-          {kind === "movie" && episode === 0 && !pending && (
-            <div className="field top">
-              电影完成通知
-              <Picker
-                label="电影完成通知"
-                items={{ off: "本次不通知", on: "按个人通知设置发送" }}
-                value={movieNotification}
-                onChange={toggleNotification}
-              />
-            </div>
-          )}
-          {choice.follow && !pending && (
-            <>
+              </section>
+            )}
+            {kind === "movie" && episode === 0 && (
               <div className="field top">
-                订阅检查
+                电影完成通知
                 <Picker
-                  label="订阅检查"
-                  items={{ manual: "手动检查", auto: "定时自动检查" }}
-                  value={mode}
-                  onChange={schedule}
+                  label="电影完成通知"
+                  items={{ off: "本次不通知", on: "按个人通知设置发送" }}
+                  value={movieNotification}
+                  onChange={toggleNotification}
                 />
               </div>
-              <FollowScope
-                mode={range}
-                change={expand}
-                options={eligible}
-                selected={custom}
-                select={setCustom}
-                first={choice.site}
-              />
-              {mode === "auto" && plan.controls(canSwitch)}
-              <small>
-                订阅会从所选最早一集开始补齐同画质免费资源，包括本次跳过的集数。如只下载所选集数，请用单次下载。
-              </small>
-            </>
-          )}
+            )}
+            {choice.follow && (
+              <>
+                <div className="field top">
+                  订阅检查
+                  <Picker
+                    label="订阅检查"
+                    items={{ manual: "手动检查", auto: "定时自动检查" }}
+                    value={mode}
+                    onChange={schedule}
+                  />
+                </div>
+                <FollowScope
+                  mode={range}
+                  change={expand}
+                  options={eligible}
+                  selected={custom}
+                  select={setCustom}
+                  first={choice.site}
+                />
+                {mode === "auto" && plan.controls(canSwitch)}
+                <small>
+                  订阅会从所选最早一集开始补齐同画质免费资源，包括本次跳过的集数。如只下载所选集数，请用单次下载。
+                </small>
+              </>
+            )}
+          </div>
           <Message text={job.error} />
           <div className="line top">
-            {(!pending || pending === "deliveries") && (
+            {
               <Button
-                disabled={job.busy || !requestKey || !episodes.length}
+                loading={job.busy && pending === "deliveries"}
+                disabled={
+                  job.busy ||
+                  pending === "subscriptions" ||
+                  !requestKey ||
+                  !episodes.length
+                }
                 onClick={() => submit("deliveries")}
               >
                 {choice.season === 0
@@ -680,15 +729,17 @@ export function Find() {
                       ? `仅补第 ${episode} 集`
                       : "单次下载"}
               </Button>
-            )}
-            {choice.follow && (!pending || pending === "subscriptions") && (
+            }
+            {choice.follow && (
               <Button
                 variant="outline"
                 disabled={
                   job.busy ||
+                  pending === "deliveries" ||
                   !episodes.length ||
                   (mode === "auto" && !plan.valid)
                 }
+                loading={job.busy && pending === "subscriptions"}
                 onClick={() => submit("subscriptions")}
               >
                 {episode ? `从第 ` + episode + " 集订阅" : "请选择集数"}
@@ -840,14 +891,10 @@ export function Find() {
           本地样本含《远岸》《森林来信》《夜航》。不会连接外部站点或下载文件。
         </p>
       )}
-      {job.busy && !choice && (
-        <Loading>{searching ? "正在搜索资源…" : "正在核验所选来源…"}</Loading>
-      )}
       {data &&
         sites.length > 0 &&
         !job.busy &&
         !results &&
-        !result &&
         !job.error &&
         (!targets.length || !q.trim()) &&
         (!sites.some((s) => s.ready) ? (
@@ -863,71 +910,60 @@ export function Find() {
                   : "请输入片名"}
           </EmptyState>
         ))}
-      {result ? (
-        <div className="row">
-          <p>
-            {result.title} ·{" "}
-            {result.episodes.length > 1
-              ? "已提交 " + result.episodes.length + " 集"
-              : result.episode
-                ? "第 " + result.episode + " 集"
-                : "单次下载"}{" "}
-            ·{" "}
-            {result.state === "accepted"
-              ? status(result)
-              : states[result.state]}
-          </p>
-          <Button asChild variant="outline">
-            <a href="/records">查看下载记录</a>
-          </Button>
-        </div>
-      ) : (
-        <>
-          {results?.sources.map((r) =>
-            r.error ? (
-              <div className="row" key={r.site}>
-                <Message text={r.label + " · " + r.error} />
-                <Button variant="outline" onClick={() => search(page, r.site)}>
-                  仅重查本站
-                </Button>
-              </div>
-            ) : null,
-          )}
-          {results?.items.map((w) => (
-            <div className="row" key={w.id}>
-              <div>
-                <strong>{w.release}</strong>
-                <small>{describe(w)}</small>
-                {w.reason && <small>{w.reason}</small>}
-              </div>
-              {!w.reason && (
-                <Button
-                  variant="outline"
-                  disabled={job.busy}
-                  onClick={() => verify(w)}
-                >
-                  {sites.find((s) => s.id === w.site)?.sample
-                    ? "选择集数"
-                    : "下载"}
-                </Button>
-              )}
+      <>
+        {results?.sources.map((r) =>
+          r.error ? (
+            <div className="row" key={r.site}>
+              <Message text={r.label + " · " + r.error} />
+              <Button variant="outline" onClick={() => search(page, r.site)}>
+                仅重查本站
+              </Button>
             </div>
-          ))}
-          {results &&
-            results.items.length === 0 &&
-            (!results.sources.length ||
-              !results.sources.every((s) => s.error)) && (
-              <EmptyState kind="filtered">没有匹配的资源</EmptyState>
+          ) : null,
+        )}
+        {results?.items.map((w) => (
+          <div className="row" key={w.id}>
+            <div>
+              <strong>{w.release}</strong>
+              {w.hasRecord && (
+                <>
+                  {" "}
+                  <Badge size="sm" variant="secondary">
+                    有下载记录
+                  </Badge>
+                </>
+              )}
+              <small>{describe(w)}</small>
+              {w.reason && <small>{w.reason}</small>}
+            </div>
+            {!w.reason && (
+              <Button
+                variant="outline"
+                disabled={job.busy}
+                loading={job.action === "verify:" + w.id}
+                onClick={() => verify(w)}
+              >
+                {sites.find((s) => s.id === w.site)?.sample
+                  ? "选择集数"
+                  : "下载"}
+              </Button>
             )}
-          {results && (page > 1 || results.sources.some((r) => r.more)) && (
-            <Pager
-              number={page}
-              next={results.sources.some((r) => r.more) ? page + 1 : null}
-              go={search}
-            />
+          </div>
+        ))}
+        {results &&
+          results.items.length === 0 &&
+          (!results.sources.length ||
+            !results.sources.every((s) => s.error)) && (
+            <EmptyState kind="filtered">没有匹配的资源</EmptyState>
           )}
-        </>
-      )}
+        {results && (page > 1 || results.sources.some((r) => r.more)) && (
+          <Pager
+            number={page}
+            next={results.sources.some((r) => r.more) ? page + 1 : null}
+            go={search}
+          />
+        )}
+      </>
     </>
   );
 }
@@ -983,6 +1019,7 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
               },
               { "If-Match": String(row.revision) },
             );
+            toast.success("订阅已保存");
             close();
           });
         }}
@@ -1026,7 +1063,9 @@ function Policy({ row, close }: { row: Row; close: () => void }) {
           )}
         <Message text={error || job.error} />
         <div className="line">
-          <Button disabled={job.busy || !selected.length}>保存订阅</Button>
+          <Button loading={job.busy} disabled={!selected.length}>
+            保存订阅
+          </Button>
           <Button type="button" variant="ghost" onClick={close}>
             取消
           </Button>
@@ -1227,7 +1266,10 @@ function Details({
       refresh();
       if (action) reload();
       else close();
-    });
+      if (!action) toast.success("已删除我的下载记录");
+      if (action === "protection")
+        toast.success(row?.pinned ? "已解除锁定" : "已锁定保留", { id: "record-protection" });
+    }, action || "remove");
   }
   if (row && mode === "settings")
     return (
@@ -1272,6 +1314,7 @@ function Details({
                 <Button
                   disabled={job.busy}
                   variant="destructive"
+                  loading={job.action === "remove"}
                   onClick={() => act("")}
                 >
                   确认删除记录
@@ -1373,6 +1416,7 @@ function Details({
                       {row.canResume && (
                         <Button
                           disabled={job.busy}
+                          loading={job.action === "continue"}
                           onClick={() => act("continue")}
                         >
                           核验选集并启动
@@ -1385,6 +1429,7 @@ function Details({
                           <Button
                             variant="ghost"
                             disabled={job.busy}
+                            loading={job.action === "protection"}
                             onClick={() => act("protection")}
                           >
                             {row.pinned ? "解除锁定" : "锁定保留"}
@@ -1394,6 +1439,7 @@ function Details({
                         <Button
                           disabled={job.busy}
                           variant="outline"
+                          loading={job.action === "reconcile"}
                           onClick={() => act("reconcile")}
                         >
                           核对进度
@@ -1438,22 +1484,29 @@ function SubscriptionEntry({
   refresh: () => void;
 }) {
   const [confirm, set] = useState(false);
-  const [receipt, showReceipt] = useState("");
+
   const [editing, edit] = useState<"settings" | "subscription">();
   const job = useJob();
   function act(action: string) {
     void job.run(async () => {
-      showReceipt("");
       const response = await api<{ summary?: string }>(
         "/me/subscriptions/" + row.id + (action ? "/" + action : ""),
         action ? "POST" : "DELETE",
         undefined,
         { "If-Match": String(row.revision) },
       );
-      if (action === "check") showReceipt(response.summary || "");
+      if (action === "check") toast.info(response.summary || "检查已完成");
+      else
+        toast.success(
+          action === "pause"
+            ? "已暂停订阅"
+            : action === "resume"
+              ? "已恢复订阅"
+              : "已移除订阅",
+        );
       set(false);
       refresh();
-    });
+    }, action || "remove");
   }
   return (
     <article className="library-row">
@@ -1518,7 +1571,7 @@ function SubscriptionEntry({
             每 {row.interval} 分钟{row.due ? " · 下次 " + date(row.due) : ""}
           </small>
         )}
-        {receipt && <small role="status">{receipt}</small>}
+
         {!confirm && <Message text={job.error} />}
       </div>
       <div className="library-actions">
@@ -1544,6 +1597,7 @@ function SubscriptionEntry({
                   <Button
                     disabled={job.busy}
                     variant="destructive"
+                    loading={job.action === "remove"}
                     onClick={() => act("")}
                   >
                     确认移除
@@ -1575,6 +1629,7 @@ function SubscriptionEntry({
               <Button
                 disabled={job.busy}
                 variant="outline"
+                loading={job.action === "check"}
                 onClick={() => act("check")}
               >
                 立即检查
@@ -1583,6 +1638,7 @@ function SubscriptionEntry({
             <Button
               disabled={job.busy}
               variant="ghost"
+              loading={job.action === "pause" || job.action === "resume"}
               onClick={() => act(row.status === "active" ? "pause" : "resume")}
             >
               {row.status === "active" ? "暂停" : "恢复"}
@@ -1686,7 +1742,7 @@ function SeriesDialog({
             />
             <div className="line filter-actions">
               <Button loading={job.busy} disabled={!query.trim()}>
-                {job.busy ? "搜索中…" : "搜索 TMDB"}
+                搜索 TMDB
               </Button>
               <Button
                 type="button"
@@ -1751,6 +1807,7 @@ function SeriesDialog({
                 automatic: mode === "auto",
                 interval: plan.values(mode === "auto", false).interval,
               });
+              toast.success("已创建订阅");
               saved();
             });
           }}
@@ -1851,6 +1908,7 @@ function SeriesDialog({
           </small>
           <div className="line">
             <Button
+              loading={job.busy}
               disabled={
                 job.busy || invalidStation || (mode === "auto" && !plan.valid)
               }
@@ -1953,7 +2011,7 @@ export function Listing({
         )}
       </div>
       <Message text={error} />
-      {loading && !data?.items.length && <Loading>正在加载…</Loading>}
+      {loading && !data && <Loading>正在加载…</Loading>}
       {record && (
         <Details
           id={record}
@@ -1964,7 +2022,6 @@ export function Listing({
         />
       )}
       {data &&
-        !(loading && !data.items.length) &&
         (subscriptions ? (
           data.items.length ? (
             (data.items as Row[]).map((row) => (

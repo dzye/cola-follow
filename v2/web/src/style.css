@@ -1231,3 +1231,8 @@ main
 .series-fields:has(.site-select) { grid-template-columns: minmax(0, 1fr); }
 
 .site-editor > .site-search-types { grid-column: 1 / -1; min-width: 0; }
+
+[data-slot="toast"] { overflow-wrap:anywhere; }
+[data-slot="toast"] button { min-height: var(--action-height); min-width: var(--action-height); }
+[data-slot="toast"] button[aria-label="关闭提示"] { display:grid; place-items:center; margin:-6px; }
+[data-slot="toaster"] [data-position="top-center"] { top:calc(env(safe-area-inset-top, 0px) + 68px); }

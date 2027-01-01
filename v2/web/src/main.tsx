@@ -1,3 +1,4 @@
+import Toaster from "./sera/toast";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { House, Search, Bookmark, Download, ListChecks } from "lucide-react";
@@ -103,7 +104,7 @@ function Auth({ setup }: { setup: boolean }) {
             {setup && <Name />}
             <NewPassword />
             <Message text={job.error} />
-            <Button disabled={job.busy}>
+            <Button loading={job.busy}>
               {setup ? "创建管理员" : "设置密码"}
             </Button>
           </form>
@@ -173,6 +174,7 @@ function Shell({ me }: { me: User }) {
             </Button>
             <Button
               variant="ghost"
+              loading={job.busy}
               onClick={() =>
                 void job.run(async () => {
                   await api("/sessions/current", "DELETE");
@@ -447,4 +449,9 @@ function App() {
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <>
+    <App />
+    <Toaster position="top-center" />
+  </>,
+);

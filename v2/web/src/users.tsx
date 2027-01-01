@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { EditorDialog } from "./overlays";
 import { useState } from "react";
 import { api, useRead, useJob, date, type Page, type User } from "./client";
@@ -142,7 +143,10 @@ function Editor({ view, back }: { view: View; back: () => void }) {
               user ? { "If-Match": String(user.revision) } : {},
             );
             if (r.code) show(r.code);
-            else back();
+            else {
+              toast.success(actions[action] + "成功");
+              back();
+            }
           });
         }}
       >
@@ -179,7 +183,7 @@ function Editor({ view, back }: { view: View; back: () => void }) {
         <Message text={job.error} />
         <div className="line">
           <Button
-            disabled={job.busy}
+            loading={job.busy}
             variant={
               dangerous || action === "disable" ? "destructive" : "default"
             }
@@ -220,7 +224,7 @@ export function Users({ me }: { me: User }) {
   } = useRead<Page<UserRow>>(
     `/admin/users?page=${n}&pageSize=${size}&${params}`,
   );
-  const data = loading ? undefined : rows;
+  const data = rows;
   function controls(u: User) {
     const list: string[] = u.status === "deleted" ? ["restore"] : ["edit"];
     if (u.id !== me.id && u.status !== "deleted") {

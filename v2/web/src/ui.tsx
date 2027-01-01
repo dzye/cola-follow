@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import Spinner from "./sera/loaders";
 import { EditorDialog, Paged } from "./overlays";
 export { Pager } from "./overlays";
@@ -31,10 +32,14 @@ export function EmptyState({
   compact?: boolean;
   loading?: boolean;
 }) {
-  if (loading) return <Loading />;
   const Icon = { empty: Inbox, search: Search, filtered: SearchX }[kind];
   return (
-    <Card role="status" className="empty" size={compact ? "sm" : "default"}>
+    <Card
+      role="status"
+      aria-busy={loading}
+      className="empty"
+      size={compact ? "sm" : "default"}
+    >
       <Icon aria-hidden="true" size={compact ? 22 : 32} strokeWidth={1.5} />
       <div>{children}</div>
     </Card>
@@ -283,6 +288,7 @@ export function Account({ user }: { user: User }) {
             await api("/me/password", "PATCH", { current, password });
             form.reset();
             set(true);
+            toast.success("密码已修改");
           });
         }}
       >
@@ -296,7 +302,6 @@ export function Account({ user }: { user: User }) {
         </div>
         <small>修改后其他设备将退出登录，现有 Agent 令牌将失效。</small>
         <Message text={b.error} />
-        {saved && <p role="status">密码已修改</p>}
       </form>
       <Agents key={String(saved)} />
     </section>
@@ -352,7 +357,7 @@ function Agents() {
   const [mode, scope] = useState("read");
   const [raw, reveal] = useState("");
   const [removing, confirm] = useState("");
-  const [copied, copiedSet] = useState(false);
+
   const [audit, history] = useState(false);
   return (
     <>
@@ -416,7 +421,7 @@ function Agents() {
                 );
                 show(false);
                 reveal(result.token);
-                copiedSet(false);
+
                 refresh();
               });
             }}
@@ -462,7 +467,7 @@ function Agents() {
             />
             <Secret label="验证当前密码" name="agentPassword" />
             <div className="foot">
-              <Button disabled={job.busy}>生成令牌</Button>
+              <Button loading={job.busy}>生成令牌</Button>
               <Button
                 variant="outline"
                 type="button"
@@ -497,14 +502,14 @@ function Agents() {
                 void job.run(async () => {
                   try {
                     await navigator.clipboard.writeText(raw);
-                    copiedSet(true);
+                    toast.success("令牌已复制");
                   } catch {
                     throw Error("请选中上方令牌手动复制");
                   }
                 })
               }
             >
-              {copied ? "已复制" : "复制令牌"}
+              复制令牌
             </Button>
             <Button
               variant="outline"
@@ -549,10 +554,11 @@ function Agents() {
                   <p>撤销后，使用此令牌的客户端将无法连接。</p>
                   <div className="foot">
                     <Button
-                      disabled={job.busy}
+                      loading={job.busy}
                       onClick={() =>
                         void job.run(async () => {
                           await api("/me/agent/" + k.id, "DELETE");
+                          toast.success("令牌已撤销");
                           confirm("");
                           reveal("");
                           refresh();

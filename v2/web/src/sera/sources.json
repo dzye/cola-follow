@@ -62,5 +62,9 @@
   "loaders.tsx": {
     "url": "https://seraui.com/registry/loaders.json",
     "upstreamSha256": "ee2719042209b157e784db082c38ddc1584857bb53f587508d904379f8f59dc8"
+  },
+  "toast.tsx": {
+    "url": "https://seraui.com/registry/toast.json",
+    "upstreamSha256": "9cee6cf3588d873c15562daf36e8bfcc259b5ad7dcf30b3a05986ba5880d60b5"
   }
 }

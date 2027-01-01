@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { EditorDialog, Paged } from "./overlays";
 import { DownloadStatus, type DownloadEvidence } from "./download-status";
 import { useState, useEffect, createContext, useContext } from "react";
@@ -504,7 +505,7 @@ function PlanRow({
           <div className="line">
             <Button
               variant="outline"
-              disabled={job.busy}
+              loading={job.busy}
               onClick={() =>
                 void job.run(async () => {
                   await api(
@@ -549,6 +550,7 @@ function PlanRow({
                     { enabled, time: val.time },
                     { "If-Match": String(info.revision) },
                   );
+                  toast.success("签到计划已保存");
                   set(false);
                 } finally {
                   refresh();
@@ -577,7 +579,7 @@ function PlanRow({
                 : "暂停将移除此站登录态，共用该登录态的保种查询也会停止。搜索凭据、历史回执和防重锁保留。"}
             </small>
             <div>
-              <Button disabled={job.busy || !info.online}>
+              <Button loading={job.busy} disabled={!info.online}>
                 {enabled ? "保存计划" : "暂停并移除登录状态"}
               </Button>
             </div>
@@ -1148,8 +1150,7 @@ function Scope({ system }: { system: boolean }) {
     return () => clearInterval(timer);
   }, []);
   const filter = ["history", "issues", "calendar"].includes(r.view);
-  const waiting =
-    loading && (!b || (filter && r.view !== "calendar" && !b.items.length));
+  const waiting = loading && !b;
   const content = (
     <>
       <Message text={error || job.error} />

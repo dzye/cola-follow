@@ -21,7 +21,6 @@ export function EditorDialog({
       title={title}
       onClose={close}
       dismissible={!busy}
-      hideClose={busy}
       size={wide ? "xl" : "lg"}
       animation="fade"
       className="edit-dialog"

@@ -185,11 +185,15 @@ with sync_playwright() as pl:
                 endpoint = url + "/api/v2/" + resource + "*"
                 pending = []
                 pg.route(endpoint, lambda r: pending.append(r), times=1)
-                expect(pg.locator("main .empty").first).to_be_visible()
+                empty = pg.locator("main .empty").first
+                expect(empty).to_be_visible()
+                before = empty.bounding_box()
                 with pg.expect_request(endpoint):
                     click("刷新")
-                expect(pg.locator("main [data-slot=spinner]").first).to_be_visible()
-                expect(pg.locator("main .empty:visible")).to_have_count(0)
+                expect(
+                    pg.locator("main button[aria-busy=true] svg").first
+                ).to_be_visible()
+                assert empty.bounding_box() == before, path
                 assert len(pending) == 1
                 pending.pop().continue_()
                 expect(pg.locator("main .empty").first).to_be_visible()
@@ -267,9 +271,10 @@ with sync_playwright() as pl:
                 ]:
                     with pg.expect_request(url + "/api/v2/searches"):
                         click("搜索")
-                    pg.get_by_text("正在搜索资源…").wait_for()
-                    expect(pg.locator("main [data-slot=spinner]")).to_be_visible()
-                    expect(pg.locator("main .empty")).to_have_count(0)
+                    expect(
+                        pg.locator(".finder button[aria-busy=true] svg")
+                    ).to_be_visible()
+                    expect(pg.locator("main .loading-state")).to_have_count(0)
                     expect(
                         pg.locator(".finder button[aria-busy=true]")
                     ).to_be_disabled()
@@ -438,12 +443,14 @@ with sync_playwright() as pl:
                     )
                     with pg.expect_request("**/api/v2/admin/users?*"):
                         click("查询")
-                    expect(pg.locator("main [data-slot=spinner]")).to_be_visible()
-                    expect(pg.locator("main .empty")).to_have_count(0)
+                    expect(
+                        pg.locator("main button[aria-busy=true] svg")
+                    ).to_be_visible()
+                    expect(pg.locator("main .empty")).to_have_count(_)
                     assert len(pending) == 1
                     pending.pop().fulfill(json=dict(items=[], total=0, nextPage=None))
                     pg.get_by_text("没有符合条件的用户").wait_for()
-                    expect(pg.locator("main [data-slot=spinner]")).to_have_count(0)
+                    expect(pg.locator("main [aria-busy=true]")).to_have_count(0)
             elif path == "subtitles":
                 pg.get_by_role("tab", name="自动字幕与来源").click()
                 check_widths()

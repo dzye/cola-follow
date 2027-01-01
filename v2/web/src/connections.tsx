@@ -1,3 +1,4 @@
+import { toast } from "./sera/toast";
 import { EditorDialog, Paged } from "./overlays";
 import { useState } from "react";
 import Button from "./sera/button";
@@ -70,18 +71,17 @@ export function FolderPicker({
   download?: boolean;
 }) {
   const [folder, set] = useState<Folder>();
-  const [notice, tell] = useState("");
+
   const job = useJob();
   function browse(path?: string) {
     void job.run(async () => {
-      tell("");
       set(
         await api<Folder>(
           (download ? "/admin/download-folders" : "/admin/folders") +
             (path === undefined ? "" : "?path=" + encodeURIComponent(path)),
         ),
       );
-    });
+    }, "browse");
   }
   return (
     <>
@@ -90,6 +90,7 @@ export function FolderPicker({
           type="button"
           variant="outline"
           disabled={job.busy}
+          loading={job.action === "browse"}
           onClick={() => (folder ? set(undefined) : browse())}
         >
           {folder ? "关闭浏览" : "浏览 NAS"}
@@ -104,7 +105,6 @@ export function FolderPicker({
             授权根目录
           </Button>
         )}
-        {job.busy && <Loading>读取中…</Loading>}
       </div>
       <Message text={job.error} />
       {folder && (
@@ -139,6 +139,7 @@ export function FolderPicker({
               <Button
                 type="button"
                 variant="ghost"
+                loading={job.action === "submit"}
                 disabled={job.busy}
                 onClick={() =>
                   void job.run(async () => {
@@ -146,7 +147,9 @@ export function FolderPicker({
                       root: folder.root,
                       path: folder.path,
                     });
-                    tell(folder.path ? "已保存浏览起点" : "已恢复根目录起点");
+                    toast.success(
+                      folder.path ? "已保存浏览起点" : "已恢复根目录起点",
+                    );
                   })
                 }
               >
@@ -154,9 +157,9 @@ export function FolderPicker({
               </Button>
             )}
           </div>
-          {notice && <small role="status">{notice}</small>}
+
           <div style={{ maxHeight: 240, overflow: "auto" }}>
-            {!job.busy && !job.error && folder.folders.length === 0 && (
+            {!job.error && folder.folders.length === 0 && (
               <EmptyState compact>无可浏览的子目录</EmptyState>
             )}
             {folder.folders.map((name) => (
@@ -241,6 +244,7 @@ function DirectoryList({
                   { label, path, members: access === "all" },
                   version(edit.revision),
                 );
+                toast.success("目录已保存");
                 open(undefined);
                 refresh();
               });
@@ -272,7 +276,7 @@ function DirectoryList({
               />
             </div>
             <div className="line settings-actions">
-              <Button disabled={job.busy}>保存目录</Button>
+              <Button loading={job.busy}>保存目录</Button>
               <Button
                 type="button"
                 variant="ghost"
@@ -307,6 +311,7 @@ function DirectoryList({
                 <>
                   <Button
                     variant="destructive"
+                    loading={job.busy}
                     disabled={job.busy}
                     onClick={() =>
                       void job.run(async () => {
@@ -317,13 +322,18 @@ function DirectoryList({
                           version(d.revision),
                         );
                         confirm("");
+                        toast.success("目录预设已删除");
                         refresh();
                       })
                     }
                   >
                     确认删除预设
                   </Button>
-                  <Button variant="ghost" onClick={() => confirm("")}>
+                  <Button
+                    variant="ghost"
+                    disabled={job.busy}
+                    onClick={() => confirm("")}
+                  >
                     取消
                   </Button>
                 </>
@@ -374,18 +384,17 @@ function Editor({
   function alter(values: BindingRow[]) {
     setRules(values);
     ask("");
-    tell("");
   }
   const q = data.qb;
   const info = site || q;
   const sessionJob = useJob();
-  const [sessionResult, showSession] = useState("");
+
   const job = useJob();
   const [directory, set] = useState(q?.directory || "");
   const [add, enable] = useState(q?.allow_add ? "yes" : "no");
   const [bt, setBt] = useState("keep");
   const [clear, rss] = useState("keep");
-  const [message, tell] = useState("");
+
   const [confirm, ask] = useState("");
   const impact = data.impact;
   if (id && !site) return <Message text="站点不存在，请返回站点管理重新选择" />;
@@ -396,7 +405,6 @@ function Editor({
         key={info.revision}
         onChange={() => {
           ask("");
-          tell("");
         }}
         onSubmit={(e) => {
           e.preventDefault();
@@ -408,7 +416,7 @@ function Editor({
             action === "test" || action === "rss" || action === "rss_bt";
           if (!testing && confirm !== action) {
             ask(action);
-            tell("");
+
             return;
           }
           const inputs = fields(form);
@@ -456,14 +464,13 @@ function Editor({
                     interval: Number(inputs.interval),
                   };
           void job.run(async () => {
-            tell("");
             const result = await api<{ message: string }>(
               endpoint + "/" + (site ? "site:" + id : "qb"),
               "POST",
               { ...body, action, confirm: !testing },
               version(info.revision),
             );
-            tell(result.message);
+            toast.success(result.message);
             ask("");
             if (!testing) {
               refresh();
@@ -517,12 +524,18 @@ function Editor({
                 测试 BT RSS
               </Button>
             )}
-            <Button value="save" type="submit" disabled={job.busy}>
+            <Button
+              loading={job.action === "save"}
+              value="save"
+              type="submit"
+              disabled={job.busy}
+            >
               {confirm === "save" ? "确认保存" : "保存配置"}
             </Button>
             {info.override && (
               <Button
                 type="submit"
+                loading={job.action === "restore"}
                 value="restore"
                 variant="ghost"
                 formNoValidate
@@ -552,7 +565,7 @@ function Editor({
           </p>
         )}
         <Message text={job.error} />
-        {message && <p role="status">{message}</p>}
+
         <div className="line connection-status">
           {!site && <h2>qBittorrent</h2>}
           <Badge>
@@ -588,13 +601,12 @@ function Editor({
               disabled={job.busy || !site.session.ready}
               onClick={() =>
                 void sessionJob.run(async () => {
-                  showSession("");
                   const r = await api<{ message: string }>(
                     endpoint + "/" + site.id + "/session",
                     "POST",
                     {},
                   );
-                  showSession(r.message);
+                  toast.info(r.message);
                 })
               }
             >
@@ -609,7 +621,6 @@ function Editor({
               </Button>
             )}
             <Message text={sessionJob.error} />
-            {sessionResult && <span role="status">{sessionResult}</span>}
           </div>
         )}
         {site ? (
