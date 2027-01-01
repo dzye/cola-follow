@@ -1,6 +1,6 @@
 import { EditorDialog, Paged } from "./overlays";
 import { DownloadStatus, type DownloadEvidence } from "./download-status";
-import { useState, useEffect } from "react";
+import { useState, useEffect, createContext, useContext } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { api, useJob, useRead, percent } from "./client";
 import Button from "./sera/button";
@@ -82,7 +82,10 @@ type Cell = {
   unknown: number;
   missed: number;
 };
+const TaskQuery = createContext("");
 type Run = {
+  episodes?: number[];
+  episodeCount?: number;
   object?: string;
   id: string;
   day: string;
@@ -245,14 +248,9 @@ function Timeline({ id }: { id: string }) {
   );
 }
 function RunRow({ row: r, refresh }: { row: Run; refresh: () => void }) {
-  const [open, set] = useState(false),
-    job = useJob();
-  const sign = r.kind === "attendance",
-    done = ["handled", "success"].includes(r.status);
-  const cond = r.conditions;
-  const episodes = [
-    ...new Set(r.items?.map((i) => i.episode).filter((n) => n > 0)),
-  ].sort((a, b) => a - b);
+  const [open, set] = useState(false);
+  const done = ["handled", "success"].includes(r.status);
+  const episodes = r.episodes || [];
   const summary = r.summary
     ?.split(" · ")
     .filter((part) => part.trim() !== states[r.status])
@@ -266,7 +264,7 @@ function RunRow({ row: r, refresh }: { row: Run; refresh: () => void }) {
             <span>
               {" "}
               · 第 {episodes.slice(0, 3).join("、")} 集
-              {episodes.length > 3 ? "等 " + episodes.length + " 集" : ""}
+              {(r.episodeCount || 0) > 3 ? "等 " + r.episodeCount + " 集" : ""}
             </span>
           )}
           {r.count && r.count > 1 ? " · " + r.count + " 次" : ""}
@@ -302,90 +300,114 @@ function RunRow({ row: r, refresh }: { row: Run; refresh: () => void }) {
           {open ? "收起" : "详情"}
         </Button>
       </div>
-      {open && (
-        <div className="tc-detail">
-          <p>
-            {r.scheduled ? "计划 " + stamp(r.scheduled) + " · " : ""}开始{" "}
-            {stamp(r.started)} · 结束 {stamp(r.ended)} · 耗时{" "}
-            {r.started && r.ended
-              ? Math.max(0, r.ended - r.started) + " 秒"
-              : "未知"}
-          </p>
-          {r.first && (
-            <p>
-              首次 {stamp(r.first)} · 末次 {stamp(r.started)}
-            </p>
-          )}
-          {r.revision && <p>计划版本 {r.revision} · 北京时间</p>}
-          {r.weekly && <p>周奖励单独核对 · {r.weekly}</p>}
-          {r.kind === "watch" && cond && (
-            <p>
-              目标 {cond.targets?.join("、") || "以本次记录为准"} ·{" "}
-              {cond.quality || "不限画质"} ·{" "}
-              {cond.freeOnly ? "仅免费" : "不限费用"} ·{" "}
-              {cond.verify ? "取种核验" : "仅搜索"}
-            </p>
-          )}
-          {cond?.revision && (
-            <p>
-              第 {cond.season} 季 · 从第 {cond.start} 集开始 · {cond.quality} ·
-              规则版本 {cond.revision}
-            </p>
-          )}
-          {r.items?.map((i) => (
-            <p key={i.id}>
-              {i.episode ? "第 " + i.episode + " 集" : "电影"} ·{" "}
-              <Badge variant="secondary">
-                {i.transfer}
-                {i.progress != null && i.progress < 1
-                  ? " · 下载器 " + percent(i.progress)
-                  : ""}
-              </Badge>{" "}
-              · 核对时间 {stamp(i.checked)}
-              <DownloadStatus row={i} />
-            </p>
-          ))}
-          {r.items?.length && <Timeline id={r.items[0].id} />}
-          <div className="line">
-            {sign ? (
-              <Button
-                variant="outline"
-                disabled={job.busy}
-                onClick={() =>
-                  void job.run(async () => {
-                    try {
-                      await api("/system/attendance/sync", "POST");
-                    } finally {
-                      refresh();
-                    }
-                  })
-                }
-              >
-                核对接收器回执
-              </Button>
-            ) : (
-              <Button variant="outline" asChild>
-                <a
-                  href={
-                    r.kind === "metadata" && r.object
-                      ? "/metadata?id=" + r.object
-                      : manage[r.kind] ||
-                        (r.items ? "/records" : "/subscriptions")
-                  }
-                >
-                  {manage[r.kind]
-                    ? kinds[r.kind]
-                    : r.items
-                      ? "下载记录"
-                      : "我的订阅"}
-                </a>
-              </Button>
-            )}
-          </div>
-          <Message text={job.error} />
-        </div>
-      )}
+      {open && <RunDetail row={r} refresh={refresh} />}
     </article>
+  );
+}
+
+function RunDetail({ row, refresh }: { row: Run; refresh: () => void }) {
+  const query = useContext(TaskQuery);
+  const {
+    data: r,
+    error,
+    refresh: retry,
+  } = useRead<Run>(
+    query + "&" + new URLSearchParams({ runId: row.id, runKind: row.kind }),
+  );
+  const job = useJob();
+  if (error)
+    return (
+      <>
+        <Message text={error} />
+        <Button variant="outline" onClick={retry}>
+          重试
+        </Button>
+      </>
+    );
+  if (!r) return <p role="status">正在读取详情…</p>;
+  const cond = r.conditions,
+    sign = r.kind === "attendance";
+  return (
+    <div className="tc-detail">
+      {row.summary !== r.summary && <p>{r.summary}</p>}
+      <p>
+        {r.scheduled ? "计划 " + stamp(r.scheduled) + " · " : ""}开始{" "}
+        {stamp(r.started)} · 结束 {stamp(r.ended)} · 耗时{" "}
+        {r.started && r.ended
+          ? Math.max(0, r.ended - r.started) + " 秒"
+          : "未知"}
+      </p>
+      {r.first && (
+        <p>
+          首次 {stamp(r.first)} · 末次 {stamp(r.started)}
+        </p>
+      )}
+      {r.revision && <p>计划版本 {r.revision} · 北京时间</p>}
+      {r.weekly && <p>周奖励单独核对 · {r.weekly}</p>}
+      {r.kind === "watch" && cond && (
+        <p>
+          目标 {cond.targets?.join("、") || "以本次记录为准"} ·{" "}
+          {cond.quality || "不限画质"} · {cond.freeOnly ? "仅免费" : "不限费用"}{" "}
+          · {cond.verify ? "取种核验" : "仅搜索"}
+        </p>
+      )}
+      {cond?.revision && (
+        <p>
+          第 {cond.season} 季 · 从第 {cond.start} 集开始 · {cond.quality} ·
+          规则版本 {cond.revision}
+        </p>
+      )}
+      {r.items?.map((i) => (
+        <p key={i.id}>
+          {i.episode ? "第 " + i.episode + " 集" : "电影"} ·{" "}
+          <Badge variant="secondary">
+            {i.transfer}
+            {i.progress != null && i.progress < 1
+              ? " · 下载器 " + percent(i.progress)
+              : ""}
+          </Badge>{" "}
+          · 核对时间 {stamp(i.checked)}
+          <DownloadStatus row={i} />
+        </p>
+      ))}
+      {r.items?.length && <Timeline id={r.items[0].id} />}
+      <div className="line">
+        {sign ? (
+          <Button
+            variant="outline"
+            disabled={job.busy}
+            onClick={() =>
+              void job.run(async () => {
+                try {
+                  await api("/system/attendance/sync", "POST");
+                } finally {
+                  refresh();
+                }
+              })
+            }
+          >
+            核对接收器回执
+          </Button>
+        ) : (
+          <Button variant="outline" asChild>
+            <a
+              href={
+                r.kind === "metadata" && r.object
+                  ? "/metadata?id=" + r.object
+                  : manage[r.kind] || (r.items ? "/records" : "/subscriptions")
+              }
+            >
+              {manage[r.kind]
+                ? kinds[r.kind]
+                : r.items
+                  ? "下载记录"
+                  : "我的订阅"}
+            </a>
+          </Button>
+        )}
+      </div>
+      <Message text={job.error} />
+    </div>
   );
 }
 function PlanRow({
@@ -943,7 +965,7 @@ function Calendar({
 
 function Filters({
   info,
-  r,
+  r: applied,
   go,
   sites,
 }: {
@@ -952,7 +974,12 @@ function Filters({
   go: Go;
   sites: string[];
 }) {
-  const calendar = r.view === "calendar";
+  const calendar = applied.view === "calendar";
+  const [draft, setDraft] = useState<Partial<Route>>({});
+  const r = { ...applied, ...draft };
+  const change: Go = calendar
+    ? go
+    : (patch) => setDraft((d) => ({ ...d, ...patch }));
   return (
     <div className={calendar ? "tc-filters tc-cal-filters" : "tc-filters"}>
       {info ? (
@@ -971,7 +998,7 @@ function Filters({
               system_notify: "系统通知",
             }}
             value={r.kind || "all"}
-            onChange={(v) => go({ kind: v === "all" ? "" : v, site: "" })}
+            onChange={(v) => change({ kind: v === "all" ? "" : v, site: "" })}
           />
           <Picker
             label={sites.some((s) => !info.labels[s]) ? "系统站点" : "签到站点"}
@@ -981,7 +1008,7 @@ function Filters({
               ...info.labels,
             }}
             value={r.site || "all"}
-            onChange={(v) => go({ site: v === "all" ? "" : v })}
+            onChange={(v) => change({ site: v === "all" ? "" : v })}
           />
         </>
       ) : (
@@ -998,7 +1025,7 @@ function Filters({
             delivery: "下载交付",
           }}
           value={r.kind || "all"}
-          onChange={(v) => go({ kind: v === "all" ? "" : v })}
+          onChange={(v) => change({ kind: v === "all" ? "" : v })}
         />
       )}
       {!info && sites.length > 0 && (
@@ -1009,50 +1036,56 @@ function Filters({
             all: "全部站点",
             ...Object.fromEntries(sites.map((s) => [s, s])),
           }}
-          onChange={(s) => go({ site: s === "all" ? "" : s })}
+          onChange={(s) => change({ site: s === "all" ? "" : s })}
         />
       )}
       <Picker
         label="执行状态"
         items={{ all: "全部状态", ...states }}
         value={r.status || "all"}
-        onChange={(v) => go({ status: v === "all" ? "" : v })}
+        onChange={(v) => change({ status: v === "all" ? "" : v })}
       />
       {!calendar && (
         <Picker
           label="触发方式"
           items={{ all: "全部触发方式", ...triggers }}
           value={r.trigger || "all"}
-          onChange={(v) => go({ trigger: v === "all" ? "" : v })}
+          onChange={(v) => change({ trigger: v === "all" ? "" : v })}
         />
       )}
       <Field
         label={calendar ? "选择日期" : "执行日期"}
         type="date"
         value={calendar || r.onlyDay ? r.day : ""}
-        onChange={(e) => go({ day: e.target.value, onlyDay: !!e.target.value })}
+        onChange={(e) =>
+          change({ day: e.target.value, onlyDay: !!e.target.value })
+        }
       />
       {!calendar && (
         <form
           className="tc-search"
           onSubmit={(e) => {
             e.preventDefault();
-            go({ q: fields(e.currentTarget).q.trim() });
+            go({ ...draft, q: r.q.trim() });
+            setDraft({});
           }}
         >
           <Field
-            key={r.q}
             name="q"
-            defaultValue={r.q}
+            value={r.q}
+            onChange={(e) => change({ q: e.target.value })}
             maxLength={80}
             label="关键词"
           />
-          <Button variant="outline">搜索</Button>
+          <Button>搜索</Button>
         </form>
       )}
       <Button
         variant="ghost"
-        onClick={() => go({ ...initial, view: r.view, week: r.week })}
+        onClick={() => {
+          setDraft({});
+          go({ ...initial, view: r.view, week: r.week });
+        }}
       >
         重置
       </Button>
@@ -1143,6 +1176,7 @@ function Scope({ system }: { system: boolean }) {
       )}
       {filter && (
         <Filters
+          key={r.view}
           r={{ ...r, day: r.day || b?.day || "" }}
           info={system ? info || { labels: {} } : null}
           sites={b?.sites || []}
@@ -1247,12 +1281,20 @@ function Scope({ system }: { system: boolean }) {
     </>
   );
   return (
-    <Tabs
-      value={r.view}
-      className="tc-tabs"
-      onValueChange={(v) => go({ ...initial, view: String(v) })}
-      items={Object.entries(tabs).map(([id, name]) => ({ id, name, content }))}
-    />
+    <TaskQuery.Provider
+      value={(system ? "/system" : "/me") + "/tasks/detail?" + params}
+    >
+      <Tabs
+        value={r.view}
+        className="tc-tabs"
+        onValueChange={(v) => go({ ...initial, view: String(v) })}
+        items={Object.entries(tabs).map(([id, name]) => ({
+          id,
+          name,
+          content,
+        }))}
+      />
+    </TaskQuery.Provider>
   );
 }
 export function Tasks({ admin }: { admin: boolean }) {

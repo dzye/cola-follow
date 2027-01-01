@@ -1,11 +1,31 @@
 import { EditorDialog, Paged } from "./overlays";
 export { Pager } from "./overlays";
-import { type InputHTMLAttributes, useState } from "react";
+import { type InputHTMLAttributes, type ReactNode, useState } from "react";
 import { inputClass } from "./sera/login";
 import Password from "./sera/password";
 import Button from "./sera/button";
 import ComboBox from "./sera/combo-box";
 import { api, useJob, useRead, date, type User } from "./client";
+
+export function Remote<T>({
+  path,
+  children,
+}: {
+  path: string;
+  children: (data: T) => ReactNode;
+}) {
+  const { data, error, refresh } = useRead<T>(path);
+  if (error)
+    return (
+      <>
+        <Message text={error} />
+        <Button variant="outline" onClick={refresh}>
+          重试
+        </Button>
+      </>
+    );
+  return data === undefined ? <p role="status">正在读取…</p> : children(data);
+}
 
 export function Message({ text }: { text?: string }) {
   return text ? (
@@ -423,36 +443,34 @@ function Agents() {
       </Paged>
       <div className="row">
         <strong>Agent 操作记录</strong>
-        <Button
-          variant="outline"
-          onClick={() => {
-            if (!audit) refresh();
-            history(!audit);
-          }}
-        >
+        <Button variant="outline" onClick={() => history(!audit)}>
           {audit ? "收起" : "查看最近 50 条"}
         </Button>
       </div>
-      {audit &&
-        data &&
-        (!data.events.length ? (
-          <p>暂无操作记录</p>
-        ) : (
-          <Paged>
-            {data.events.map((e, i) => (
-              <div className="row" key={i}>
-                <div>
-                  {actions[e.action] || e.action} ·{" "}
-                  {outcomes[e.outcome] || e.outcome}
-                  <br />
-                  <small>
-                    {e.name} · {data.sites[e.site] || e.site} · {date(e.at)}
-                  </small>
-                </div>
-              </div>
-            ))}
-          </Paged>
-        ))}
+      {audit && data && (
+        <Remote<AgentPanel["events"]> path="/me/agent/events">
+          {(events) =>
+            !events.length ? (
+              <p>暂无操作记录</p>
+            ) : (
+              <Paged>
+                {events.map((e, i) => (
+                  <div className="row" key={i}>
+                    <div>
+                      {actions[e.action] || e.action} ·{" "}
+                      {outcomes[e.outcome] || e.outcome}
+                      <br />
+                      <small>
+                        {e.name} · {data.sites[e.site] || e.site} · {date(e.at)}
+                      </small>
+                    </div>
+                  </div>
+                ))}
+              </Paged>
+            )
+          }
+        </Remote>
+      )}
     </>
   );
 }

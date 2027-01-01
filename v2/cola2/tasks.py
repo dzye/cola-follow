@@ -34,7 +34,7 @@ TRANSFER = {
 }
 
 
-def personal(db, uid, begin):
+def personal(db, uid, begin, *, evidence=True):
     plans = []
     for s in db.execute(
         "SELECT * FROM subscriptions WHERE owner=? AND status!='removed'", (uid,)
@@ -79,12 +79,25 @@ def personal(db, uid, begin):
             )
         )
     groups = {}
-    for row in db.execute(
+    # Full per-episode evidence is only needed when opening one delivery.
+    query = (
         delivery.READ
-        + """ AND r.created>=? ORDER BY r.created DESC,r.record_seq DESC""",
+        if evidence
+        else """SELECT r.id,r.payload batch,r.title,r.work,r.kind,
+      r.created,r.episode,r.site,r.reused,r.cleaned,o.state,o.phase,o.transfer,
+      o.client='sandbox-v1' sample FROM visible_records r JOIN operations o ON o.id=r.operation WHERE r.owner=?"""
+    )
+    for row in db.execute(
+        query + """ AND r.created>=? ORDER BY r.created DESC,r.record_seq DESC""",
         (uid, begin),
     ):
-        r = delivery.present(row)
+        if evidence:
+            r = delivery.present(row)
+        else:
+            r = dict(row)
+            r["title"] = r["title"] or delivery.CATALOG.get(r["work"], "历史记录")
+            if r["phase"] in ("held", "switching"):
+                r["state"] = "unknown"
         # One personal submission can contain multiple episodes, or reuse existing claims.
         key = row["batch"]
         if key not in groups:
@@ -112,8 +125,8 @@ def personal(db, uid, begin):
             dict(
                 id=r["id"],
                 episode=r["episode"],
-                checked=r["checked"],
-                progress=r["progress"],
+                checked=r.get("checked"),
+                progress=r.get("progress"),
                 **{
                     k: r[k]
                     for k in (
@@ -125,6 +138,7 @@ def personal(db, uid, begin):
                         "stationChecked",
                         "cleaned",
                     )
+                    if evidence
                 },
                 reused=r["reused"],
                 transfer="已清理"
@@ -272,6 +286,30 @@ def collapse(events):
     return result
 
 
+def run_summary(row):
+    keys = (
+        "id",
+        "day",
+        "title",
+        "kind",
+        "status",
+        "trigger",
+        "started",
+        "scheduled",
+        "count",
+        "summary",
+        "reward",
+    )
+    item = {k: row[k] for k in keys if k in row}
+    if row.get("items"):
+        episodes = sorted({i["episode"] for i in row["items"] if i["episode"] > 0})
+        item.update(episodes=episodes[:3], episodeCount=len(episodes))
+    if len(item.get("summary") or "") > 72:
+        item["summary"] = item["summary"][:71] + "…"
+    return item
+
+
+@router.get("/{scope}/tasks/detail")
 @router.get("/{scope}/tasks")
 def center(
     scope: Literal["me", "system"],
@@ -284,9 +322,12 @@ def center(
     trigger: str = "",
     q: str = Query("", max_length=80),
     page: int = Query(1, ge=1, le=100000),
-    view: Literal["overview", "calendar", "plans", "history", "issues"] = "overview",
+    view: Literal["overview", "calendar", "plans", "history", "issues"] = "history",
     onlyDay: bool = False,
+    runId: str = "",
+    runKind: str = "",
 ):
+    expand = req.url.path.endswith("/detail")
     system = scope == "system"
     ts = now()
     today = day_at(ts)
@@ -312,7 +353,12 @@ def center(
                 plans = [p for p in plans if p["id"] == site]
             days = {k: v for k, v in days.items() if k >= oldest}
         else:
-            plans, events = personal(db, uid, stamp(oldest, "00:00"))
+            plans, events = personal(
+                db,
+                uid,
+                stamp(oldest, "00:00"),
+                evidence=expand and runKind == "delivery",
+            )
         extra, logs = runs.projection(
             db, None if system else uid, stamp(oldest, "00:00")
         )
@@ -434,38 +480,74 @@ def center(
     if onlyDay:
         records = [e for e in records if e["day"] == day.isoformat()]
     offset = 20 * (page - 1)
-    return dict(
-        today=today.isoformat(),
-        day=day.isoformat(),
-        asOf=ts,
-        receiver=info,
-        shared=shared,
-        sites=sites,
-        plans=plans,
-        trend=trend,
-        attendanceToday=dict(
-            known=bool(days.get(today.isoformat())),
-            **metrics(
-                [e for e in by_day[today.isoformat()] if e["kind"] == "attendance"]
-            ),
+    daily_rows = [
+        e
+        for e in visible[day.isoformat()]
+        if e["day"] >= detail or e["status"] in ISSUE
+    ]
+    recent = collapse([e for e in history if not e.get("related")])[:6]
+    if expand:
+        candidates = (
+            daily_rows
+            if view == "calendar"
+            else recent + unresolved[:3]
+            if view == "overview"
+            else records
         )
-        if system
-        else None,
-        calendar=grid,
-        report=report,
-        details=[
-            e
-            for e in visible[day.isoformat()]
-            if e["day"] >= detail or e["status"] in ISSUE
-        ],
-        issues=unresolved[:5],
-        issueCount=len(unresolved),
-        items=records[offset : offset + 20],
+        for row in candidates:
+            if row["id"] == runId and row["kind"] == runKind:
+                return row
+        fail(404, "NOT_FOUND", "任务已变化或记录不存在，请刷新列表")
+    if info and view != "plans":
+        info.pop("changes", None)
+        info.pop("revision", None)
+        if view == "overview":
+            info.pop("labels", None)
+    result = dict(receiver=info)
+    if view == "plans":
+        return dict(**result, plans=plans, retention=policy if system else None)
+    if view == "overview":
+        upcoming = [
+            dict(id=p["id"], kind=p["kind"], title=p["title"], due=p["due"])
+            for p in plans
+            if p.get("due") and (p["kind"] != "attendance" or info["online"])
+        ]
+        return dict(
+            **result,
+            today=today.isoformat(),
+            asOf=ts,
+            shared=shared,
+            plans=upcoming[:4],
+            trend=trend,
+            attendanceToday=dict(
+                known=bool(days.get(today.isoformat())),
+                **metrics(
+                    [e for e in by_day[today.isoformat()] if e["kind"] == "attendance"]
+                ),
+            )
+            if system
+            else None,
+            issues=[run_summary(e) for e in unresolved[:3]],
+            issueCount=len(unresolved),
+            recent=[run_summary(e) for e in recent],
+        )
+    if view == "calendar":
+        return dict(
+            **result,
+            sites=sites,
+            today=today.isoformat(),
+            day=day.isoformat(),
+            calendar=grid,
+            report=report,
+            detailFrom=detail,
+            details=[run_summary(e) for e in daily_rows],
+        )
+    return dict(
+        **result,
+        sites=sites,
+        items=[run_summary(e) for e in records[offset : offset + 20]],
         total=len(records),
         nextPage=page + 1 if len(records) > offset + 20 else None,
-        retention=policy,
-        detailFrom=detail,
-        recent=collapse([e for e in history if not e.get("related")])[:6],
     )
 
 

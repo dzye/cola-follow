@@ -1,9 +1,9 @@
-import { Paged } from "./overlays";
+import { Paged, EditorDialog } from "./overlays";
 import { useState } from "react";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
 import { date, useRead } from "./client";
-import { Picker, Message } from "./ui";
+import { Picker, Message, Remote } from "./ui";
 import "./seed-issues.css";
 
 const actions = {
@@ -183,9 +183,13 @@ function Row({ item: i }: { item: Issue }) {
 export default function SeedIssues() {
   const { data, error, refresh } = useRead<{
     observed: number | null;
-    items: Issue[];
+    items: (Pick<
+      Issue,
+      "id" | "action" | "missing" | "problem" | "remaining" | "reason"
+    > & { title: string })[];
     sync?: { summary: string; due: number | null };
   }>("/admin/seed-issues");
+  const [open, show] = useState("");
   const [filter, choose] = useState("all");
   const all = data?.items ?? [];
   const rows = all.filter(
@@ -245,6 +249,14 @@ export default function SeedIssues() {
                 onChange={choose}
               />
             </div>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                choose("all");
+              }}
+            >
+              重置
+            </Button>
             <p>
               下载器快照 {date(data.observed)} · 只读，所有项目均禁止删除文件
             </p>
@@ -255,21 +267,38 @@ export default function SeedIssues() {
             </p>
           ) : (
             <>
-              <div className="seed-row seed-head">
-                {[
-                  "发布 / 站方采集时间",
-                  "原路径",
-                  "站方做种",
-                  "剩余保种",
-                  "Tracker",
-                  "清理状态",
-                ].map((x) => (
-                  <div key={x}>{x}</div>
-                ))}
+              <div className="seed-line seed-head">
+                <span>发布</span>
+                <span>剩余保种</span>
+                <span>清理状态</span>
+                <span>操作</span>
               </div>
               <Paged key={filter}>
                 {rows.map((i) => (
-                  <Row key={i.id} item={i} />
+                  <article key={i.id} className="seed-line">
+                    <strong>{i.title}</strong>
+                    <span>剩余 {hours(i.remaining)}</span>
+                    <div>
+                      <Badge
+                        variant={
+                          i.action === "blocked" ? "destructive" : "warning"
+                        }
+                      >
+                        {actions[i.action]}
+                      </Badge>
+                      <small>{i.reason}</small>
+                    </div>
+                    <Button variant="link" onClick={() => show(i.id)}>
+                      详情
+                    </Button>
+                    {open === i.id && (
+                      <EditorDialog title="异常做种详情" close={() => show("")}>
+                        <Remote<Issue> path={"/admin/seed-issues/" + i.id}>
+                          {(row) => <Row item={row} />}
+                        </Remote>
+                      </EditorDialog>
+                    )}
+                  </article>
                 ))}
               </Paged>
             </>

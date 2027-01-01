@@ -103,10 +103,14 @@ class SeedIssues(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await c.get(url)).status_code, 409)
                 path.chmod(0o600)
                 r = await c.get(url)
-                self.assertEqual(r.json()["items"], [self.item()])
+                item = r.json()["items"][0]
+                self.assertNotIn("account", item)
+                detail = url + "/" + item["id"]
+                self.assertEqual((await c.get(detail)).json(), self.item())
                 self.assertNotIn(self.task["hash"], r.text)
                 await self.member(c)
                 self.assertEqual((await c.get(url)).status_code, 403)
+                self.assertEqual((await c.get(detail)).status_code, 403)
 
     def test_collect_private_snapshot(self):
         from unittest.mock import Mock

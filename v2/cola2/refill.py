@@ -70,9 +70,6 @@ def get(req: Request, store: Store):
     with store.transaction() as db:
         actor(db, req, True)
         data = settings(db)
-        jobs = db.execute(
-            """SELECT * FROM seeds WHERE state IN ('pending','removing') OR id IN (SELECT id FROM seeds ORDER BY rowid DESC LIMIT 20) ORDER BY rowid DESC"""
-        )
         data.update(
             ready=ready(hub),
             directory=hub.maintenance.get("refill_directory"),
@@ -82,24 +79,35 @@ def get(req: Request, store: Store):
                 for s in snapshot(db)
                 if eligible(s, hub)
             ],
-            jobs=[
-                dict(
-                    id=j["id"],
-                    site=j["site"],
-                    created=j["created"],
-                    client=j["client"][:15],
-                    state=j["state"],
-                    note=j["note"],
-                    due=due(j, data["policy"]),
-                    canCheck=j["state"] == "pending"
-                    and j["created"] + 600 <= now()
-                    and hub.client == j["client"],
-                )
-                for j in jobs
-            ],
         )
         data["observed"].pop("_key", None)
         return data
+
+
+@router.get("/jobs")
+def job_list(req: Request, store: Store):
+    hub = req.app.state.hub
+    with store.transaction() as db:
+        actor(db, req, True)
+        data = settings(db)
+        jobs = db.execute(
+            """SELECT * FROM seeds WHERE state IN ('pending','removing') OR id IN (SELECT id FROM seeds ORDER BY rowid DESC LIMIT 20) ORDER BY rowid DESC"""
+        )
+        return [
+            dict(
+                id=j["id"],
+                site=j["site"],
+                created=j["created"],
+                client=j["client"][:15],
+                state=j["state"],
+                note=j["note"],
+                due=due(j, data["policy"]),
+                canCheck=j["state"] == "pending"
+                and j["created"] + 600 <= now()
+                and hub.client == j["client"],
+            )
+            for j in jobs
+        ]
 
 
 @router.patch("")

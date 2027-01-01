@@ -175,7 +175,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
 
         async with base.service(self.root) as c:
             await self.admin(c)
-            templates = (await c.get("admin/sites")).json()["templates"]
+            templates = (await c.get("admin/site-templates")).json()
             for key, kind in [("bp", "private"), ("luna", "music")]:
                 site = next(s for s in templates if s["id"] == key)
                 self.assertEqual(site["kind"], kind)
@@ -355,7 +355,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(opts.json()["items"], [])
             found = await case.search(c)
             choice = await case.verify(
-                c, next(i for i in found["items"] if 8 in i["episodes"])
+                c, next(i for i in found["items"] if "S01E08" in i["release"])
             )
             r = await c.post("me/deliveries", headers=h, json=choice)
             self.assertEqual(r.status_code, 200, r.text)

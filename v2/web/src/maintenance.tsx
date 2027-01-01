@@ -5,7 +5,7 @@ import Badge from "./sera/badge";
 import Tabs from "./sera/tabs";
 import { MultiSelect } from "./sera/multiselector";
 import { api, date, useJob, useRead } from "./client";
-import { Field, Message, Pager, Picker, fields } from "./ui";
+import { Remote, Field, Message, Pager, Picker, fields } from "./ui";
 import { kinds, type Site } from "./sites";
 import "./maintenance.css";
 
@@ -106,14 +106,20 @@ type WatchesData = {
     due: number;
     summary: string;
   }[];
-  subscriptions: { id: string; title: string; season: number; kind: string }[];
 };
 function CreateWatch({
   data,
   done,
   cancel,
 }: {
-  data: WatchesData;
+  data: {
+    subscriptions: {
+      id: string;
+      title: string;
+      season: number;
+      kind: string;
+    }[];
+  };
   done: () => void;
   cancel: () => void;
 }) {
@@ -304,7 +310,8 @@ export function Watches() {
   const { data, error, refresh } = useRead<WatchesData>("/me/watches"),
     job = useJob();
   const [show, set] = useState(false),
-    [removing, remove] = useState("");
+    [removing, remove] = useState(""),
+    [selected, inspect] = useState("");
   useEffect(() => {
     if (!data?.items.some((w) => w.enabled && (!w.checked || w.queued))) return;
     const t = setInterval(refresh, 3000);
@@ -330,14 +337,20 @@ export function Watches() {
             {!show && <Button onClick={() => set(true)}>新建监听</Button>}
           </div>
           {show && (
-            <CreateWatch
-              data={data}
-              cancel={() => set(false)}
-              done={() => {
-                set(false);
-                refresh();
-              }}
-            />
+            <Remote<
+              { id: string; title: string; season: number; kind: string }[]
+            > path="/me/watches/subscriptions">
+              {(subscriptions) => (
+                <CreateWatch
+                  data={{ subscriptions }}
+                  cancel={() => set(false)}
+                  done={() => {
+                    set(false);
+                    refresh();
+                  }}
+                />
+              )}
+            </Remote>
           )}
           {!show && !data.items.length && <p className="empty">暂无监听规则</p>}
           <Paged>
@@ -354,24 +367,39 @@ export function Watches() {
                           : "监听中"}
                     </Badge>
                   </div>
-                  <small>
-                    {["movie", "music", "private"].includes(w.kind)
-                      ? kinds[w.kind]
-                      : "第 " +
-                        w.season +
-                        " 季 · 目标集 " +
-                        (w.targets.join("、") || "待核对")}{" "}
-                    · {w.quality || "不限画质"}
-                    {w.freeOnly ? " · 仅免费" : ""} ·{" "}
-                    {w.verify ? "取种核验" : "仅搜索"}
-                  </small>
-                  <small>
-                    {w.followOrder ? "跟随优先级" : "固定顺序"} ·{" "}
-                    {w.labels.join(" → ")} · 每 {w.interval} 分钟
-                  </small>
+                  {selected === w.id && (
+                    <EditorDialog
+                      title={"监听详情 · " + w.query}
+                      close={() => inspect("")}
+                    >
+                      <Remote<Watch> path={"/me/watches/" + w.id}>
+                        {(w) => (
+                          <>
+                            <small>
+                              {["movie", "music", "private"].includes(w.kind)
+                                ? kinds[w.kind]
+                                : "第 " +
+                                  w.season +
+                                  " 季 · 目标集 " +
+                                  (w.targets.join("、") || "待核对")}{" "}
+                              · {w.quality || "不限画质"}
+                              {w.freeOnly ? " · 仅免费" : ""} ·{" "}
+                              {w.verify ? "取种核验" : "仅搜索"}
+                            </small>
+                            <small>
+                              {w.followOrder ? "跟随优先级" : "固定顺序"} ·{" "}
+                              {w.labels.join(" → ")} · 每 {w.interval} 分钟
+                            </small>
+                            {w.summary && <p>{w.summary}</p>}
+                          </>
+                        )}
+                      </Remote>
+                    </EditorDialog>
+                  )}
                   {w.summary && <p>{w.summary}</p>}
                   <small>
-                    上次 {stamp(w.checked)} · 下次 {stamp(w.due)}
+                    {kinds[w.kind]} · 上次 {stamp(w.checked)} · 下次{" "}
+                    {stamp(w.due)}
                   </small>
                 </div>
                 <div className="line">
@@ -390,6 +418,9 @@ export function Watches() {
                     </>
                   ) : (
                     <>
+                      <Button variant="link" onClick={() => inspect(w.id)}>
+                        详情
+                      </Button>
                       {!!w.enabled && (
                         <Button
                           variant="outline"
@@ -464,10 +495,11 @@ type Rule = {
   latest: number;
   summary?: string;
 };
-const title = (i: Item) =>
+const title = (i: FileSummary) =>
   i.title +
   (i.episode ? " · 第 " + i.season + " 季 第 " + i.episode + " 集" : " · 电影");
-function FileLine({ i }: { i: Item }) {
+type FileSummary = Omit<Item, "affected" | "path" | "operation" | "cleaned">;
+function FileLine({ i }: { i: FileSummary | Item }) {
   return (
     <div>
       <strong>{title(i)}</strong>
@@ -478,8 +510,8 @@ function FileLine({ i }: { i: Item }) {
           : i.auto || "完成后计算"}
         {i.reason ? " · " + i.reason : ""}
       </small>
-      {i.path && <small>{i.path}</small>}
-      {i.affected.length > 1 && (
+      {"path" in i && i.path && <small>{i.path}</small>}
+      {"affected" in i && i.affected.length > 1 && (
         <small>首次清理将停止整包做种 · 第 {i.affected.join("、")} 集</small>
       )}
     </div>
@@ -612,7 +644,39 @@ function SeasonRule({ r, refresh }: { r: Rule; refresh: () => void }) {
     </article>
   );
 }
-function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
+function FileAction({ i, refresh }: { i: FileSummary; refresh: () => void }) {
+  const [open, show] = useState(false);
+  if (open)
+    return (
+      <Remote<Item> path={"/me/cleanup/" + i.id}>
+        {(detail) => (
+          <FileControls
+            i={detail}
+            refresh={() => {
+              show(false);
+              refresh();
+            }}
+            close={() => show(false)}
+            expanded
+          />
+        )}
+      </Remote>
+    );
+  return <FileControls i={i} refresh={refresh} expand={() => show(true)} />;
+}
+function FileControls({
+  i,
+  refresh,
+  expand,
+  close,
+  expanded,
+}: {
+  i: Item | FileSummary;
+  refresh: () => void;
+  expand?: () => void;
+  close?: () => void;
+  expanded?: boolean;
+}) {
   const job = useJob(),
     [preview, set] = useState(""),
     [delay, extend] = useState(false);
@@ -634,6 +698,7 @@ function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
         );
         if (action === "preview") {
           if (
+            !("operation" in i) ||
             result.item.operation !== i.operation ||
             result.item.path !== i.path ||
             JSON.stringify(result.item.affected) !== JSON.stringify(i.affected)
@@ -655,6 +720,13 @@ function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
       <div className="row">
         <FileLine i={i} />
         <div className="line">
+          <Button
+            variant="link"
+            disabled={job.busy}
+            onClick={expanded ? close : expand}
+          >
+            {expanded ? "收起" : "详情"}
+          </Button>
           {i.pending ? (
             <>
               <small>
@@ -682,7 +754,7 @@ function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
                   延期
                 </Button>
               )}
-              {!i.reason && (
+              {expanded && !i.reason && (
                 <Button
                   variant="outline"
                   disabled={job.busy}
@@ -724,7 +796,7 @@ function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
           <Message text={job.error} />
         </EditorDialog>
       )}
-      {preview && (
+      {preview && "affected" in i && (
         <>
           <p className="mwarn">
             将永久删除 {title(i)} · {i.site} · 任务 {i.operation} · {i.path}。
@@ -756,16 +828,17 @@ function FileAction({ i, refresh }: { i: Item; refresh: () => void }) {
   );
 }
 export function Cleanup() {
-  const { data, error, refresh } = useRead<{ items: Item[]; rules: Rule[] }>(
-    "/me/cleanup",
-  );
+  const { data, error, refresh } = useRead<{
+    items: FileSummary[];
+    rules: Rule[];
+  }>("/me/cleanup");
   useEffect(() => {
     if (!data?.items.some((i) => i.pending)) return;
     const t = setInterval(refresh, 10000);
     return () => clearInterval(t);
   }, [data]);
   function list(pin: boolean) {
-    const rows = data!.items.filter((i) => !i.cleaned && i.pinned === pin);
+    const rows = data!.items.filter((i) => i.pinned === pin);
     return rows.length ? (
       <Paged>
         {rows.map((i) => (
@@ -985,6 +1058,7 @@ function RefillForm({
 export function Refill() {
   const { data: d, error, refresh } = useRead<RefillData>("/admin/refill"),
     job = useJob();
+  const [version, reload] = useState(0);
   const [stats, set] = useState<{
     items: {
       label: string;
@@ -995,7 +1069,14 @@ export function Refill() {
   }>();
   return (
     <section className="maintenance tc">
-      <Title name="自动补种" kind="refill" refresh={refresh} />
+      <Title
+        name="自动补种"
+        kind="refill"
+        refresh={() => {
+          refresh();
+          reload((x) => x + 1);
+        }}
+      />
       <Message text={error || job.error} />
       {d ? (
         <>
@@ -1052,40 +1133,50 @@ export function Refill() {
               {
                 id: "jobs",
                 name: "补种记录",
-                content: d.jobs.length ? (
-                  <Paged>
-                    {d.jobs.map((j) => (
-                      <div className="row" key={j.id}>
-                        <div>
-                          <strong>
-                            {j.site} · {j.client}
-                          </strong>
-                          <small>
-                            {stamp(j.created)} · {j.note}{" "}
-                            {j.due ? " · 到期 " + stamp(j.due) : ""}
-                          </small>
-                        </div>
-                        {j.state === "pending" && (
-                          <Button
-                            disabled={!j.canCheck || job.busy}
-                            onClick={() =>
-                              void job.run(async () => {
-                                await api(
-                                  "/admin/refill/" + j.id + "/skip",
-                                  "POST",
-                                );
-                                refresh();
-                              })
-                            }
-                          >
-                            核对并跳过
-                          </Button>
-                        )}
-                      </div>
-                    ))}
-                  </Paged>
-                ) : (
-                  <p className="empty">暂无补种记录</p>
+                content: (
+                  <Remote<RefillData["jobs"]>
+                    path="/admin/refill/jobs"
+                    key={version}
+                  >
+                    {(jobs) =>
+                      jobs.length ? (
+                        <Paged>
+                          {jobs.map((j) => (
+                            <div className="row" key={j.id}>
+                              <div>
+                                <strong>
+                                  {j.site} · {j.client}
+                                </strong>
+                                <small>
+                                  {stamp(j.created)} · {j.note}{" "}
+                                  {j.due ? " · 到期 " + stamp(j.due) : ""}
+                                </small>
+                              </div>
+                              {j.state === "pending" && (
+                                <Button
+                                  disabled={!j.canCheck || job.busy}
+                                  onClick={() =>
+                                    void job.run(async () => {
+                                      await api(
+                                        "/admin/refill/" + j.id + "/skip",
+                                        "POST",
+                                      );
+                                      refresh();
+                                      reload((x) => x + 1);
+                                    })
+                                  }
+                                >
+                                  核对并跳过
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </Paged>
+                      ) : (
+                        <p className="empty">暂无补种记录</p>
+                      )
+                    }
+                  </Remote>
                 ),
               },
             ]}
@@ -1294,6 +1385,15 @@ export function Reclaim() {
                 }}
               />
             </div>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                choose("all");
+                go(1);
+              }}
+            >
+              重置
+            </Button>
             <small>
               无人使用 {all.length} 份 · 已核实占用 {disk(amount)}
               {unknown ? " · 另有 " + unknown + " 份待核对" : ""} · 做种下限{" "}

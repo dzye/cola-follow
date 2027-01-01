@@ -68,14 +68,21 @@ class Center(unittest.IsolatedAsyncioTestCase):
             json=await self.select(self.c),
             headers={"Idempotency-Key": "example-1"},
         )
+        board = (await self.c.get("me/tasks?view=overview")).json()
+        self.assertEqual(board["trend"][-1]["total"], 1)
         own = (await self.c.get("me/tasks")).json()
-        self.assertEqual(own["trend"][-1]["total"], 1)
+        item = own["items"][0]
+        self.assertNotIn("items", item)
+        self.assertNotIn("calendar", own)
+        url = "me/tasks/detail?runKind=delivery&runId=" + item["id"]
+        self.assertTrue((await self.c.get(url)).json()["items"])
         self.assertNotIn("batch", str(own))
         self.assertNotIn(
             own["items"][0]["title"], (await self.c.get("system/tasks")).text
         )
         await self.member(self.c)
         self.assertFalse((await self.c.get("me/tasks")).json()["items"])
+        self.assertEqual((await self.c.get(url)).status_code, 404)
         self.assertEqual(
             (await self.c.get("system/tasks?view=calendar")).status_code, 403
         )
@@ -97,7 +104,7 @@ class Center(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_receiver_unconfigured(self):
-        board = (await self.c.get("system/tasks")).json()
+        board = (await self.c.get("system/tasks?view=overview")).json()
         self.assertFalse(board["receiver"]["configured"])
         self.assertFalse(board["trend"][-1]["known"])
         self.assertEqual((await self.c.post("system/attendance/sync")).status_code, 409)
@@ -132,9 +139,22 @@ class Center(unittest.IsolatedAsyncioTestCase):
                 )
         with patch.object(tasks, "now", return_value=t + 1600):
             result = (await self.c.get("me/tasks?view=history")).json()
-            self.assertEqual(result["trend"][-1]["total"], 3)
+            self.assertEqual(
+                (await self.c.get("me/tasks?view=overview")).json()["trend"][-1][
+                    "total"
+                ],
+                3,
+            )
             self.assertEqual(result["items"][0]["count"], 3)
-            self.assertEqual(result["items"][0]["first"], t)
+            self.assertEqual(
+                (
+                    await self.c.get(
+                        "me/tasks/detail?runKind=follow&runId="
+                        + result["items"][0]["id"]
+                    )
+                ).json()["first"],
+                t,
+            )
             self.assertEqual(
                 (await self.c.get("me/tasks?trigger=manual")).json()["total"], 0
             )
@@ -151,8 +171,8 @@ class Center(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 (await self.c.post("system/attendance/sync")).status_code, 200
             )
-            result = (await self.c.get("system/tasks")).json()
-            today = result["trend"][-1]
+            result = (await self.c.get("system/tasks?view=calendar")).json()
+            today = (await self.c.get("system/tasks?view=overview")).json()["trend"][-1]
             self.assertEqual(
                 [
                     today[s]
@@ -175,17 +195,21 @@ class Center(unittest.IsolatedAsyncioTestCase):
                 [229, 232, 98.7, 26, 4],
             )
             self.assertEqual(
-                (await self.c.get("system/tasks?site=ptsbao")).json()["report"][
-                    "streak"
-                ],
+                (await self.c.get("system/tasks?view=calendar&site=ptsbao")).json()[
+                    "report"
+                ]["streak"],
                 4,
             )
-            future = (await self.c.get("system/tasks?day=2026-12-31")).json()
+            future = (
+                await self.c.get("system/tasks?view=calendar&day=2026-12-31")
+            ).json()
             self.assertTrue(all(e["status"] == "forecast" for e in future["details"]))
             x["days"].pop("2026-12-16")
             await self.c.post("system/attendance/sync")
             self.assertIsNone(
-                (await self.c.get("system/tasks")).json()["report"]["rate"]
+                (await self.c.get("system/tasks?view=calendar")).json()["report"][
+                    "rate"
+                ]
             )
             self.assertEqual(
                 (
@@ -201,7 +225,7 @@ class Center(unittest.IsolatedAsyncioTestCase):
                 resp = await self.c.post("system/attendance/sync")
                 self.assertEqual(resp.status_code, 503)
                 self.assertNotIn("secret", resp.text)
-                last = (await self.c.get("system/tasks")).json()
+                last = (await self.c.get("system/tasks?view=overview")).json()
                 self.assertFalse(last["receiver"]["online"])
                 self.assertEqual(last["trend"][-1]["done"], 5)
 

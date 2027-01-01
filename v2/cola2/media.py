@@ -93,6 +93,20 @@ def readiness(hub, scope, kind):
     return ""
 
 
+@router.get("/media/{kind}/history/{rid}")
+def log_detail(kind: Kind, rid: str, req: Request, store: Store):
+    with store.transaction() as db:
+        scope = scope_for(db, req, kind)
+        row = db.execute(
+            """SELECT d.detail FROM maintenance_runs r JOIN media_detail d ON r.id=d.run
+            WHERE r.id=? AND r.owner IS ? AND r.kind=? AND r.started>=?""",
+            (rid, scope or None, kind, now() - 30 * 86400),
+        ).fetchone()
+        if not row:
+            fail(404, "NOT_FOUND", "日志不存在或已过期")
+        return dict(detail=row[0])
+
+
 @router.get("/media/{kind}")
 def info(kind: Kind, req: Request, store: Store):
     hub = req.app.state.hub

@@ -99,7 +99,7 @@ def search(body: Search, req: Request, store: Store):
     for s in rows:
         if s["id"] not in targets:
             continue
-        report = dict(site=s["id"], label=s["label"], count=0, more=False)
+        report = dict(site=s["id"], label=s["label"], more=False)
         reports.append(report)
         try:
             with store.transaction() as db:
@@ -110,7 +110,6 @@ def search(body: Search, req: Request, store: Store):
                 ):
                     fail(409, "STALE_SOURCE", "站点信息已变化")
             items, report["more"] = hub.lookup(rows, spec, s)
-            report["count"] = len(items)
             hits.extend(result(hub, spec, s, item) for item, _ in items)
         except Problem as exc:
             report["error"] = str(exc)
@@ -135,7 +134,11 @@ def search(body: Search, req: Request, store: Store):
                 "INSERT INTO search_results VALUES(?,?,?,?,?)",
                 (digest(key), user["id"], user["epoch"], now() + 300, json.dumps(item)),
             )
-            public.append({**describe(item), "id": key, "site": item["site"]})
+            summary = describe(item)
+            for field in ("title", "free"):
+                summary.pop(field)
+            summary["episodeCount"] = len(summary.pop("episodes"))
+            public.append({**summary, "id": key, "site": item["site"]})
         db.execute(
             """DELETE FROM search_results WHERE owner=? AND rowid NOT IN
         (SELECT rowid FROM search_results WHERE owner=? ORDER BY rowid DESC LIMIT 3200)""",

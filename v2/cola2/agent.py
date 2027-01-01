@@ -58,16 +58,30 @@ def panel(req: Request, store: Store):
                 or s["revision"] != r["site_revision"]
                 else "有效"
             )
-            keys.append(dict(r, status=status))
+            keys.append(
+                dict(
+                    status=status,
+                    **{
+                        k: r[k]
+                        for k in ("id", "name", "site", "writable", "used", "expires")
+                    },
+                )
+            )
+        return dict(
+            keys=keys,
+            sites={s["id"]: s["label"] for s in rows if available(s, u)},
+        )
+
+
+@router.get("/events")
+def recent_events(req: Request, store: Store):
+    with store.transaction() as db:
+        u = identity.actor(db, req)
         logs = db.execute(
             """SELECT k.name,k.site,e.action,e.outcome,e.at FROM agent_events e JOIN agent_keys k ON k.id=e.key WHERE k.owner=? ORDER BY e.id DESC LIMIT 50""",
             (u["id"],),
         )
-        return dict(
-            keys=keys,
-            events=[dict(r) for r in logs],
-            sites={s["id"]: s["label"] for s in rows if available(s, u)},
-        )
+        return [dict(r) for r in logs]
 
 
 def log(db, k, action, outcome):

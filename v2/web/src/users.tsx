@@ -1,7 +1,16 @@
 import { EditorDialog } from "./overlays";
 import { useState } from "react";
 import { api, useRead, useJob, date, type Page, type User } from "./client";
-import { Message, Picker, Name, Field, Secret, Pager, fields } from "./ui";
+import {
+  Remote,
+  Message,
+  Picker,
+  Name,
+  Field,
+  Secret,
+  Pager,
+  fields,
+} from "./ui";
 import Button from "./sera/button";
 import Search from "./sera/search";
 import Badge from "./sera/badge";
@@ -32,7 +41,8 @@ const effect: Record<string, string> = {
   "reset-grant": "旧密码、会话和旧凭据将立即失效。用户需要重新设置密码。",
   delete: "删除后不能登录，用户名保留占用，个人记录和共享交付保留。",
 };
-type View = { action: string; user?: User };
+type UserRow = Omit<User, "created">;
+type View = { action: string; user?: UserRow };
 function Details({ user, back }: { user: User; back: () => void }) {
   const [n, go] = useState(1);
   const { data, error } = useRead<
@@ -84,12 +94,6 @@ function Editor({ view, back }: { view: View; back: () => void }) {
   const job = useJob();
   const form = action === "create" || action === "edit";
   const dangerous = action === "delete" || action === "reset-grant";
-  if (action === "detail" && user)
-    return (
-      <EditorDialog title={user.username} close={back}>
-        <Details user={user} back={back} />
-      </EditorDialog>
-    );
   if (code)
     return (
       <EditorDialog title="一次性凭据" close={back} busy>
@@ -203,7 +207,7 @@ export function Users({ me }: { me: User }) {
     [n, go] = useState(1),
     [size, limit] = useState("10");
   const [view, open] = useState<View>();
-  const { data, error, refresh } = useRead<Page<User>>(
+  const { data, error, refresh } = useRead<Page<UserRow>>(
     `/admin/users?page=${n}&pageSize=${size}&${params}`,
   );
   function controls(u: User) {
@@ -233,14 +237,31 @@ export function Users({ me }: { me: User }) {
     <>
       <div className="heading">
         <h1>用户管理</h1>
-        {view && (
-          <Editor
-            view={view}
-            back={() => {
-              open(undefined);
-              refresh();
-            }}
-          />
+        {view?.action === "detail" && view.user ? (
+          <EditorDialog
+            title={view.user.username}
+            close={() => open(undefined)}
+          >
+            <Remote<User> path={"/admin/users/" + view.user.id}>
+              {(user) => (
+                <>
+                  {controls(user)}
+                  <Details user={user} back={() => open(undefined)} />
+                </>
+              )}
+            </Remote>
+          </EditorDialog>
+        ) : (
+          view && (
+            <Editor
+              key={view.action}
+              view={view}
+              back={() => {
+                open(undefined);
+                refresh();
+              }}
+            />
+          )
         )}
         <Button onClick={() => open({ action: "create" })}>新增用户</Button>
       </div>
@@ -318,10 +339,24 @@ export function Users({ me }: { me: User }) {
             </Badge>
           </div>
           <div>
-            <small>创建于 {date(u.created)}</small>
             <small>最近登录 {date(u.last_login)}</small>
           </div>
-          {controls(u)}
+          <div className="line">
+            <Button
+              variant="link"
+              onClick={() => open({ action: "detail", user: u })}
+            >
+              详情
+            </Button>
+            {u.status !== "deleted" && (
+              <Button
+                variant="ghost"
+                onClick={() => open({ action: "edit", user: u })}
+              >
+                编辑
+              </Button>
+            )}
+          </div>
         </article>
       ))}
       {data && (

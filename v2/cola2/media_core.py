@@ -120,7 +120,7 @@ def enqueue(db, p, obj, action, payload, manual=False):
 
 def history(db, scope, kind):
     rows = db.execute(
-        """SELECT r.id,r.title,r.trigger,r.started,r.ended,r.status,r.summary,d.detail FROM maintenance_runs r LEFT JOIN media_detail d ON r.id=d.run
+        """SELECT r.id,r.title,r.started,r.status,r.summary, EXISTS(SELECT 1 FROM media_detail d WHERE d.run=r.id) AS hasDetail FROM maintenance_runs r
  WHERE r.owner IS ? AND kind=? AND started>=? ORDER BY started DESC,r.rowid DESC LIMIT 10""",
         (scope or None, kind, now() - 30 * 86400),
     )

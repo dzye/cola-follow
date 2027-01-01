@@ -128,6 +128,9 @@ class Media(unittest.IsolatedAsyncioTestCase):
         info = (await shelf())["metadata"]
         self.assertEqual(info["object"], rid)
         self.assertEqual(info["rating"], 8.4)
+        self.assertNotIn("overview", info)
+        self.assertNotIn("genres", info)
+        info = (await self.get("me/subscriptions/" + sub["id"]))["metadata"]
         self.assertEqual(info["genres"], ["剧情"])
         self.assertEqual(info["overview"], "海边的故事")
         self.assertTrue(info["poster"])
@@ -152,8 +155,12 @@ class Media(unittest.IsolatedAsyncioTestCase):
                 )
             fetch.assert_called_once()
         self.assertFalse(items[0]["poster"])
+        self.assertNotIn("overview", items[0])
+        detail = url + "/" + rid + "/candidate?candidate=" + items[0]["candidate"]
+        self.assertIn("overview", await self.get(detail))
         b = dict(object=rid, candidate=items[0]["candidate"], action="bind")
         await self.post(url, b, rev=1)
+        self.assertEqual((await self.c.get(detail)).status_code, 409)
         self.assertEqual((await self.records())[0]["metadata"]["title"], "新名字")
         self.assertEqual(list(self.folder.iterdir()), [self.video])
         await self.post(url, b, 409, rev=2)
@@ -182,8 +189,11 @@ class Media(unittest.IsolatedAsyncioTestCase):
         key = await self.preview()
         await self.run_preview(key)
         await self.post("admin/scrape/run", dict(preview=key), 409)
+        run = (await self.get("media/scrape"))["history"][0]
+        self.assertNotIn("detail", run)
+        self.assertTrue(run["hasDetail"])
         self.assertIn(
-            "缺 NFO", (await self.get("media/scrape"))["history"][0]["detail"]
+            "缺 NFO", (await self.get("media/scrape/history/" + run["id"]))["detail"]
         )
         key = await self.preview()
         self.video.write_bytes(b"different")
@@ -408,7 +418,9 @@ class Media(unittest.IsolatedAsyncioTestCase):
         ):
             r = await self.sub(rid, "search")
             self.assertEqual(r["state"], "review", r)
-            return r["choices"][0]["id"]
+            self.assertNotIn("choices", r)
+            self.assertGreater(r["choiceCount"], 0)
+            return (await self.get("me/subtitles/" + rid + "/choices"))[0]["id"]
 
     async def test_pack_sidecar_manual_confirm_and_changed_bytes(self):
         _, path, _ = await self.fixture((1, 2))

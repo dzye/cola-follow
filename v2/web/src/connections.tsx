@@ -25,14 +25,13 @@ type Config = {
     allow_add: boolean;
     password: boolean;
   };
-  sites: (Binding & {
+  site?: Binding & {
     id: string;
     label: string;
     adapter: string;
     domain: string;
     configured: boolean;
     auth: string;
-    attendance: string;
     session?: {
       state: string;
       ready: boolean;
@@ -43,7 +42,7 @@ type Config = {
     series: Record<string, string>;
     rss: boolean;
     rss_bt: boolean;
-  })[];
+  };
   directories: Directory[];
   mapping: string | null;
   impact: {
@@ -347,7 +346,7 @@ function Editor({
   id: string;
   refresh: () => void;
 }) {
-  const site = data.sites.find((s) => s.id === id);
+  const site = data.site;
   const [rules, setRules] = useState<BindingRow[]>(() => [
     ...Object.entries(site?.works || {}).map(([pattern, work]) => ({
       pattern,
@@ -370,8 +369,8 @@ function Editor({
   const sessionJob = useJob();
   const [sessionResult, showSession] = useState("");
   const job = useJob();
-  const [directory, set] = useState(q.directory);
-  const [add, enable] = useState(q.allow_add ? "yes" : "no");
+  const [directory, set] = useState(q?.directory || "");
+  const [add, enable] = useState(q?.allow_add ? "yes" : "no");
   const [bt, setBt] = useState("keep");
   const [clear, rss] = useState("keep");
   const [message, tell] = useState("");
@@ -799,19 +798,17 @@ function Editor({
 }
 
 export function Connections({ embedded = "" }: { embedded?: string }) {
-  const { data, error, refresh } = useRead<Config>(endpoint);
   const id = embedded || new URLSearchParams(location.search).get("site") || "";
+  const { data, error, refresh } = useRead<Config>(
+    id ? endpoint + "/sites/" + encodeURIComponent(id) : endpoint,
+  );
   return (
     <section className="narrow">
       <Message text={error} />
       {data ? (
         <Editor
           embedded={!!embedded}
-          key={
-            id
-              ? data.sites.find((s) => s.id === id)?.revision
-              : data.qb.revision
-          }
+          key={id ? data.site?.revision : data.qb.revision}
           data={data}
           id={id}
           refresh={refresh}

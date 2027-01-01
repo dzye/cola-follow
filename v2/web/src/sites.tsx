@@ -4,7 +4,7 @@ import { useState } from "react";
 import { date, api, useJob, useRead } from "./client";
 import Button from "./sera/button";
 import Badge from "./sera/badge";
-import { Field, Message, Picker, fields } from "./ui";
+import { Field, Message, Picker, fields, Remote } from "./ui";
 
 export type Site = {
   id: string;
@@ -29,7 +29,7 @@ export type Site = {
   supportedKinds?: string[];
   revision: number;
 };
-type Definitions = { items: Site[]; templates: Site[] };
+type Definitions = { templates: Site[] };
 export const kinds: Record<string, string> = {
   tv: "剧集",
   anime: "动画",
@@ -334,7 +334,7 @@ function Edit({
 }
 
 export function Sites() {
-  const { data, error, refresh } = useRead<Definitions>("/admin/sites");
+  const { data, error, refresh } = useRead<{ items: Site[] }>("/admin/sites");
   const [credentials, choose] = useState<Site>();
   const [editing, set] = useState<Site | null>();
   const back = () => {
@@ -357,13 +357,24 @@ export function Sites() {
             <Connections embedded={credentials.id} />
           </EditorDialog>
         )}
-        {data && editing !== undefined && (
-          <Edit
-            site={editing ?? undefined}
-            data={data}
-            back={back}
-            refresh={refresh}
-          />
+        {editing === null && (
+          <Remote<Site[]> path="/admin/site-templates">
+            {(templates) => (
+              <Edit data={{ templates }} back={back} refresh={refresh} />
+            )}
+          </Remote>
+        )}
+        {editing && (
+          <Remote<Site> path={"/admin/sites/" + encodeURIComponent(editing.id)}>
+            {(site) => (
+              <Edit
+                site={site}
+                data={{ templates: [] }}
+                back={back}
+                refresh={refresh}
+              />
+            )}
+          </Remote>
         )}
         <Button disabled={!data} onClick={() => set(null)}>
           新增站点

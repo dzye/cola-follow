@@ -28,6 +28,7 @@ from .legacy.source_preview import (
     normalized,
     quality,
 )
+from .series_identity import matches_release
 from .site_login import binding
 from .sites import registry
 
@@ -290,8 +291,10 @@ class Hub:
                     )
                     if match and declared(row, season) == {int(match[1])}:
                         bindings.add(canonical)
+            explicit = bool(bindings)
             if key == "cola" and kind in ("tv", "anime"):
                 canonical = rules.get("media", {}).get(row.media_id, "")
+                explicit = explicit or bool(canonical)
                 if row.media_id and canonical.startswith(kind + ":"):
                     bindings.add(canonical.split(":", 1)[1])
                 else:
@@ -301,6 +304,13 @@ class Hub:
                 r"[A-Za-z0-9_.-]{1,80}", binding
             ):
                 binding = ""
+            if (
+                not explicit
+                and site["adapter"] in ("nexusphp", "colapt")
+                and (key != "cola" or row.media_id)
+                and matches_release(row, spec)
+            ):
+                binding = spec["_series"]["work"].partition(":")[2]
             eps = sorted(declared(row, season)) if kind in ("tv", "anime") else [0]
             if key == "cola" and kind in ("tv", "anime"):
                 stated = {int(a or b) for a, b in SEASON.findall(row.title)}

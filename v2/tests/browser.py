@@ -25,6 +25,11 @@ pw = secrets.token_urlsafe(22)
 
 
 def guard(route):
+    if (
+        "webawesome" in route.request.url.lower()
+        or "web-awesome" in route.request.url.lower()
+    ):
+        errors.append("legacy UI dependency")
     if route.request.url.startswith(url + "/"):
         return route.continue_()
     errors.append("external request")
@@ -156,7 +161,9 @@ with sync_playwright() as pl:
         snap("sites")
         click("凭据与验证")
         dialog = pg.get_by_role("dialog")
-        dialog.get_by_text("验证登录态", exact=True).or_(dialog.locator("form")).first.wait_for()
+        dialog.get_by_text("验证登录态", exact=True).or_(
+            dialog.locator("form")
+        ).first.wait_for()
         pg.keyboard.press("Escape")
         dialog.wait_for(state="hidden")
 
@@ -190,7 +197,9 @@ with sync_playwright() as pl:
         snap("sites-mobile")
         backup.get_by_role("button", name="编辑").click()
         dialog.wait_for()
-        assert dialog.evaluate("d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().width<=innerWidth")
+        assert dialog.evaluate(
+            "d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().width<=innerWidth"
+        )
         snap("site-modal-mobile")
         dialog.get_by_role("button", name="取消").click()
         assert backup.is_visible()
@@ -206,6 +215,22 @@ with sync_playwright() as pl:
         snap("multi")
         pg.set_viewport_size({"width": 375, "height": 812})
         snap("multi-mobile")
+        buttons = [
+            pg.get_by_role("button", name=name, exact=True).bounding_box()
+            for name in ("搜索", "重置")
+        ]
+        station = pg.get_by_role("combobox", name="站点", exact=True).bounding_box()
+        assert (
+            station["y"] + station["height"] <= buttons[0]["y"]
+            and buttons[1]["x"] > buttons[0]["x"]
+        )
+        assert all(button["height"] >= 44 for button in buttons)
+        click("重置")
+        expect(pg.get_by_role("searchbox")).to_have_value("")
+        expect(pg.get_by_text("选择集数")).to_have_count(0)
+        pg.get_by_role("searchbox").fill("远岸")
+        pg.get_by_role("searchbox").press("Enter")
+        expect(pg.get_by_text("选择集数")).to_have_count(1)
         pg.set_viewport_size({"width": 1360, "height": 880})
         pg.get_by_role("link", name="首页", exact=True).first.click()
         click("系统管理")
@@ -250,8 +275,31 @@ with sync_playwright() as pl:
         snap("mobile")
         click("从第 8 集订阅")
         pg.get_by_text("模拟已接收", exact=False).wait_for()
+        details = []
+        pg.on(
+            "request",
+            lambda req: (
+                details.append(req.url) if "/api/v2/me/records/" in req.url else None
+            ),
+        )
         pg.get_by_text("查看下载记录").click()
         pg.get_by_text("模拟已接收", exact=True).wait_for()
+        assert not details
+        expect(pg.get_by_text("锁定保留")).to_have_count(0)
+        pattern = "**/api/v2/me/records/*"
+        pg.route(
+            pattern,
+            lambda route: route.fulfill(status=404, json={"message": "测试记录已移除"}),
+        )
+        click("详情")
+        pg.get_by_text("测试记录已移除").wait_for()
+        pg.unroute(pattern)
+        details.clear()
+        click("重试")
+        pg.get_by_text("锁定保留", exact=True).wait_for()
+        assert len(details) == 1
+        snap("detail-mobile")
+        click("关闭")
         snap("records")
         assert (
             pg.context.request.get(url + "/api/v2/me/records/" + first["id"]).status
@@ -264,6 +312,14 @@ with sync_playwright() as pl:
         pg.get_by_role("link", name="我的订阅").click()
         pg.get_by_text("已登记").wait_for()
         snap("tablet")
+        click("添加订阅")
+        pg.get_by_label("剧集或动漫名称").fill("远岸")
+        click("重置")
+        expect(pg.get_by_label("剧集或动漫名称")).to_have_value("")
+        click("关闭")
+        click("详情")
+        pg.get_by_role("dialog").get_by_text("集开始", exact=False).wait_for()
+        click("关闭")
         click("设置")
         pg.get_by_text("保存订阅", exact=True).wait_for()
         pick("检查频率", "定时自动检查")
@@ -294,10 +350,17 @@ with sync_playwright() as pl:
         click("仅下载所选 2 集")
         pg.get_by_text("已提交 2 集", exact=False).wait_for()
         pg.get_by_text("查看下载记录").click()
+        for width in (1360, 1024, 768, 375):
+            pg.set_viewport_size({"width": width, "height": 812})
+            pg.get_by_role("button", name="详情", exact=True).first.wait_for()
+            snap("records-" + str(width))
+        pg.get_by_role("button", name="详情", exact=True).first.click()
         pg.get_by_role("button", name="锁定保留", exact=True).first.click()
         pg.get_by_text("已锁定保留", exact=False).first.wait_for()
         snap("retain-mobile")
         click("解除锁定")
+        pg.get_by_text("锁定保留", exact=True).wait_for()
+        click("关闭")
         click("账号菜单")
         pg.get_by_text("退出登录").click()
         pg.get_by_text("登录 Cola").wait_for()

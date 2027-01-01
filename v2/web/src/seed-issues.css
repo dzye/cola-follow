@@ -6,12 +6,25 @@
   margin: 16px 0;
   font-size: 14px;
 }
+.seed-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(120px, 1fr) minmax(160px, 1fr) minmax(
+      180px,
+      1.5fr
+    ) 60px;
+  gap: 12px;
+  padding: 12px 0;
+  font-size: 14px;
+  border-bottom: 1px solid var(--color-border);
+}
 .seed-row {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1.45fr 1.35fr 1fr 1.4fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-wrap: anywhere;
   gap: 16px;
   padding: 16px 0;
-  border-bottom: 1px solid var(--border);
+
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
@@ -20,7 +33,7 @@
 .seed-head {
   display: block;
   font-size: 13px;
-  color: var(--muted-foreground);
+  color: var(--color-muted-foreground);
 }
 .seed-row small {
   margin-top: 4px;
@@ -29,20 +42,22 @@
   display: grid;
   padding: 10px 0;
 }
-.seed-row > div > span:first-child:not([class]) {
-  display: none;
+.seed-row > div:first-child,
+.seed-row > div:last-child {
+  grid-column: 1/-1;
 }
-@container (max-width:900px) {
-  .seed-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+@container (max-width:640px) {
+  .seed-line {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
   }
-  .seed-row > div:first-child,
-  .seed-row > div:last-child {
-    grid-column: 1/-1;
+  .seed-line > :nth-child(2),
+  .seed-line > :nth-child(3) {
+    grid-column: 1;
   }
-  .seed-row > div > span:first-child:not([class]) {
-    display: block;
+  .seed-line > button {
+    grid-column: 2;
+    grid-row: 1/4;
   }
   .seed-head {
     display: none;

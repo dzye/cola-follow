@@ -121,6 +121,24 @@ with sync_playwright() as pl:
         pg.get_by_text("每天 17:20", exact=False).wait_for()
         shot("attendance-phone")
         tab("执行记录")
+        requests = []
+        pg.on(
+            "request",
+            lambda req: (
+                requests.append(req.url) if "/system/tasks" in req.url else None
+            ),
+        )
+        pg.get_by_role("combobox", name="执行状态").click()
+        click("失败", "option")
+        pg.locator('[name="q"]').fill("无此任务")
+        assert not requests
+        click("搜索")
+        pg.get_by_text("暂无匹配记录", exact=True).wait_for()
+        assert "status=failed" in requests[-1]
+        click("重置")
+        pg.get_by_role("button", name="详情").first.wait_for()
+        assert not pg.locator('[name="q"]').input_value()
+        assert not any("/tasks/detail" in u for u in requests)
         click("详情")
         pg.get_by_text("核对接收器回执").wait_for()
         shot("history-phone")

@@ -3,6 +3,7 @@
 
 import ipaddress
 import json
+import os
 import re
 import socket
 import threading
@@ -257,6 +258,27 @@ class Catalogs:
     def get(self, site, url, headers):
         req = request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
         handlers = [NoRedirect(), request.ProxyHandler({})]
+        proxy = os.environ.get("COLA2_NOVA_PROXY", "") if site == "nova" else ""
+        if proxy:
+            parts = parse.urlsplit(url)
+            if parts.scheme != "https" or parts.netloc != "pt.novahd.top":
+                raise Problem("NovaHD 代理仅允许本站 HTTPS")
+            try:
+                target = parse.urlsplit(proxy)
+                if (
+                    target.scheme != "http"
+                    or not target.hostname
+                    or not target.port
+                    or target.username is not None
+                    or target.path not in ("", "/")
+                    or target.query
+                    or target.fragment
+                ):
+                    raise ValueError
+            except ValueError:
+                raise Problem("请核对 NovaHD HTTP CONNECT 代理地址") from None
+            req.add_unredirected_header("Host", parts.netloc)
+            req.set_proxy(target.netloc, "http")
         if site not in BUILTIN:
             parts = parse.urlsplit(url)
             if parts.scheme != "https" or parts.netloc != self.registry.sites[site][1]:

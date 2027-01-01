@@ -171,6 +171,35 @@ class Foundation(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(self.pw, r.text)
             self.assertGreaterEqual(r.json()["total"], 6)
 
+    async def test_download_and_subscription_projections(self):
+        async with service(self.root) as c:
+            await self.admin(c)
+            result = await c.post(
+                "me/subscriptions",
+                json=await self.select(c),
+                headers={"Idempotency-Key": "projection-demo"},
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+            page = (await c.get("me/records?pageSize=5")).json()
+            self.assertEqual(set(page), {"items", "total", "nextPage"})
+            row = page["items"][0]
+            self.assertEqual(
+                set(row),
+                {"id", "title", "season", "episode", "site", "status", "created"},
+            )
+            url = "me/records/" + row["id"]
+            detail = (await c.get(url)).json()
+            self.assertIn("protection", detail)
+            self.assertIn("stationStatus", detail)
+            self.assertIn("history", detail)
+            sub = (await c.get("me/subscriptions")).json()["items"][0]
+            self.assertNotIn("sources", sub)
+            target = "me/subscriptions/" + sub["id"]
+            self.assertIn("sources", (await c.get(target)).json())
+            await self.member(c)
+            for path in [url, target]:
+                self.assertEqual((await c.get(path)).status_code, 404)
+
     async def test_dismissal_is_personal_and_durable(self):
         async with service(self.root) as c:
             await self.admin(c)

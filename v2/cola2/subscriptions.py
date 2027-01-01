@@ -2,21 +2,124 @@
 
 import json
 import logging
+import re
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from . import packs
-from .catalog import result
-from .common import Store, digest, fail, now, page, token
+from .catalog import Search, result
+from .common import Body, Store, digest, fail, now, page, token
 from .connectors import CATALOG, SAMPLE
-from .delivery import Schedule, allow_switch, attach, dispatch, reconcile
+from .delivery import (
+    Schedule,
+    allow_switch,
+    attach,
+    dispatch,
+    reconcile,
+    save_subscription,
+)
 from .identity import actor, revision
 from .legacy.clients import Problem
+from .legacy.source_preview import normalized
+from .legacy.subtitles.match import prefix
+from .metadata import Lookup
+from .series_identity import evidence
 from .sites import find_site, follow_sources, permit, snapshot, source_mode, supports
 
 router = APIRouter()
+
+
+class Reservation(Body):
+    candidate: str = Field(min_length=20, max_length=128)
+    kind: Literal["tv", "anime"] = "tv"
+    season: int = Field(default=1, ge=1, le=999)
+    start: int = Field(default=1, ge=1, le=9999)
+    quality: Literal["720p", "1080p", "2160p"] = "1080p"
+    automatic: bool = True
+    interval: int = Field(default=30, ge=15, le=1440)
+
+
+def mapped(hub, kind, ident):
+    return {
+        w
+        for w, i in hub.media.get("tmdb_ids", {}).items()
+        if i == ident and w.startswith(kind + ":")
+    }
+
+
+@router.post("/me/series", status_code=201)
+def reserve_series(body: Reservation, req: Request, store: Store):
+    hub = req.app.state.hub
+    with store.transaction(True) as db:
+        u = actor(db, req)
+        row = db.execute(
+            "DELETE FROM media_previews WHERE owner=? AND id=? AND expires>? RETURNING body",
+            (u["id"], digest(body.candidate), now()),
+        ).fetchone()
+        data = json.loads(row[0]) if row else {}
+        if not data.get("series") or data.get("epoch") != u["epoch"]:
+            fail(409, "PREVIEW", "候选已失效，请重新搜索")
+        item = data["item"]
+        title = item["title"].strip()
+        if not title or len(title) > 80:
+            fail(422, "TITLE", "站点搜索片名需要 1 至 80 个字符")
+        ident = item["id"]
+        if db.execute(
+            """SELECT 1 FROM subscriptions s LEFT JOIN metadata_links m ON m.owner=s.owner AND m.object=s.id
+        WHERE s.owner=? AND s.season=? AND s.status!='removed' AND
+        (json_extract(s.policy,'$.seriesId')=? OR (json_extract(m.current,'$.type')='tv' AND json_extract(m.current,'$.id')=?))""",
+            (u["id"], body.season, ident, ident),
+        ).fetchone():
+            fail(409, "ALREADY_SUBSCRIBED", "你已订阅本季")
+        sources = follow_sources(snapshot(db), u, hub, body.kind, False)
+        spec = Search(
+            query=title,
+            kind=body.kind,
+            season=body.season,
+            sites=list(sources),
+            revisions=sources,
+            quality=body.quality,
+            freeOnly=True,
+        ).model_dump()
+        keys = mapped(hub, body.kind, ident)
+        work = next(iter(keys)) if len(keys) == 1 else f"pending:tmdb:{ident}"
+        previous = db.execute(
+            """SELECT work FROM subscriptions WHERE owner=? AND season=? AND status='removed'
+            AND json_extract(policy,'$.seriesId')=? AND json_extract(policy,'$.spec.kind')=?
+            ORDER BY created DESC LIMIT 1""",
+            (u["id"], body.season, ident, body.kind),
+        ).fetchone()
+        if (
+            previous
+            and not keys
+            and hub.media.get("tmdb_ids", {}).get(previous["work"], ident) == ident
+        ):
+            work = previous["work"]
+        policy = dict(
+            seriesId=ident,
+            sourceMode="global",
+            generation=token(),
+            fileTitle=title,
+            folder="",
+            interval=body.interval,
+            switch=False,
+            sources=sources,
+            spec=spec,
+            quality=body.quality,
+            preferredGroup="",
+            site=next(iter(sources), ""),
+            version=hub.version,
+            automatic=body.automatic,
+        )
+        sub = save_subscription(db, u, work, body.season, body.start, title, policy)
+        db.execute(
+            """INSERT INTO metadata_links VALUES(?,?,?,NULL,1) ON CONFLICT DO UPDATE SET current=excluded.current, previous=NULL,revision=revision+1""",
+            (u["id"], sub["id"], json.dumps(item)),
+        )
+        return {"id": sub["id"]}
 
 
 def owned(db, uid, sid):
@@ -116,7 +219,10 @@ def releases(store, hub, sub, rows, s, policy):
                 continue
             seen.add(item["rid"])
             if (
-                item["work"] != sub["work"]
+                (
+                    not sub["work"].startswith("pending:tmdb:")
+                    and item["work"] != sub["work"]
+                )
                 or item["reason"]
                 or item["quality"] != policy["quality"]
                 or item["hr"] != 0
@@ -208,12 +314,103 @@ def priorities(gaps):
     return set(ordered if len(ordered) <= 30 else ordered[:29] + ordered[-1:])
 
 
+def identify(store, hub, sub, policy, cache):
+    # Resolve one canonical work across all eligible sites before claiming episodes.
+    with store.transaction() as db:
+        u = authenticated(db, sub)
+        rows = snapshot(db)
+    spec = policy["spec"]
+    ident = policy["seriesId"]
+    keys = mapped(hub, spec["kind"], ident)
+    if not keys:
+        allowed = follow_sources(rows, u, hub, spec["kind"], False)
+        years = set()
+        for site in rows:
+            if site["id"] not in allowed or (
+                source_mode(policy) == "custom"
+                and policy["sources"].get(site["id"]) != site["revision"]
+            ):
+                continue
+            try:
+                hits = releases(store, hub, sub, rows, site, policy)
+            except packs.ERRORS:
+                if not spec.get("_series"):
+                    fail(502, "LOOKUP", "追更站点查询失败，暂不关联作品")
+                cache[(site["id"], site["revision"])] = None
+                continue
+            cache[(site["id"], site["revision"])] = hits
+            for hit in hits:
+                if spec.get("_series", {}).get("work") == hit["work"]:
+                    keys.add(hit["work"])
+                    continue
+                if hit["work"] in hub.media.get("tmdb_ids", {}) or normalized(
+                    prefix(hit["release"])
+                ) != normalized(spec["query"]):
+                    continue
+                keys.add(hit["work"])
+                years.update(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", hit["release"]))
+        if len(keys) != 1 or len(years) > 1:
+            return None
+    if (
+        keys
+        and not mapped(hub, spec["kind"], ident)
+        and keys != {spec.get("_series", {}).get("work")}
+    ):
+        query = Lookup(object=sub["id"], query=spec["query"], type="tv")
+        try:
+            candidates = hub.library.lookup(query, strict=True)
+        except Exception:
+            fail(502, "LOOKUP", "TMDB 核验失败，稍后将重新检查")
+        matches = [
+            m
+            for m in candidates
+            if normalized(spec["query"])
+            in (normalized(m["title"]), normalized(m["original"]))
+        ]
+        if (
+            len(matches) != 1
+            or matches[0]["id"] != ident
+            or (years and matches[0]["date"][:4] not in years)
+        ):
+            return None
+    if len(keys) != 1:
+        return None
+    work = keys.pop()
+    with store.transaction(True) as db:
+        authenticated(db, sub)
+        if db.execute(
+            "SELECT 1 FROM subscriptions WHERE owner=? AND work=? AND season=?",
+            (u["id"], work, sub["season"]),
+        ).fetchone():
+            fail(409, "DUPLICATE", "该作品已有订阅历史，请核对原订阅")
+        db.execute("UPDATE subscriptions SET work=? WHERE id=?", (work, sub["id"]))
+        return owned(db, u["id"], sub["id"])
+
+
 def scan(store, hub, sink, sub, run_id):
     from .switching import monitor
 
     policy = json.loads(sub["policy"])
     if not policy or policy["version"] != hub.version:
         fail(409, "POLICY", "接入配置已变化，请重新核验并订阅")
+    cache = {}
+    try:
+        proof = evidence(hub, sub, policy)
+    except (Problem, ValueError, KeyError, TypeError, OSError):
+        proof = None
+    if proof:
+        policy["spec"]["_series"] = proof
+    waiting = False
+    if policy.get("seriesId"):
+        if sub["work"].startswith("pending:tmdb:"):
+            resolved = identify(store, hub, sub, policy, cache)
+            waiting = resolved is None
+            sub = resolved or sub
+        elif (
+            hub.media.get("tmdb_ids", {}).get(sub["work"], policy["seriesId"])
+            != policy["seriesId"]
+        ):
+            fail(409, "IDENTITY", "作品映射已变化，请重新核对")
     with store.transaction() as db:
         u = authenticated(db, sub)
         rows = snapshot(db)
@@ -255,12 +452,26 @@ def scan(store, hub, sink, sub, run_id):
         )
         existing.update(blocked)
     groups = []
-    for s in sources:
+    unavailable = {key for key, hits in cache.items() if hits is None}
+    for site in sources:
+        if (site["id"], site["revision"]) in unavailable:
+            failed += 1
+            notes.append(site["label"] + "查询失败")
+    if waiting and sources:
+        notes.append("等待可核验的资源，请核对站点作品映射或同名作品")
+    for s in [] if waiting else sources:
+        if (s["id"], s["revision"]) in unavailable:
+            continue
         if s["revision"] != policy["sources"][s["id"]]:
             failed += 1
             continue
         try:
-            results = releases(store, hub, sub, rows, s, policy)
+            hits = cache.get((s["id"], s["revision"]))
+            results = (
+                releases(store, hub, sub, rows, s, policy)
+                if hits is None
+                else [hit for hit in hits if hit["work"] == sub["work"]]
+            )
         except packs.ERRORS:
             failed += 1
             continue

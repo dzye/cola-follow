@@ -125,7 +125,9 @@ class Sync(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(
                     any(
                         p["kind"] == "seed_sync" and p["interval"] == 60
-                        for p in r["plans"]
+                        for p in (await c.get("system/tasks?view=plans")).json()[
+                            "plans"
+                        ]
                     )
                 )
                 self.assertFalse(

@@ -4,7 +4,7 @@ import Badge from "./sera/badge";
 import Button from "./sera/button";
 import Tabs from "./sera/tabs";
 import { MultiSelect } from "./sera/multiselector";
-import { Field, Secret, Message, Picker, Pager, fields } from "./ui";
+import { Remote, Field, Secret, Message, Picker, Pager, fields } from "./ui";
 import { api, date, useJob, useRead, type Page } from "./client";
 import "./maintenance.css";
 import "./media.css";
@@ -75,7 +75,7 @@ type Run = {
   started: number;
   status: string;
   summary: string;
-  detail?: string;
+  hasDetail?: boolean;
 };
 type Info = {
   external?: boolean;
@@ -118,7 +118,8 @@ function Heading({ kind, refresh }: { kind: string; refresh: () => void }) {
     </div>
   );
 }
-function History({ rows }: { rows: Run[] }) {
+function History({ rows, kind = "metadata" }: { rows: Run[]; kind?: string }) {
+  const [open, show] = useState("");
   return (
     <section>
       <h2>最近执行</h2>
@@ -143,11 +144,25 @@ function History({ rows }: { rows: Run[] }) {
               {states[r.status] || r.status}
             </Badge>
             <small>{r.summary}</small>
-            {r.detail && (
-              <details>
-                <summary>查看日志</summary>
-                <pre>{r.detail}</pre>
-              </details>
+            {!!r.hasDetail && r.id && (
+              <>
+                <Button
+                  variant="link"
+                  aria-expanded={open === r.id}
+                  onClick={() => show(open === r.id ? "" : r.id!)}
+                >
+                  {open === r.id ? "收起日志" : "查看日志"}
+                </Button>
+                {open === r.id && (
+                  <Remote<{ detail: string }>
+                    path={
+                      "/media/" + kind + "/history/" + encodeURIComponent(r.id)
+                    }
+                  >
+                    {(log) => <pre>{log.detail}</pre>}
+                  </Remote>
+                )}
+              </>
             )}
           </div>
           <small>{date(r.started)}</small>
@@ -453,12 +468,13 @@ type Video = {
   ready: boolean;
   state?: string;
   summary?: string;
-  choices: Candidate[];
+  choiceCount: number;
   queue?: { started: string; due: number; attempts: number };
 };
 function Videos({ refresh }: { refresh: () => void }) {
   const [n, go] = useState(1),
     [open, show] = useState(""),
+    [candidates, view] = useState(""),
     [site, setSite] = useState("all"),
     [batch, ask] = useState(false),
     [msg, say] = useState(""),
@@ -485,6 +501,7 @@ function Videos({ refresh }: { refresh: () => void }) {
           : "没有符合条件的视频，请核对选集和下载状态",
       );
       ask(false);
+      view("");
       show("");
       list.refresh();
       refresh();
@@ -534,7 +551,9 @@ function Videos({ refresh }: { refresh: () => void }) {
           </Button>
         </div>
       )}
-      <Message text={list.error || (!open ? job.error : undefined)} />
+      <Message
+        text={list.error || (!open && !candidates ? job.error : undefined)}
+      />
       {msg && <p role="status">{msg}</p>}
       {!list.error && !list.data && <p>正在读取下载记录…</p>}
       {list.data && !items.length && <p className="empty">暂无可用下载记录</p>}
@@ -613,6 +632,10 @@ function Videos({ refresh }: { refresh: () => void }) {
             >
               {" "}
               <form
+                onReset={() => {
+                  setSite("all");
+                  job.setError("");
+                }}
                 onSubmit={(e) => {
                   e.preventDefault();
                   run([r.id], "search", {
@@ -622,42 +645,74 @@ function Videos({ refresh }: { refresh: () => void }) {
                 }}
               >
                 <div className="mgrid">
+                  <Field
+                    label="关键词"
+                    name="keyword"
+                    placeholder="默认使用片名和季集"
+                  />
                   <Choice
                     label="字幕来源"
                     value={site}
                     onChange={setSite}
                     items={{ all: "按设置顺序", ...sources }}
                   />
-                  <Field
-                    label="关键词"
-                    name="keyword"
-                    placeholder="默认使用片名和季集"
-                  />
                 </div>
-                <Button disabled={job.busy}>搜索候选</Button>{" "}
+                <div className="line">
+                  <Button disabled={job.busy}>搜索候选</Button>
+                  <Button type="reset" variant="outline" disabled={job.busy}>
+                    重置
+                  </Button>
+                </div>
                 <small>会向字幕站发送片名或关键词，手动搜索不自动写入。</small>
               </form>
               <Message text={job.error} />
             </EditorDialog>
           )}
-          {r.choices.map((x) => (
-            <article key={x.id} className="row">
-              <div>
-                <strong>
-                  {x.score} 分 · {x.lang} · {x.format} · {x.site}
-                </strong>
-                <small>
-                  {x.name} · {x.reason}
-                </small>
-              </div>
-              <Button
-                disabled={job.busy || !!r.queue}
-                onClick={() => run([r.id], "apply", { choice: x.id })}
+          {r.choiceCount > 0 && (
+            <Button variant="link" onClick={() => view(r.id)}>
+              查看候选（{r.choiceCount}）
+            </Button>
+          )}
+          {r.choiceCount > 0 && candidates === r.id && (
+            <EditorDialog
+              title={"字幕候选 · " + r.title}
+              busy={job.busy}
+              close={() => {
+                view("");
+                job.setError("");
+              }}
+            >
+              <Remote<Candidate[]>
+                path={"/me/subtitles/" + encodeURIComponent(r.id) + "/choices"}
               >
-                确认写入或替换托管字幕
-              </Button>
-            </article>
-          ))}
+                {(choices) =>
+                  choices.length ? (
+                    choices.map((x) => (
+                      <article key={x.id} className="row">
+                        <div>
+                          <strong>
+                            {x.score} 分 · {x.lang} · {x.format} · {x.site}
+                          </strong>
+                          <small>
+                            {x.name} · {x.reason}
+                          </small>
+                        </div>
+                        <Button
+                          disabled={job.busy || !!r.queue}
+                          onClick={() => run([r.id], "apply", { choice: x.id })}
+                        >
+                          确认写入或替换托管字幕
+                        </Button>
+                      </article>
+                    ))
+                  ) : (
+                    <p>候选已过期，请重新搜索。</p>
+                  )
+                }
+              </Remote>
+              <Message text={job.error} />
+            </EditorDialog>
+          )}
         </section>
       ))}
       {list.data && list.data.total > 0 && (
@@ -1146,7 +1201,7 @@ function Panel({ kind }: { kind: string }) {
         <p role="status">等待或执行中 {data.pending} 项</p>
       )}
       {main}
-      {tab !== "pipeline" && <History rows={data.history} />}
+      {tab !== "pipeline" && <History kind={kind} rows={data.history} />}
     </>
   );
 }
@@ -1161,8 +1216,8 @@ type Item = {
   rating?: number;
   originalLanguage?: string;
   background?: string;
-  overview: string;
-  poster: string;
+  overview?: string;
+  poster: string | boolean;
   type: string;
   candidate: string;
 };
@@ -1305,6 +1360,7 @@ function Metadata() {
     revision: number;
     history: Run[];
   }>("/me/metadata/" + encodeURIComponent(object));
+  const [expanded, expand] = useState("");
   const [result, set] = useState<Item[]>(),
     [type, select] = useState(""),
     [language, choose] = useState("zh-CN"),
@@ -1320,6 +1376,24 @@ function Metadata() {
       set(undefined);
       refresh();
     });
+  }
+  function description(m: Item) {
+    return (
+      <>
+        {" "}
+        <small>
+          {[
+            m.originalLanguage,
+            ...(m.regions || []),
+            ...(m.genres || []),
+            m.rating ? "TMDB " + m.rating + " / 10" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </small>
+        <p>{m.overview}</p>
+      </>
+    );
   }
   function card(m: Item) {
     return (
@@ -1345,17 +1419,33 @@ function Metadata() {
             <small>
               {m.original} · TMDB {m.type === "tv" ? "剧集" : "电影"} #{m.id}
             </small>
-            <small>
-              {[
-                m.originalLanguage,
-                ...(m.regions || []),
-                ...(m.genres || []),
-                m.rating ? "TMDB " + m.rating + " / 10" : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
-            <p>{m.overview}</p>
+            {m.candidate ? (
+              <>
+                <Button
+                  variant="link"
+                  aria-expanded={expanded === m.candidate}
+                  onClick={() =>
+                    expand(expanded === m.candidate ? "" : m.candidate)
+                  }
+                >
+                  {expanded === m.candidate ? "收起" : "详情"}
+                </Button>
+                {expanded === m.candidate && (
+                  <Remote<Item>
+                    path={
+                      "/me/metadata/" +
+                      encodeURIComponent(object) +
+                      "/candidate?candidate=" +
+                      encodeURIComponent(m.candidate)
+                    }
+                  >
+                    {description}
+                  </Remote>
+                )}
+              </>
+            ) : (
+              description(m)
+            )}
             {!m.candidate && m.background && (
               <img
                 style={{ width: "min(100%,480px)" }}
@@ -1419,6 +1509,12 @@ function Metadata() {
             <p className="mwarn">尚未配置 TMDB 读取令牌，继续显示原有资料。</p>
           )}
           <form
+            onReset={() => {
+              select("");
+              choose("zh-CN");
+              set(undefined);
+              job.setError("");
+            }}
             onSubmit={(e) => {
               e.preventDefault();
               const f = fields(e.currentTarget);
@@ -1479,7 +1575,12 @@ function Metadata() {
                 onChange={choose}
               />
             </div>
-            <Button disabled={job.busy}>查询资料</Button>{" "}
+            <div className="line">
+              <Button disabled={job.busy}>查询资料</Button>
+              <Button type="reset" variant="outline" disabled={job.busy}>
+                重置
+              </Button>
+            </div>
             <small>只更改本账号的显示，不改下载规则和媒体文件。</small>
           </form>
           <Message text={job.error} />

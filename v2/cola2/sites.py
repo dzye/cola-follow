@@ -185,6 +185,40 @@ def list_sites(req: Request, store: Store):
         actor(db, req, True)
         receiver = req.app.state.receiver
         sessions = attendance.login_state(db, receiver)
+        items = []
+        for site in snapshot(db):
+            source = capabilities(site, req.app.state.hub)
+            item = {
+                k: site[k]
+                for k in (
+                    "id",
+                    "label",
+                    "priority",
+                    "enabled",
+                    "members",
+                    "adapter",
+                    "domain",
+                    "packs",
+                    "handoff",
+                )
+            }
+            item.update(
+                {
+                    k: source[k]
+                    for k in ("supportedKinds", "sample", "ready", "delivery", "follow")
+                }
+            )
+            session = site_login.session_view(site, sessions, bool(receiver.path))
+            if session:
+                item["session"] = {k: session[k] for k in ("state", "seed")}
+            items.append(item)
+        return dict(items=items)
+
+
+@router.get("/admin/site-templates")
+def site_templates(req: Request, store: Store):
+    with store.transaction() as db:
+        actor(db, req, True)
         templates = [
             dict(
                 id=k,
@@ -197,19 +231,17 @@ def list_sites(req: Request, store: Store):
             for k, v in SITES.items()
             if k in GROUPS[kind]
         ]
-        return {
-            "templates": templates,
-            "items": [
-                {
-                    **s,
-                    **capabilities(s, req.app.state.hub),
-                    "session": site_login.session_view(
-                        s, sessions, bool(receiver.path)
-                    ),
-                }
-                for s in snapshot(db)
-            ],
-        }
+        return templates
+
+
+@router.get("/admin/sites/{key}")
+def site_detail(key: str, req: Request, store: Store):
+    with store.transaction() as db:
+        actor(db, req, True)
+        site = find_site(snapshot(db), key)
+        if not site:
+            fail(404, "NOT_FOUND", "站点不存在")
+        return dict(site, sample=site["adapter"] == "sample")
 
 
 def validate_site(rows, s):

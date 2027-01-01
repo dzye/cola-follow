@@ -15,7 +15,7 @@ from .common import Body, Store, digest, fail, token
 from .identity import actor, audit, revision
 from .legacy.clients import QB, Problem, valid_qb_url
 from .legacy.source_clients import xml_channel
-from .legacy.source_registry import AUTH, CHECKIN
+from .legacy.source_registry import AUTH
 from .sites import find_site, snapshot
 from .watches import validate_rss
 
@@ -339,8 +339,6 @@ def settings(req: Request, store: Store):
 
         qb = cfg.get("downloader") or {}
         roots = mapping()
-        receiver = req.app.state.receiver
-        sessions = attendance.login_state(db, receiver)
         return dict(
             qb={
                 **status("qb"),
@@ -353,35 +351,48 @@ def settings(req: Request, store: Store):
                 "interval": qb.get("interval", 30),
                 "password": bool(qb.get("qb_pass")),
             },
-            sites=[
-                {
-                    **status("site:" + s["id"]),
-                    "id": s["id"],
-                    "label": s["label"],
-                    "domain": s["domain"],
-                    "adapter": s["adapter"],
-                    "auth": AUTH[s["adapter"]],
-                    "attendance": CHECKIN.get(s["id"], "")
-                    if site_login.paired(s)
-                    else "",
-                    "session": site_login.session_view(
-                        s, sessions, bool(receiver.path)
-                    ),
-                    "works": check_binding(cfg, s).get("works", {}),
-                    "media": check_binding(cfg, s).get("media", {}),
-                    "series": check_binding(cfg, s).get("series", {}),
-                    "configured": bool(check_binding(cfg, s).get("token")),
-                    "rss": bool(check_binding(cfg, s).get("rss")),
-                    "rss_bt": bool(check_binding(cfg, s).get("rss_bt")),
-                }
-                for s in snapshot(db)
-                if s["adapter"] != "sample"
-            ],
             directories=[
                 dict(r) for r in db.execute("SELECT * FROM destinations ORDER BY label")
             ],
             mapping=roots and roots[1],
             impact=impact(db),
+        )
+
+
+@router.get("/admin/connections/sites/{key}")
+def site_settings(key: str, req: Request, store: Store):
+    hub = req.app.state.hub
+    with store.transaction() as db:
+        actor(db, req, True)
+        s = find_site(snapshot(db), key)
+        if not s or s["adapter"] == "sample":
+            fail(404, "NOT_FOUND", "站点不存在")
+        name = "site:" + key
+        r = item(db, name)
+        status = dict(
+            revision=r["revision"],
+            override=bool(r["secret"]),
+            pending=hub.applied.get(name, 0) != r["revision"],
+        )
+        binding = check_binding(merged(hub.base_config, saved(db, store)), s)
+        receiver = req.app.state.receiver
+        sessions = attendance.login_state(db, receiver)
+        return dict(
+            impact=impact(db),
+            site={
+                **status,
+                "id": s["id"],
+                "label": s["label"],
+                "domain": s["domain"],
+                "adapter": s["adapter"],
+                "auth": AUTH[s["adapter"]],
+                "session": site_login.session_view(s, sessions, bool(receiver.path)),
+                "works": binding.get("works", {}),
+                "series": binding.get("series", {}),
+                "configured": bool(binding.get("token")),
+                "rss": bool(binding.get("rss")),
+                "rss_bt": bool(binding.get("rss_bt")),
+            },
         )
 
 

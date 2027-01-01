@@ -19,6 +19,7 @@ services:
       options: {max-size: "10m", max-file: "3"}
     environment:
       COLA2_PROFILE: production
+      COLA2_NOVA_PROXY: ${COLA2_NOVA_PROXY:-}
       COLA2_WRITER_DIR: /gate
       COLA2_CONNECTORS_FILE: /config/connectors.json
       COLA2_BROWSE_ROOT: /browse

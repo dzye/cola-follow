@@ -97,7 +97,13 @@ with sync_playwright() as pl:
         post("me/subscriptions", {"verificationId": v["verificationId"], "episode": 3})
         pg.goto(url + "/records")
 
+        click("详情")
         click("影视资料", "link")
+        fill("year", "2024")
+        fill("tmdb", "55")
+        click("重置")
+        assert not pg.locator('[name="year"]').input_value()
+        assert not pg.locator('[name="tmdb"]').input_value()
         click("查询资料")
         pg.get_by_role("alert").wait_for()
         shot("lookup")
@@ -109,10 +115,10 @@ with sync_playwright() as pl:
         click("预览范围")
         pg.get_by_text("演示/片段.mkv", exact=False).wait_for()
         click("确认本地体检")
-        pg.get_by_text("缺 NFO", exact=False).first.wait_for(
-            state="attached", timeout=8000
-        )
-        pg.locator("summary").first.click()
+        pg.get_by_role("button", name="查看日志").first.wait_for(timeout=8000)
+        assert not pg.locator("pre").count()
+        click("查看日志")
+        pg.get_by_text("缺 NFO", exact=False).first.wait_for()
         shot("scrape")
         tab("自动入库")
         pg.get_by_text("暂无入库任务").wait_for()

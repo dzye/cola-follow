@@ -220,7 +220,11 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         await self.post(
             "me/watches", dict(query="Harbor", subscription=sid, sites=["blue"])
         )
-        self.assertEqual((await self.get("me/watches"))["items"][0]["targets"], [2, 4])
+        watch = (await self.get("me/watches"))["items"][0]
+        self.assertNotIn("targets", watch)
+        self.assertEqual(
+            (await self.get("me/watches/" + watch["id"]))["targets"], [2, 4]
+        )
         root = "me/cleanup/rules/" + sid + "/"
         policy = dict(days=1, latest=1, hours=3)
         data = await self.post(root + "preview", policy)
@@ -236,7 +240,10 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         path = self.complete(key)
         self.update("UPDATE protection SET minimum=0")
         data = await self.get("me/cleanup")
-        items = {i["episode"]: i for i in data["items"]}
+        items = {}
+        for i in data["items"]:
+            self.assertNotIn("path", i)
+            items[i["episode"]] = await self.get("me/cleanup/" + i["id"])
         return key, path, items
 
     async def abandoned(self, eps=(1,)):
@@ -463,7 +470,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         await self.post(root + "preview", code=404)
         await self.submit([1])
         shared = (await self.get("me/cleanup"))["items"][0]
-        self.assertFalse(shared["path"])
+        self.assertFalse((await self.get("me/cleanup/" + shared["id"]))["path"])
         self.assertIn("共享", shared["reason"])
         self.assertFalse(self.deleted)
 
@@ -603,7 +610,12 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.get("me/tasks"))["items"])
         result = await self.get("system/tasks?kind=refill")
         self.assertGreaterEqual(result["total"], 3)
-        self.assertEqual(result["attendanceToday"]["expected"], 0)
+        self.assertEqual(
+            (await self.get("system/tasks?view=overview"))["attendanceToday"][
+                "expected"
+            ],
+            0,
+        )
         self.round()
         self.assertEqual(len(self.fake.actions), 1)
         path = self.complete(key, True)
@@ -617,9 +629,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         self.round()
         self.assertEqual(self.deleted, [(key, "true")], await self.get("admin/refill"))
         self.assertFalse(any(path.iterdir()))
-        self.assertEqual(
-            (await self.get("admin/refill"))["jobs"][0]["state"], "removed"
-        )
+        self.assertEqual((await self.get("admin/refill/jobs"))[0]["state"], "removed")
 
     async def test_refill_pending_blocks_skip_and_dedup(self):
         key = self.make([1])
@@ -628,7 +638,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
             self.round()
             self.round()
             self.assertEqual(add.call_count, 1)
-            job = (await self.get("admin/refill"))["jobs"][0]
+            job = (await self.get("admin/refill/jobs"))[0]
             endpoint = "admin/refill/" + job["id"] + "/skip"
             await self.post(endpoint, code=409)
             self.update("UPDATE seeds SET created=created-601")
@@ -733,7 +743,7 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         data = await self.get("me/cleanup")
         self.assertEqual(len(data["items"]), 2)
         for row in data["items"]:
-            self.assertFalse(row["path"])
+            self.assertFalse((await self.get("me/cleanup/" + row["id"]))["path"])
             await self.post("me/cleanup/" + row["id"] + "/preview", code=409)
         self.assertFalse(self.deleted)
 
@@ -805,7 +815,12 @@ class Maintenance(unittest.IsolatedAsyncioTestCase):
         watches.tick(self.store, self.hub)
         system = await self.get("system/tasks?kind=rss")
         self.assertEqual(system["total"], 1)
-        self.assertEqual(system["attendanceToday"]["expected"], 0)
+        self.assertEqual(
+            (await self.get("system/tasks?view=overview"))["attendanceToday"][
+                "expected"
+            ],
+            0,
+        )
         self.assertNotIn("Personal", str(system))
         self.assertNotIn("secret", str(system))
         self.assertEqual((await self.get("me/tasks?kind=rss"))["total"], 0)

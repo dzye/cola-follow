@@ -176,7 +176,45 @@ def entries(db, uid, hub, override=None):
 def listing(req: Request, store: Store):
     with store.transaction() as db:
         items, rules = entries(db, actor(db, req)["id"], req.app.state.hub)
-        return dict(items=items, rules=rules)
+        columns = (
+            "id",
+            "title",
+            "season",
+            "episode",
+            "site",
+            "reason",
+            "auto",
+            "due",
+            "pending",
+            "lastCheck",
+            "pinned",
+        )
+        return dict(
+            items=[{k: i[k] for k in columns} for i in items if not i["cleaned"]],
+            rules=[
+                {
+                    k: r[k]
+                    for k in (
+                        "sub",
+                        "title",
+                        "season",
+                        "revision",
+                        "days",
+                        "latest",
+                        "hours",
+                        "summary",
+                    )
+                    if k in r
+                }
+                for r in rules
+            ],
+        )
+
+
+@router.get("/{rid}")
+def file_detail(rid: str, req: Request, store: Store):
+    with store.transaction() as db:
+        return entry(db, actor(db, req)["id"], req.app.state.hub, rid)
 
 
 @router.post("/rules/{sid}/{action}")

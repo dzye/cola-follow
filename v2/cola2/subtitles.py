@@ -131,8 +131,6 @@ def listing(
                     "episode",
                     "state",
                     "summary",
-                    "checked",
-                    "filename",
                 )
             }
             item["external"] = r["id"].startswith("ext-")
@@ -154,15 +152,27 @@ def listing(
                 (uid, r["id"]),
             ).fetchone()
             item["queue"] = dict(queued) if queued else None
-            item["choices"] = [
-                dict(id=x["id"], **json.loads(x["meta"]))
-                for x in db.execute(
-                    "SELECT * FROM subtitle_choices WHERE record=? AND owner=? AND expires>? ORDER BY rowid",
-                    (r["id"], uid, now()),
-                )
-            ]
+            item["choiceCount"] = db.execute(
+                "SELECT COUNT(*) FROM subtitle_choices WHERE record=? AND owner=? AND expires>?",
+                (r["id"], uid, now()),
+            ).fetchone()[0]
             data["items"][i] = item
         return data
+
+
+@router.get("/{rid}/choices")
+def choices(rid: str, req: Request, store: Store):
+    with store.transaction() as db:
+        uid = actor(db, req)["id"]
+        if not db.execute(VISIBLE + " AND r.id=?", (uid, uid, rid)).fetchone():
+            fail(404, "NOT_FOUND", "记录不存在或已清理")
+        return [
+            dict(id=x["id"], **json.loads(x["meta"]))
+            for x in db.execute(
+                "SELECT id,meta FROM subtitle_choices WHERE record=? AND owner=? AND expires>? ORDER BY rowid",
+                (rid, uid, now()),
+            )
+        ]
 
 
 @router.post("/test/{source}")

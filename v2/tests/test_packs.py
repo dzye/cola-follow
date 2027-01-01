@@ -114,6 +114,7 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.c = await self.enterAsyncContext(fx.base.service(self.root, hub=self.hub))
         await self.admin(self.c)
         self.rows = {"blue": {}, "green": {}}
+        self.release_episodes = {}
         self.raw = {}
         for priority, k in enumerate(self.rows, 1):
             res = await self.c.post(
@@ -153,6 +154,7 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         )
         key = torrent_digest(raw)
         self.fake.media[key] = k, files
+        self.release_episodes[k, name] = set(eps)
         self.raw[k, rid] = raw
         self.rows[k][rid] = dict(
             id=rid,
@@ -193,7 +195,7 @@ class Packs(unittest.IsolatedAsyncioTestCase):
             i
             for i in items
             if i["label"] == site
-            and (not i["episodes"] or set(eps) <= set(i["episodes"]))
+            and set(eps) <= self.release_episodes[site.lower(), i["release"]]
         )
         r = await self.c.post("resource-verifications", json=dict(work=item["id"]))
         self.assertEqual(r.status_code, 200, r.text)
@@ -212,7 +214,13 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         return r.json()
 
     async def records(self):
-        return (await self.c.get("me/records")).json()["items"]
+        rows = (await self.c.get("me/records")).json()["items"]
+        details = []
+        for row in rows:
+            response = await self.c.get("me/records/" + row["id"])
+            self.assertEqual(response.status_code, 200, response.text)
+            details.append(response.json())
+        return details
 
     async def test_external_pause_sync_never_restarts(self):
         key = self.release("blue", 8, [1, 2])
@@ -241,7 +249,11 @@ class Packs(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(before, self.fake.actions)
         self.assertEqual(
-            (await self.c.get("me/tasks")).json()["items"][0]["items"][0]["progress"],
+            (
+                await self.c.get(
+                    "me/tasks/detail?runKind=delivery&runId=" + record["id"]
+                )
+            ).json()["items"][0]["progress"],
             0.45,
         )
 
@@ -346,6 +358,79 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.new = self.release("green", 9, [2, 3])
         await self.check(0)
 
+    async def test_series_candidate_scope(self):
+        with patch.object(
+            self.hub.library,
+            "lookup",
+            return_value=[dict(id=11, type="tv", title="Harbor", original="", date="")],
+        ):
+            hits = await self.c.post("me/series/search", json={"query": "Harbor"})
+        body = {"candidate": hits.json()[0]["candidate"], "kind": "anime", "season": 2}
+        self.assertEqual(
+            (await self.c.post("me/series", json={**body, "start": 0})).status_code, 422
+        )
+        self.assertEqual((await self.c.post("me/series", json=body)).status_code, 201)
+        self.assertEqual((await self.c.post("me/series", json=body)).status_code, 409)
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM subscriptions").fetchone()
+            self.assertEqual(row["season"], 2)
+            self.assertEqual(row["start"], 1)
+            self.assertTrue(row["due"])
+        self.assertFalse(self.fake.tasks)
+
+    async def test_advance_series(self):
+        self.ts = int(time.time())
+        self.hub.media["tmdb"] = "fixture"
+        with patch.object(
+            self.hub.library,
+            "load",
+            return_value={
+                "results": [{"id": 5, "name": "Harbor", "first_air_date": "2024-01-01"}]
+            },
+        ):
+
+            async def create():
+                hits = await self.c.post("me/series/search", json={"query": "Harbor"})
+                self.assertEqual(hits.status_code, 200, hits.text)
+                return await self.c.post(
+                    "me/series",
+                    json={"candidate": hits.json()[0]["candidate"], "start": 2},
+                )
+
+            r = await create()
+            self.assertEqual(r.status_code, 201, r.text)
+            self.path = "me/subscriptions/" + r.json()["id"]
+            self.assertEqual((await create()).status_code, 409)
+            sub = (await self.c.get("me/subscriptions")).json()["items"][0]
+            self.assertTrue(sub["automatic"])
+            self.assertNotIn("sources", sub)
+            sub = (await self.c.get("me/subscriptions/" + sub["id"])).json()
+            self.assertEqual(sub["sourceMode"], "global")
+            self.assertEqual(sub["metadata"]["title"], "Harbor")
+            self.assertEqual((await self.check(0))["added"], 0)
+            self.assertFalse(self.fake.tasks)
+            self.release("blue", 8, [1, 2])
+            self.release("green", 9, [2, 3])
+            from cola2 import subscriptions
+
+            with patch.object(
+                self.hub.library,
+                "lookup",
+                return_value=[
+                    dict(id=i, title="Harbor", original="", date="") for i in (5, 6)
+                ],
+            ):
+                self.assertEqual((await self.check(0))["added"], 0)
+                self.assertFalse(self.fake.tasks)
+            with self.store.transaction(True) as db:
+                db.execute("UPDATE subscriptions SET due=1")
+            subscriptions.tick(self.store, self.hub, None)
+            self.assertEqual(
+                {x["episode"]: x["site"] for x in await self.records()},
+                {2: "Blue", 3: "Green"},
+            )
+            self.assertEqual((await self.check(130))["added"], 0)
+
     async def test_global_named_handoff(self):
         await self.follow(sourceMode="global")
         await self.check(58)
@@ -364,7 +449,8 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.ts = int(time.time())
 
         async def current():
-            return (await self.c.get("me/subscriptions")).json()["items"][0]
+            row = (await self.c.get("me/subscriptions")).json()["items"][0]
+            return (await self.c.get("me/subscriptions/" + row["id"])).json()
 
         sub = await current()
         self.path = "me/subscriptions/" + sub["id"]

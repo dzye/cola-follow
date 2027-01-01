@@ -496,7 +496,7 @@ def exercise_switch(api, member, hub):
         api(path + "/check", {}, rev=2)
         with patch("cola2.switching.now", return_value=int(time.time()) + 65):
             changed = api(path + "/check", {}, rev=2)
-        personal = api("me/records")["items"]
+        personal = [api("me/records/" + r["id"]) for r in api("me/records")["items"]]
         assert "已跨站换源" in changed["summary"], (
             changed,
             [(r["note"], r["phase"]) for r in personal],
@@ -520,7 +520,11 @@ def exercise_switch(api, member, hub):
         assert counts["bytes_sent"] >= len(wanted) + piece
         ref = next(r for r in personal if r["episode"] == 11)
         api("me/records/" + ref["id"] + "/reconcile", {})
-        completed = [r for r in api("me/records")["items"] if r["episode"] > 10]
+        completed = [
+            api("me/records/" + r["id"])
+            for r in api("me/records")["items"]
+            if r["episode"] > 10
+        ]
         assert len(completed) == 2 and all(
             r["progress"] == 1 and r["history"][0]["hits"] >= 2 for r in completed
         )
@@ -683,7 +687,9 @@ def shared_cleanup(db, hub, owner, member, submit, rid, videos, task):
         api(other_sub, method="DELETE", rev=1, expect=404)
         api("me/cleanup/" + other + "/delete", dict(preview=stale), expect=404)
         for item in api("me/cleanup")["items"]:
-            assert "共享" in item["reason"] and not item["path"]
+            assert (
+                "共享" in item["reason"] and not api("me/cleanup/" + item["id"])["path"]
+            )
             api("me/cleanup/" + item["id"] + "/preview", {}, expect=409)
     assert (
         owner(path + "delete", dict(preview=stale), expect=409)["code"] == "PROTECTED"
@@ -745,7 +751,9 @@ def shared_cleanup(db, hub, owner, member, submit, rid, videos, task):
     again = submit(owner, "subscriptions", "lab-request-rejoin")
     assert again not in (rid, mid)
     rows = owner("me/records")["items"]
-    assert len(rows) == len(videos) and all(row["reused"] for row in rows)
+    assert len(rows) == len(videos) and all(
+        owner("me/records/" + row["id"])["reused"] for row in rows
+    )
     (default_rule,) = owner("me/cleanup")["rules"]
     assert default_rule["days"] == default_rule["revision"] == 0
     assert member("me/records")["total"] == member("me/subscriptions")["total"] == 0
@@ -851,9 +859,9 @@ def exercise_maintenance(hub, root, api, member, submit):
             c.execute("UPDATE refill SET due=1")
         refill.tick(db, hub)
         state = api("admin/refill")
-        assert state["jobs"][0]["state"] == "active" and counts["adds"] == 1, state[
-            "summary"
-        ]
+        assert (
+            api("admin/refill/jobs")[0]["state"] == "active" and counts["adds"] == 1
+        ), state["summary"]
         assert api("me/records")["total"] == 0
         assert api("system/tasks?kind=refill")["total"] >= 2
         # Advance only the refill decision clock. One healthy torrent cannot be recycled at floor 1.
@@ -861,7 +869,7 @@ def exercise_maintenance(hub, root, api, member, submit):
         with patch.object(refill, "now", return_value=future):
             refill.tick(db, hub)
             assert hub.qb.find(info) and videos[0].exists()
-            assert "回收受阻" in api("admin/refill")["jobs"][0]["note"]
+            assert "回收受阻" in api("admin/refill/jobs")[0]["note"]
         # A separately generated reference is external to Cola, and must survive recycling.
         ref = raw.replace(b"S01E08", b"S01E07")
         key = torrent_digest(ref)
@@ -881,12 +889,12 @@ def exercise_maintenance(hub, root, api, member, submit):
             refill.tick(db, hub)
         for _ in range(30):
             cleanup.tick(db, hub)
-            if api("admin/refill")["jobs"][0]["state"] == "removed":
+            if api("admin/refill/jobs")[0]["state"] == "removed":
                 break
             time.sleep(0.2)
-        assert api("admin/refill")["jobs"][0]["state"] == "removed", api(
-            "admin/refill"
-        )["summary"]
+        assert api("admin/refill/jobs")[0]["state"] == "removed", api("admin/refill")[
+            "summary"
+        ]
         assert (
             hub.qb.find(key)
             and witness.read_bytes() == payload

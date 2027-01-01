@@ -209,8 +209,7 @@ def report(snap, accounts):
     return dict(observed=snap["observed"], items=items)
 
 
-@router.get("")
-def listing(req: Request, store: Store):
+def read_snapshot(req: Request, store: Store):
     with store.transaction() as db:
         actor(db, req, True)
         if os.getenv("COLA2_SEED_SYNC_FILE") and not req.app.state.rehearsal:
@@ -243,6 +242,37 @@ def listing(req: Request, store: Store):
         IndexError,
     ):
         fail(409, "SEED_EVIDENCE", "无法读取做种快照，请检查文件权限、格式和采集时间")
+
+
+@router.get("")
+def listing(req: Request, store: Store):
+    data = read_snapshot(req, store)
+    items = []
+    for row in data["items"]:
+        item = {
+            k: row[k]
+            for k in ("id", "missing", "problem", "action", "remaining", "reason")
+        }
+        account = row.get("account")
+        item["title"] = (
+            (
+                (f"#{account['reference']} · " if account.get("reference") else "")
+                + f"{account['site']} {account['release']}"
+            )
+            if account
+            else row["id"]
+        )
+        items.append(item)
+    return dict(data, items=items)
+
+
+@router.get("/{key}")
+def detail(key: str, req: Request, store: Store):
+    data = read_snapshot(req, store)
+    for row in data["items"]:
+        if row["id"] == key:
+            return row
+    fail(404, "NOT_FOUND", "此任务已不在异常快照中，请重读快照")
 
 
 def main():

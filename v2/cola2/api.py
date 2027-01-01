@@ -220,16 +220,25 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
             or req.headers.get("x-cola-request") != "v2"
         ):
             fail(403, "ORIGIN", "请求来源无效")
-        if app.state.rehearsal and (req.method, req.url.path) not in {
-            ("GET", "/api/v2/bootstrap/status"),
-            ("POST", "/api/v2/sessions"),
-            ("DELETE", "/api/v2/sessions/current"),
-            ("GET", "/api/v2/me"),
-            ("GET", "/api/v2/me/subscriptions"),
-            ("GET", "/api/v2/me/records"),
-            ("GET", "/api/v2/admin/migration"),
-            ("GET", "/api/v2/admin/seed-issues"),
-        }:
+        if (
+            app.state.rehearsal
+            and (req.method, req.url.path)
+            not in {
+                ("GET", "/api/v2/bootstrap/status"),
+                ("POST", "/api/v2/sessions"),
+                ("DELETE", "/api/v2/sessions/current"),
+                ("GET", "/api/v2/me"),
+                ("GET", "/api/v2/me/subscriptions"),
+                ("GET", "/api/v2/me/records"),
+                ("GET", "/api/v2/admin/migration"),
+                ("GET", "/api/v2/admin/seed-issues"),
+            }
+            and not (
+                req.method == "GET"
+                and req.scope.get("endpoint")
+                in (delivery.record, delivery.subscription_detail, seed_issues.detail)
+            )
+        ):
             fail(409, "REHEARSAL", "旧库演练仅供核对，未开启任务执行")
         sid = req.cookies.get(identity.COOKIE)
         if sid:

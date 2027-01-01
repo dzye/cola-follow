@@ -229,6 +229,53 @@ def history_for(db, uid, obj):
     ]
 
 
+class SeriesSearch(Body):
+    query: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/me/series/search")
+def series(b: SeriesSearch, req: Request, store: Store):
+    with store.transaction() as db:
+        user = actor(db, req)
+    try:
+        items = req.app.state.hub.library.lookup(
+            Lookup(object="series", type="tv", query=b.query)
+        )
+    except Exception as exc:
+        fail(
+            422,
+            "LOOKUP",
+            str(exc) if isinstance(exc, Problem) else "TMDB 查询失败，请稍后重试",
+        )
+    with store.transaction(True) as db:
+        current = actor(db, req)
+        if (user["id"], user["epoch"]) != (current["id"], current["epoch"]):
+            fail(409, "SESSION", "登录已变化，请重新查询")
+        for item in items:
+            key = token()
+            db.execute(
+                "INSERT INTO media_previews VALUES(?,?,?,?)",
+                (
+                    digest(key),
+                    user["id"],
+                    now() + 600,
+                    encode(dict(series=True, epoch=user["epoch"], item=item)),
+                ),
+            )
+            item["candidate"] = key
+    return [
+        dict(
+            candidate=x["candidate"],
+            id=x["id"],
+            title=x["title"],
+            original=x.get("original", ""),
+            date=x.get("date", ""),
+            poster=bool(x.get("poster")),
+        )
+        for x in items
+    ]
+
+
 @router.post("/me/metadata/search")
 def search(b: Lookup, req: Request, store: Store):
     with store.transaction(True) as db:
@@ -269,7 +316,37 @@ def search(b: Lookup, req: Request, store: Store):
                 ),
             )
             item["candidate"] = key
-    return items
+    return [
+        dict(
+            candidate=x["candidate"],
+            id=x["id"],
+            title=x["title"],
+            original=x.get("original", ""),
+            date=x.get("date", ""),
+            poster=bool(x.get("poster")),
+            type=x["type"],
+        )
+        for x in items
+    ]
+
+
+@router.get("/me/metadata/{obj}/candidate")
+def candidate_detail(obj: str, candidate: str, req: Request, store: Store):
+    with store.transaction() as db:
+        user = actor(db, req)
+        owned(db, user["id"], obj)
+        row = db.execute(
+            "SELECT body FROM media_previews WHERE id=? AND owner=? AND expires>?",
+            (digest(candidate), user["id"], now()),
+        ).fetchone()
+        data = json.loads(row[0]) if row else {}
+        if (
+            data.get("object") != obj
+            or data.get("epoch") != user["epoch"]
+            or data.get("revision") != link(db, user["id"], obj)["revision"]
+        ):
+            fail(409, "PREVIEW", "候选已失效，请重新查询")
+        return data["item"]
 
 
 @router.post("/me/metadata")
@@ -320,7 +397,8 @@ def poster(
 ):
     with store.transaction() as db:
         u = actor(db, req)
-        owned(db, u["id"], obj)
+        if obj != "series" or not candidate:
+            owned(db, u["id"], obj)
         if candidate:
             row = db.execute(
                 "SELECT body FROM media_previews WHERE id=? AND owner=? AND expires>?",
@@ -329,7 +407,11 @@ def poster(
             data = json.loads(row[0]) if row else {}
             item = (
                 data.get("item")
-                if data.get("object") == obj and data.get("epoch") == u["epoch"]
+                if (
+                    data.get("object") == obj
+                    or (obj == "series" and data.get("series"))
+                )
+                and data.get("epoch") == u["epoch"]
                 else None
             )
         else:

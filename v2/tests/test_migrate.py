@@ -319,9 +319,10 @@ class Migration(unittest.IsolatedAsyncioTestCase):
                     records = (await c.get("me/records")).json()
                     self.assertEqual(records["total"], 3)
                     self.assertNotIn(self.h, json.dumps(records))
-                    self.assertTrue(
-                        all(r["seedSeconds"] == 800 for r in records["items"])
-                    )
+                    for r in records["items"]:
+                        self.assertNotIn("seedSeconds", r)
+                        item = (await c.get("me/records/" + r["id"])).json()
+                        self.assertEqual(item["seedSeconds"], 800)
                     for path in (
                         "me/deliveries",
                         "me/subscriptions",

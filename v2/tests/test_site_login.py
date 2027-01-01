@@ -96,9 +96,9 @@ class Login(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(op.call_args.args[0]["operation"], "verify")
                 self.assertTrue(
-                    (await c.get("admin/connections")).json()["sites"][0]["session"][
-                        "ready"
-                    ]
+                    (await c.get("admin/connections/sites/cola")).json()["site"][
+                        "session"
+                    ]["ready"]
                 )
                 op.return_value = {"records": {"7": {"seconds": 90}}}
                 self.assertEqual(

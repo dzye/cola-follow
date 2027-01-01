@@ -17,10 +17,9 @@ import { Message, Picker, Pager, Field, fields } from "./ui";
 import { kinds, type Site } from "./sites";
 
 type Work = {
-  title: string;
   id: string;
   release: string;
-  episodes: number[];
+  episodeCount: number;
   label: string;
   reason: string;
   hr: number | null;
@@ -33,7 +32,9 @@ type Work = {
 function supports(site: Site, kind: string) {
   return (site.supportedKinds ?? [site.kind]).includes(kind);
 }
-type Preview = Work & {
+type Preview = Omit<Work, "id" | "episodeCount"> & {
+  episodes: number[];
+  title: string;
   verificationId: string;
   season: number;
   follow: boolean;
@@ -42,12 +43,24 @@ type Preview = Work & {
   files: { episode: number; name: string; size: number }[];
   partial: boolean;
 };
+type DownloadRow = {
+  id: string;
+  title: string;
+  season: number;
+  episode: number;
+  site: string;
+  created: number;
+  status: string;
+  progress?: number | null;
+};
 type Row = DownloadEvidence & {
+  editable?: boolean;
   legacy?: boolean;
   quality?: string;
   seedSeconds?: number | null;
   startMode?: string;
   recordedEpisodes?: number;
+  advance?: boolean;
   metadata?: {
     object?: string;
     original?: string;
@@ -105,11 +118,17 @@ type Report = {
   site: string;
   label: string;
   error?: string;
-  count: number;
   more: boolean;
 };
 type Results = { items: Work[]; sources: Report[] };
 const states: Record<string, string> = {
+  cleaned: "已清理",
+  sample: "模拟已接收",
+  legacy_paused: "已停止",
+  legacy_seeding: "下载器等待上传",
+  configuring: "选集待核对",
+  cleaning: "清理待核对",
+  detached: "已脱离做种",
   accepted: "已接收",
   unknown: "等待核对",
   queued: "待处理",
@@ -127,18 +146,14 @@ const transfers: Record<string, string> = {
   error: "下载器报错",
   unknown: "等待核对",
 };
-function status(row: Row) {
-  if (row.legacy && row.transfer === "seeding") return "下载器等待上传";
-  if (row.legacy && row.transfer === "paused") return "已停止";
-  if (row.state === "accepted" && row.transfer)
-    return transfers[row.transfer] || "已接收";
-  return row.state === "accepted" && row.sample
-    ? "模拟已接收"
-    : states[row.state];
+function status(row: DownloadRow) {
+  return transfers[row.status] || states[row.status] || "待核对";
 }
-function describe(w: Work) {
+function describe(w: Work | Preview) {
+  const count = "episodes" in w ? w.episodes.length : w.episodeCount;
   return [
     w.label,
+    count > 1 ? count + " 集" : "",
     w.quality,
     w.cost,
     w.hr === 1 ? "有保种标记" : w.hr === null ? "保种状态未知" : "",
@@ -283,7 +298,7 @@ export function Find() {
   const [requestKey, key] = useState(""),
     [pending, hold] = useState(""),
     [result, show] = useState<Row>();
-  const [mode, schedule] = useState("manual"),
+  const [mode, schedule] = useState("auto"),
     [range, expand] = useState<SourceMode>("global"),
     [custom, setCustom] = useState<string[]>([]),
     [page, number] = useState(1);
@@ -303,7 +318,7 @@ export function Find() {
     set(undefined);
     show(undefined);
     hold("");
-    schedule("manual");
+    schedule("auto");
     expand("global");
     job.setError("");
   }
@@ -340,7 +355,7 @@ export function Find() {
       );
       plan.reset(info.sample ? 30 : destinations?.interval);
       selectDirectory("default");
-      schedule("manual");
+      schedule("auto");
       expand("global");
       setCustom([info.site]);
       key(crypto.randomUUID());
@@ -588,7 +603,7 @@ export function Find() {
         </EditorDialog>
       )}
       <h1>找资源</h1>
-      <div className="line finder">
+      <div inert={job.busy} className="finder">
         <Search
           aria-label="搜索资源"
           disabled={job.busy}
@@ -608,14 +623,6 @@ export function Find() {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) search();
           }}
         />
-        <Button
-          disabled={!q.trim() || job.busy || !selected.length}
-          onClick={() => search()}
-        >
-          搜索
-        </Button>
-      </div>
-      <div inert={job.busy}>
         <div className="criteria top">
           <Picker
             label="类型"
@@ -692,6 +699,30 @@ export function Find() {
             emptyText="没有可选站点"
           />
         </div>
+        <div className="line top">
+          <Button
+            disabled={!q.trim() || job.busy || !targets.length}
+            onClick={() => search()}
+          >
+            搜索
+          </Button>
+          <Button
+            variant="outline"
+            disabled={job.busy}
+            onClick={() => {
+              query("");
+              changeKind("tv");
+              setSeason("1");
+              setQuality("all");
+              cost("all");
+              select(undefined);
+              number(1);
+              clear();
+            }}
+          >
+            重置
+          </Button>
+        </div>
       </div>
       <Message text={error || (!choice ? job.error : undefined)} />
       {!data && !error && <p>正在读取站点…</p>}
@@ -711,7 +742,10 @@ export function Find() {
               : result.episode
                 ? "第 " + result.episode + " 集"
                 : "电影"}{" "}
-            · {status(result)}
+            ·{" "}
+            {result.state === "accepted"
+              ? status(result)
+              : states[result.state]}
           </p>
           <Button asChild variant="outline">
             <a href="/records">查看下载记录</a>
@@ -924,7 +958,7 @@ function Cover({ row }: { row: Row }) {
     </span>
   );
 }
-function title(row: Row) {
+function title(row: Pick<Row, "title" | "metadata" | "season">) {
   return (
     (row.metadata?.title || row.title) +
     (row.season ? " · 第 " + row.season + " 季" : " · 电影")
@@ -937,7 +971,9 @@ function facts(row: Row) {
     .join(" · ");
 }
 function Shelf() {
-  const { data, error } = useRead<Page<Row>>("/me/subscriptions?pageSize=6");
+  const { data, error } = useRead<Page<Row>>(
+    "/me/subscriptions?pageSize=6&shelf=true",
+  );
   if (error) return <Message text={error} />;
   if (!data?.items.length) return null;
   return (
@@ -977,93 +1013,337 @@ function Shelf() {
     </section>
   );
 }
-function Transfer({ row }: { row: Row }) {
+function Transfer({ row }: { row: DownloadRow }) {
+  const code = row.status;
+  const progress = row.progress;
   return (
     <Badge
       variant={
-        row.cleaned
-          ? "secondary"
-          : ["missing", "error"].includes(row.transfer)
-            ? "destructive"
-            : row.state === "unknown" || row.transfer === "unknown"
-              ? "warning"
-              : ["downloading", "uploading", "moving", "checking"].includes(
-                    row.transfer,
-                  )
-                ? "default"
-                : row.transfer === "seeding"
-                  ? "success"
-                  : "secondary"
+        ["missing", "error"].includes(code)
+          ? "destructive"
+          : ["configuring", "cleaning", "unknown"].includes(code)
+            ? "warning"
+            : ["downloading", "uploading", "moving", "checking"].includes(code)
+              ? "default"
+              : code === "seeding"
+                ? "success"
+                : "secondary"
       }
     >
-      {row.cleaned ? "已清理" : status(row)}
-      {row.progress != null &&
-      row.progress < 1 &&
-      !row.cleaned &&
-      ["downloading", "paused", "waiting", "stalled"].includes(row.transfer)
-        ? (row.pack && !row.legacy ? " · 本集 " : " · 下载器 ") +
-          percent(row.progress)
+      {status(row)}
+      {progress != null &&
+      progress < 1 &&
+      ["downloading", "paused", "waiting", "stalled"].includes(code)
+        ? " · " + percent(progress)
         : ""}
     </Badge>
   );
 }
 
-function Entry({
-  row,
-  subscription,
-  home,
-  rehearsal,
-  refresh,
+function DownloadList({
+  items,
+  open,
 }: {
-  row: Row;
-  subscription: boolean;
-  home: boolean;
-  rehearsal: boolean;
-  refresh: () => void;
+  items: DownloadRow[];
+  open: (id: string) => void;
 }) {
-  const [confirm, set] = useState(false);
-  const [editing, edit] = useState(false);
-  const job = useJob();
-  function act(action: string) {
-    void job.run(async () => {
-      const path = subscription ? "/me/subscriptions/" : "/me/records/";
-      await api(
-        path + row.id + (action ? "/" + action : ""),
-        action === "protection" ? "PATCH" : action ? "POST" : "DELETE",
-        action === "protection" ? { pinned: !row.pinned } : undefined,
-        subscription ? { "If-Match": String(row.revision) } : {},
-      );
-      set(false);
-      refresh();
-    });
-  }
-  if (home)
-    return (
-      <article className="recent">
-        <Cover row={row} />
-        <div>
+  if (!items.length) return <p className="empty">暂无下载记录</p>;
+  return (
+    <section className="downloads">
+      <div className="download-line download-head" aria-hidden="true">
+        <span>名称</span>
+        <span>站点</span>
+        <span>记录时间</span>
+        <span>状态</span>
+        <span>操作</span>
+      </div>
+      {items.map((row) => (
+        <article className="download-line" key={row.id}>
           <strong>
             {title(row)}
             {row.episode ? " · 第 " + row.episode + " 集" : ""}
           </strong>
-          <small>
-            {[facts(row), row.site, date(row.created)]
-              .filter(Boolean)
-              .join(" · ")}
-          </small>
-        </div>
-        <Transfer row={row} />
-      </article>
+          <span className="download-site">{row.site || "—"}</span>
+          <span className="download-date">{date(row.created)}</span>
+          <span className="download-state">
+            <Transfer row={row} />
+          </span>
+          <Button variant="link" onClick={() => open(row.id)}>
+            详情
+          </Button>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function Details({
+  id,
+  mode,
+  close,
+  refresh,
+  rehearsal,
+}: {
+  id: string;
+  mode: "record" | "subscription" | "settings";
+  close: () => void;
+  refresh: () => void;
+  rehearsal: boolean;
+}) {
+  const subscription = mode !== "record";
+  const path =
+    (subscription ? "/me/subscriptions/" : "/me/records/") +
+    encodeURIComponent(id);
+  const { data: row, error, refresh: reload } = useRead<Row>(path);
+  const [confirm, set] = useState(false);
+  const job = useJob();
+  function act(action: string) {
+    void job.run(async () => {
+      await api(
+        path + (action ? "/" + action : ""),
+        action === "protection" ? "PATCH" : action ? "POST" : "DELETE",
+        action === "protection" ? { pinned: !row?.pinned } : undefined,
+      );
+      refresh();
+      if (action) reload();
+      else close();
+    });
+  }
+  if (row && mode === "settings")
+    return (
+      <Policy
+        row={row}
+        close={() => {
+          close();
+          refresh();
+        }}
+      />
     );
+  return (
+    <EditorDialog
+      title={confirm ? "删除我的记录" : subscription ? "订阅详情" : "下载详情"}
+      busy={job.busy}
+      close={close}
+    >
+      {error ? (
+        <>
+          <Message text={error} />
+          <Button variant="outline" onClick={reload}>
+            重试
+          </Button>
+        </>
+      ) : !row ? (
+        <p role="status">正在读取详情…</p>
+      ) : (
+        <div className="record-info">
+          <div className="line">
+            <strong>
+              {title(row)}
+              {row.episode ? " · 第 " + row.episode + " 集" : ""}
+            </strong>
+            {!subscription && <Transfer row={row} />}
+          </div>
+          {confirm ? (
+            <>
+              <p>
+                仅从我的下载记录中移除本条。订阅、做种、文件和其他人的记录均保留。
+              </p>
+              <div className="line">
+                <Button
+                  disabled={job.busy}
+                  variant="destructive"
+                  onClick={() => act("")}
+                >
+                  确认删除记录
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={job.busy}
+                  onClick={() => {
+                    set(false);
+                    job.setError("");
+                  }}
+                >
+                  取消
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              {facts(row) && <small>{facts(row)}</small>}
+              {row.metadata?.original && (
+                <small>原名 · {row.metadata.original}</small>
+              )}
+              {row.metadata?.overview && <p>{row.metadata.overview}</p>}
+              {subscription ? (
+                <>
+                  <small>
+                    从第 {row.start} 集开始 ·{" "}
+                    {row.automatic ? "自动检查" : "手动检查"}
+                    {row.switch ? " · 已开启跨站换源" : ""}
+                  </small>
+                  {row.summary && <p>{row.summary}</p>}
+                  {row.checked && <small>最近检查 {date(row.checked)}</small>}
+                </>
+              ) : (
+                <>
+                  <small>
+                    {row.kind === "once" ? "单次下载" : "订阅"} · {row.site}
+                  </small>
+                  <div className="tag-list">
+                    {row.pack && <Badge variant="outline">合集</Badge>}
+                    {row.protection && (
+                      <Badge
+                        variant={
+                          row.pinned || row.legacy ? "warning" : "secondary"
+                        }
+                      >
+                        {row.protection}
+                      </Badge>
+                    )}
+                    {!!row.changes && (
+                      <Badge variant="secondary">已换源 {row.changes} 次</Badge>
+                    )}
+                  </div>
+                  <DownloadStatus row={row} />
+                  {row.importStatus && (
+                    <div className="tag-list">
+                      <Badge variant="secondary">自动入库</Badge>
+                      <span>{row.importStatus}</span>
+                    </div>
+                  )}
+                  {row.phase === "configuring" && (
+                    <small>
+                      <Badge variant="warning">选集配置待核对</Badge>{" "}
+                      确认前不会启动。
+                    </small>
+                  )}
+
+                  {row.note && <p>{row.note}</p>}
+                  {row.release && row.release !== row.title && (
+                    <small>发布名称 · {row.release}</small>
+                  )}
+                  <small>记录时间 · {date(row.created)}</small>
+                  {row.history?.map((h) => (
+                    <small key={h.at}>
+                      {date(h.at)} · {h.source} → {h.target} · 零传输{" "}
+                      {h.minutes} 分钟，连续 {h.hits} 次
+                    </small>
+                  ))}
+                  {row.legacy && !!row.seedSeconds && (
+                    <small>
+                      下载器累计做种 {Math.floor(row.seedSeconds / 3600)} 小时{" "}
+                      {Math.floor((row.seedSeconds % 3600) / 60)} 分钟
+                    </small>
+                  )}
+                  {row.checked && !row.sample && (
+                    <small>最近核对 {date(row.checked)}</small>
+                  )}
+
+                  {!rehearsal && !row.legacy && (
+                    <div className="line top">
+                      <Button variant="ghost" asChild>
+                        <a href={"/metadata?id=" + row.id}>影视资料</a>
+                      </Button>
+                      {!row.cleaned && (
+                        <Button variant="ghost" asChild>
+                          <a href={"/subtitles?id=" + row.id}>字幕</a>
+                        </Button>
+                      )}
+                      {row.canResume && (
+                        <Button
+                          disabled={job.busy}
+                          onClick={() => act("continue")}
+                        >
+                          核验选集并启动
+                        </Button>
+                      )}
+                      {!row.cleaned &&
+                        !["switching", "held", "cleaning", "removed"].includes(
+                          row.phase,
+                        ) && (
+                          <Button
+                            variant="ghost"
+                            disabled={job.busy}
+                            onClick={() => act("protection")}
+                          >
+                            {row.pinned ? "解除锁定" : "锁定保留"}
+                          </Button>
+                        )}
+                      {!row.sample && !row.canResume && (
+                        <Button
+                          disabled={job.busy}
+                          variant="outline"
+                          onClick={() => act("reconcile")}
+                        >
+                          核对进度
+                        </Button>
+                      )}
+
+                      <Button
+                        variant="ghost"
+                        disabled={job.busy}
+                        onClick={() => {
+                          job.setError("");
+                          set(true);
+                        }}
+                      >
+                        仅删除我的记录
+                      </Button>
+                    </div>
+                  )}
+                  {!rehearsal && row.legacy && (
+                    <Button variant="ghost" asChild>
+                      <a href={"/metadata?id=" + row.id}>影视资料</a>
+                    </Button>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          <Message text={job.error} />
+        </div>
+      )}
+    </EditorDialog>
+  );
+}
+
+function SubscriptionEntry({
+  row,
+  rehearsal,
+  refresh,
+}: {
+  row: Row;
+  rehearsal: boolean;
+  refresh: () => void;
+}) {
+  const [confirm, set] = useState(false);
+  const [receipt, showReceipt] = useState("");
+  const [editing, edit] = useState<"settings" | "subscription">();
+  const job = useJob();
+  function act(action: string) {
+    void job.run(async () => {
+      showReceipt("");
+      const response = await api<{ summary?: string }>(
+        "/me/subscriptions/" + row.id + (action ? "/" + action : ""),
+        action ? "POST" : "DELETE",
+        undefined,
+        { "If-Match": String(row.revision) },
+      );
+      if (action === "check") showReceipt(response.summary || "");
+      set(false);
+      refresh();
+    });
+  }
   return (
     <article className="library-row">
       {editing && (
-        <Policy
-          row={row}
-          close={() => {
-            edit(false);
-            refresh();
-          }}
+        <Details
+          id={row.id}
+          mode={editing}
+          close={() => edit(undefined)}
+          refresh={refresh}
+          rehearsal={rehearsal}
         />
       )}
       {rehearsal ? (
@@ -1080,27 +1360,22 @@ function Entry({
       <div className="library-info">
         <div className="library-title">
           <strong>{title(row)}</strong>
-          {subscription ? (
-            <Badge variant={row.status === "paused" ? "secondary" : "success"}>
-              {row.legacy
-                ? row.status === "paused"
-                  ? "原订阅已暂停"
-                  : "原订阅启用"
-                : row.status === "paused"
-                  ? "已暂停"
+          <Badge variant={row.status === "paused" ? "secondary" : "success"}>
+            {row.legacy
+              ? row.status === "paused"
+                ? "原订阅已暂停"
+                : "原订阅启用"
+              : row.status === "paused"
+                ? "已暂停"
+                : row.advance && !row.recordedEpisodes
+                  ? "等待资源"
                   : "已登记"}
-            </Badge>
-          ) : (
-            <Transfer row={row} />
-          )}
+          </Badge>
         </div>
         {facts(row) && <small>{facts(row)}</small>}
-
         <small>
-          {subscription && !!row.recordedEpisodes && (
-            <>已记录 {row.recordedEpisodes} 集 · </>
-          )}
-          {subscription && row.legacy
+          {!!row.recordedEpisodes && <>已记录 {row.recordedEpisodes} 集 · </>}
+          {row.legacy
             ? [
                 (
                   {
@@ -1113,231 +1388,342 @@ function Entry({
               ]
                 .filter(Boolean)
                 .join(" · ")
-            : subscription
-              ? `从第 ${row.start} 集开始 · ${row.automatic ? "自动检查" : "手动检查"}`
-              : `${row.episode ? "第 " + row.episode + " 集 · " : ""}${row.kind === "once" ? "单次下载" : "订阅"} · ${row.site}`}{" "}
-          {!subscription && <span>· {date(row.created).split(" ")[0]}</span>}
+            : "从第 " +
+              row.start +
+              " 集开始 · " +
+              (row.automatic ? "自动检查" : "手动检查")}
         </small>
-        {subscription && row.metadata?.overview && (
-          <p className="synopsis">{row.metadata.overview}</p>
-        )}
-        {subscription && row.automatic && row.status === "active" && (
+        {row.automatic && row.status === "active" && (
           <small>
-            每 {row.interval} 分钟
-            {row.switch && (
-              <>
-                {" "}
-                <Badge variant="secondary">已开启跨站换源</Badge>
-              </>
-            )}
-            {row.due ? " · 下次 " + date(row.due) : ""}
+            每 {row.interval} 分钟{row.due ? " · 下次 " + date(row.due) : ""}
           </small>
         )}
-        {!subscription && (
-          <>
-            <div className="tag-list">
-              {row.pack && <Badge variant="outline">合集</Badge>}
-              {row.protection && (
-                <Badge
-                  variant={row.pinned || row.legacy ? "warning" : "secondary"}
-                >
-                  {row.protection}
-                </Badge>
-              )}
-              {!!row.changes && (
-                <Badge variant="secondary">已换源 {row.changes} 次</Badge>
-              )}
-            </div>
-            <DownloadStatus row={row} />
-            {row.importStatus && (
-              <div className="tag-list">
-                <Badge variant="secondary">自动入库</Badge>
-                <span>{row.importStatus}</span>
-              </div>
-            )}
-            {row.phase === "configuring" && (
-              <small>
-                <Badge variant="warning">选集配置待核对</Badge> 确认前不会启动。
-              </small>
-            )}
-            {row.note &&
-              (!row.legacy ||
-                row.transfer === "missing" ||
-                row.transfer === "error") && <small>{row.note}</small>}
-          </>
-        )}
-        {subscription && row.summary && <small>{row.summary}</small>}
-        {!subscription && (
-          <details className="record-info">
-            <summary>记录详情</summary>
-            {row.metadata?.original && (
-              <small>原名 · {row.metadata.original}</small>
-            )}
-            {row.metadata?.overview && <small>{row.metadata.overview}</small>}
-            {row.legacy &&
-              row.note &&
-              row.transfer !== "missing" &&
-              row.transfer !== "error" && <small>{row.note}</small>}
-            {row.release && row.release !== row.title && (
-              <small>发布名称 · {row.release}</small>
-            )}
-            <small>记录时间 · {date(row.created)}</small>
-            {row.history?.map((h) => (
-              <small key={h.at}>
-                {date(h.at)} · {h.source} → {h.target} · 零传输 {h.minutes}{" "}
-                分钟，连续 {h.hits} 次
-              </small>
-            ))}
-            {row.legacy && !!row.seedSeconds && (
-              <small>
-                下载器累计做种 {Math.floor(row.seedSeconds / 3600)} 小时{" "}
-                {Math.floor((row.seedSeconds % 3600) / 60)} 分钟
-              </small>
-            )}
-            {row.checked && !row.sample && (
-              <small>最近核对 {date(row.checked)}</small>
-            )}
-          </details>
-        )}
+        {receipt && <small role="status">{receipt}</small>}
         {!confirm && <Message text={job.error} />}
       </div>
-      {!row.legacy && (
-        <div className="library-actions">
-          {confirm && (
-            <EditorDialog
-              title={
-                (subscription ? "移除订阅" : "删除我的记录") + " · " + row.title
-              }
-              busy={job.busy}
-              close={() => {
-                job.setError("");
-                set(false);
-              }}
-            >
-              {" "}
-              <small role="status">
-                {subscription
-                  ? "移除后停止追更和后续自动清理，保留已有记录和文件。"
-                  : "仅从我的下载记录中移除本条。订阅、做种、文件和其他人的记录均保留。"}
-              </small>
-              <Message text={job.error} />
-              <div className="line top">
-                <Button
-                  disabled={job.busy}
-                  variant="destructive"
-                  onClick={() => act("")}
-                >
-                  {subscription ? "确认移除" : "确认删除记录"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={job.busy}
-                  onClick={() => {
-                    job.setError("");
-                    set(false);
-                  }}
-                >
-                  取消
-                </Button>
-              </div>
-            </EditorDialog>
-          )}
-          {subscription ? (
-            <>
-              {(row.sourceMode === "global" || row.sources?.length > 0) && (
-                <Button
-                  variant="ghost"
-                  disabled={job.busy}
-                  onClick={() => edit(true)}
-                >
-                  设置
-                </Button>
-              )}
-
-              {row.status === "active" && (
-                <Button
-                  disabled={job.busy}
-                  variant="outline"
-                  onClick={() => act("check")}
-                >
-                  立即检查
-                </Button>
-              )}
-              <Button
-                disabled={job.busy}
-                variant="ghost"
-                onClick={() =>
-                  act(row.status === "active" ? "pause" : "resume")
-                }
+      <div className="library-actions">
+        <Button variant="link" onClick={() => edit("subscription")}>
+          详情
+        </Button>
+        {!rehearsal && !row.legacy && (
+          <>
+            {confirm && (
+              <EditorDialog
+                title={"移除订阅 · " + row.title}
+                busy={job.busy}
+                close={() => {
+                  job.setError("");
+                  set(false);
+                }}
               >
-                {row.status === "active" ? "暂停" : "恢复"}
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" disabled={job.busy}>
-                    更多
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onSelect={() => location.assign("/metadata?id=" + row.id)}
+                <small role="status">
+                  移除后停止追更和后续自动清理，保留已有记录和文件。
+                </small>
+                <Message text={job.error} />
+                <div className="line top">
+                  <Button
+                    disabled={job.busy}
+                    variant="destructive"
+                    onClick={() => act("")}
                   >
-                    影视资料
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => set(true)}>
-                    移除
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </>
-          ) : (
-            <>
-              <Button variant="ghost" asChild>
-                <a href={"/metadata?id=" + row.id}>影视资料</a>
-              </Button>
-              {!row.cleaned && (
-                <Button variant="ghost" asChild>
-                  <a href={"/subtitles?id=" + row.id}>字幕</a>
-                </Button>
-              )}
-              {row.canResume && (
-                <Button disabled={job.busy} onClick={() => act("continue")}>
-                  核验选集并启动
-                </Button>
-              )}
-              {!row.cleaned &&
-                !["switching", "held", "cleaning", "removed"].includes(
-                  row.phase,
-                ) && (
+                    确认移除
+                  </Button>
                   <Button
                     variant="ghost"
                     disabled={job.busy}
-                    onClick={() => act("protection")}
+                    onClick={() => {
+                      job.setError("");
+                      set(false);
+                    }}
                   >
-                    {row.pinned ? "解除锁定" : "锁定保留"}
+                    取消
                   </Button>
-                )}
-              {!row.sample && !row.canResume && (
-                <Button
-                  disabled={job.busy}
-                  variant="outline"
-                  onClick={() => act("reconcile")}
-                >
-                  核对进度
-                </Button>
-              )}
+                </div>
+              </EditorDialog>
+            )}
+            {row.editable && (
               <Button
                 variant="ghost"
                 disabled={job.busy}
-                onClick={() => set(true)}
+                onClick={() => edit("settings")}
               >
-                仅删除我的记录
+                设置
               </Button>
-            </>
-          )}
-        </div>
-      )}
+            )}
+
+            {row.status === "active" && (
+              <Button
+                disabled={job.busy}
+                variant="outline"
+                onClick={() => act("check")}
+              >
+                立即检查
+              </Button>
+            )}
+            <Button
+              disabled={job.busy}
+              variant="ghost"
+              onClick={() => act(row.status === "active" ? "pause" : "resume")}
+            >
+              {row.status === "active" ? "暂停" : "恢复"}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" disabled={job.busy}>
+                  更多
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => location.assign("/metadata?id=" + row.id)}
+                >
+                  影视资料
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => set(true)}>
+                  移除
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+      </div>
     </article>
+  );
+}
+
+type SeriesHit = {
+  id: number;
+  title: string;
+  original: string;
+  date: string;
+  poster: boolean;
+  candidate: string;
+};
+function SeriesDialog({
+  close,
+  saved,
+}: {
+  close: () => void;
+  saved: () => void;
+}) {
+  const job = useJob(),
+    plan = useSchedule();
+  const [query, setQuery] = useState(""),
+    [hits, setHits] = useState<SeriesHit[]>(),
+    [chosen, choose] = useState<SeriesHit>();
+  const [kind, setKind] = useState("tv"),
+    [quality, setQuality] = useState("1080p"),
+    [mode, setMode] = useState("auto");
+  const { data, error } = useRead<{ items: Site[] }>("/sources");
+  const sites = followOptions(data?.items || [], kind, false);
+  function cover(m: SeriesHit) {
+    return (
+      m.poster && (
+        <img
+          width={40}
+          height={60}
+          src={
+            "/api/v2/me/poster/series?candidate=" +
+            encodeURIComponent(m.candidate)
+          }
+          alt=""
+          onError={(e) => (e.currentTarget.hidden = true)}
+        />
+      )
+    );
+  }
+  return (
+    <EditorDialog title="添加订阅" busy={job.busy} close={close}>
+      {!chosen ? (
+        <>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setHits(undefined);
+              void job.run(async () =>
+                setHits(
+                  await api<SeriesHit[]>("/me/series/search", "POST", {
+                    query: query.trim(),
+                  }),
+                ),
+              );
+            }}
+          >
+            <Field
+              label="剧集或动漫名称"
+              value={query}
+              required
+              maxLength={80}
+              disabled={job.busy}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setHits(undefined);
+                job.setError("");
+              }}
+            />
+            <div className="line">
+              <Button disabled={job.busy || !query.trim()}>
+                {job.busy ? "搜索中…" : "搜索 TMDB"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={job.busy}
+                onClick={() => {
+                  setQuery("");
+                  setHits(undefined);
+                  job.setError("");
+                }}
+              >
+                重置
+              </Button>
+            </div>
+          </form>
+          {hits?.length === 0 && (
+            <p className="empty">没有找到作品，试试原名或其他译名。</p>
+          )}
+          {hits?.map((m) => (
+            <div className="series-hit" key={m.candidate}>
+              {cover(m)}
+              <div>
+                <strong>{m.title}</strong>
+                <small>
+                  {[
+                    m.date?.slice(0, 4),
+                    m.original !== m.title && m.original,
+                    "TMDB " + m.id,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </div>
+              <Button variant="outline" onClick={() => choose(m)}>
+                选择
+              </Button>
+            </div>
+          ))}
+        </>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = fields(e.currentTarget);
+            void job.run(async () => {
+              await api("/me/series", "POST", {
+                candidate: chosen.candidate,
+                season: Number(f.season),
+                start: Number(f.start),
+                kind,
+                quality,
+                automatic: mode === "auto",
+                interval: plan.values(mode === "auto", false).interval,
+              });
+              saved();
+            });
+          }}
+        >
+          <div className="series-hit">
+            {cover(chosen)}
+            <div>
+              <strong>{chosen.title}</strong>
+              <small>
+                {chosen.date} · TMDB {chosen.id}
+              </small>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={job.busy}
+              onClick={() => {
+                choose(undefined);
+                job.setError("");
+              }}
+            >
+              重选作品
+            </Button>
+          </div>
+          <div className="series-fields">
+            <div className="field">
+              类型
+              <Picker
+                label="类型"
+                items={{ tv: "剧集", anime: "动漫" }}
+                value={kind}
+                onChange={setKind}
+              />
+            </div>
+            <div className="field">
+              画质
+              <Picker
+                label="画质"
+                items={{ "1080p": "1080p", "2160p": "2160p", "720p": "720p" }}
+                value={quality}
+                onChange={setQuality}
+              />
+            </div>
+            <Field
+              label="季度"
+              name="season"
+              required
+              type="number"
+              min={1}
+              max={999}
+              defaultValue="1"
+            />
+            <Field
+              label="起始集"
+              name="start"
+              required
+              type="number"
+              min={1}
+              max={9999}
+              defaultValue="1"
+            />
+            <div className="field">
+              订阅检查
+              <Picker
+                label="订阅检查"
+                items={{ auto: "定时自动检查", manual: "手动检查" }}
+                value={mode}
+                onChange={setMode}
+              />
+            </div>
+            {mode === "auto" && plan.controls(false)}
+          </div>
+          <div>
+            跟随全局站点优先级
+            <small className="source-order">
+              {error ||
+                (data
+                  ? sites.length
+                    ? sites.map((s) => s.label).join(" → ")
+                    : "暂无可用追更站点，订阅可先保存。"
+                  : "正在读取站点…")}
+            </small>
+          </div>
+          <small>
+            从起始集补缺，仅下载确认免费且无 H&amp;R 的匹配资源。
+            {mode === "auto"
+              ? "保存后在下次定时检查时开始。"
+              : "保存后需手动检查。"}
+          </small>
+          <div className="line">
+            <Button disabled={job.busy || (mode === "auto" && !plan.valid)}>
+              确认订阅
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={close}
+              disabled={job.busy}
+            >
+              取消
+            </Button>
+          </div>
+        </form>
+      )}
+      <Message text={job.error} />
+    </EditorDialog>
   );
 }
 
@@ -1350,8 +1736,10 @@ export function Listing({
   subscriptions?: boolean;
   home?: boolean;
 }) {
+  const [adding, setAdding] = useState(false);
   const [n, go] = useState(1);
-  const { data, error, refresh } = useRead<Page<Row>>(
+  const [record, open] = useState("");
+  const { data, error, refresh } = useRead<Page<Row> | Page<DownloadRow>>(
     home
       ? "/me/records?pageSize=5"
       : `/me/${subscriptions ? "subscriptions" : "records"}?page=${n}`,
@@ -1368,6 +1756,16 @@ export function Listing({
   }, [data, n]);
   return (
     <>
+      {adding && (
+        <SeriesDialog
+          close={() => setAdding(false)}
+          saved={() => {
+            setAdding(false);
+            go(1);
+            refresh();
+          }}
+        />
+      )}
       {home && <Shelf />}
       <div className="heading">
         <h1>{home ? "最近下载" : subscriptions ? "我的订阅" : "下载记录"}</h1>
@@ -1382,6 +1780,9 @@ export function Listing({
           </div>
         ) : (
           <div className="line">
+            {subscriptions && (
+              <Button onClick={() => setAdding(true)}>添加订阅</Button>
+            )}
             <Button variant="outline" asChild>
               <a href={subscriptions ? "/watches" : "/cleanup"}>
                 {subscriptions ? "资源监听" : "文件清理"}
@@ -1405,19 +1806,32 @@ export function Listing({
       </div>
       <Message text={error} />
       {!data && !error && <p>正在加载…</p>}
-      {data && !data.items.length && (
-        <p className="empty">{subscriptions ? "暂无订阅" : "暂无下载记录"}</p>
-      )}
-      {data?.items.map((row) => (
-        <Entry
-          key={row.id}
-          row={row}
-          subscription={subscriptions}
-          home={home}
-          rehearsal={rehearsal}
+      {record && (
+        <Details
+          id={record}
+          mode="record"
+          close={() => open("")}
           refresh={refresh}
+          rehearsal={rehearsal}
         />
-      ))}
+      )}
+      {data &&
+        (subscriptions ? (
+          data.items.length ? (
+            (data.items as Row[]).map((row) => (
+              <SubscriptionEntry
+                key={row.id}
+                row={row}
+                rehearsal={rehearsal}
+                refresh={refresh}
+              />
+            ))
+          ) : (
+            <p className="empty">暂无订阅</p>
+          )
+        ) : (
+          <DownloadList items={data.items} open={open} />
+        ))}
       {!home && data && data.total > 0 && (
         <Pager number={n} next={data.nextPage} total={data.total} go={go} />
       )}

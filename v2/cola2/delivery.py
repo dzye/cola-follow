@@ -634,10 +634,16 @@ def subscribe_rule(db, u, item, body, hub=None):
         "version": item["version"],
         "automatic": body.automatic,
     }
+    return save_subscription(
+        db, u, item["work"], spec["season"], body.episode, item["title"], policy
+    )
+
+
+def save_subscription(db, u, work, season, start, title, policy):
     sid = token()
     previous = db.execute(
         "SELECT * FROM subscriptions WHERE owner=? AND work=? AND season=?",
-        (u["id"], item["work"], spec["season"]),
+        (u["id"], work, season),
     ).fetchone()
     if previous:
         if previous["status"] != "removed":
@@ -651,13 +657,13 @@ def subscribe_rule(db, u, item, body, hub=None):
         (
             sid,
             u["id"],
-            item["work"],
-            spec["season"],
-            body.episode,
+            work,
+            season,
+            start,
             now(),
-            item["title"],
+            title,
             json.dumps(policy),
-            now() + body.interval * 60 if body.automatic else None,
+            now() + policy["interval"] * 60 if policy["automatic"] else None,
         ),
     )
     return db.execute("SELECT * FROM subscriptions WHERE id=?", (sid,)).fetchone()
@@ -808,6 +814,41 @@ def subscribe(body: Choice, req: Request, store: Store, key: Key):
     return submit(store, req, "subscription", body, key)
 
 
+# The table never joins receipts, import jobs, legacy snapshots or change history.
+RECORD_LIST = """SELECT r.id,r.work,r.title,r.season,r.episode,r.site,r.created,
+ r.cleaned,o.phase,o.state,o.transfer,o.client='sandbox-v1' AS sample,
+ CASE WHEN json_array_length(o.proof,'$.layout')>0 THEN p.progress ELSE o.progress END progress
+ FROM visible_records r JOIN operations o ON r.operation=o.id
+ LEFT JOIN parts p ON p.operation=o.id AND p.episode=r.episode WHERE r.owner=?"""
+
+
+def record_status(r):
+    if r["cleaned"]:
+        return "cleaned"
+    if r["phase"] in ("held", "switching"):
+        return "unknown"
+    if r["phase"] in ("configuring", "cleaning", "detached"):
+        return r["phase"]
+    if r["phase"] == "legacy" and r["transfer"] in ("paused", "seeding"):
+        return "legacy_" + r["transfer"]
+    if r["state"] != "accepted":
+        return r["state"]
+    return r["transfer"] or ("sample" if r["sample"] else "accepted")
+
+
+def record_summary(r):
+    status = record_status(r)
+    item = {k: r[k] for k in ("id", "season", "episode", "site", "created")}
+    item.update(title=r["title"] or CATALOG.get(r["work"], "历史记录"), status=status)
+    if (
+        status in ("downloading", "paused", "waiting", "stalled")
+        and r["progress"] is not None
+        and r["progress"] < 1
+    ):
+        item["progress"] = r["progress"]
+    return item
+
+
 READ = """SELECT r.id,r.kind,r.work,r.season,r.episode,r.created,r.payload AS batch,o.state,o.transfer,r.reused,r.title,r.release,r.site,
  o.progress selectionProgress,json_extract(o.proof,'$.wholeProgress') wholeProgress,
  (SELECT json_extract(report,'$.receipts.' || json_extract(o.proof,'$.stationKey')) FROM seed_sync WHERE id=1) receipt,
@@ -847,6 +888,7 @@ def present(row):
         out["sample"] = out["work"] in CATALOG
         if policy.get("legacy"):
             out.update(legacy=True, startMode=policy["startMode"])
+        out["advance"] = bool(policy.get("seriesId"))
         out["sourceMode"] = source_mode(policy)
         out["sources"] = list(policy.get("sources", {}))
         out["category"] = policy.get("spec", {}).get("kind", "tv")
@@ -996,10 +1038,13 @@ def record(rid: str, req: Request, store: Store):
         row = db.execute(READ + " AND r.id=?", (u["id"], rid)).fetchone()
         if not row:
             fail(404, "NOT_FOUND", "记录不存在")
-        return present(row)
+        item = present(row)
+        item["status"] = record_status(item)
+        library_details(db, u["id"], [item], False)
+        return item
 
 
-def library_details(db, owner, items, subscriptions):
+def library_details(db, owner, items, subscriptions, *, titles_only=False):
     """Use only visible same-season links. Explicit clears override inheritance."""
     if not items:
         return
@@ -1035,16 +1080,20 @@ def library_details(db, owner, items, subscriptions):
         direct[r["object"]] = None
         if not m:
             continue
-        info = dict(
-            object=r["object"],
-            title=m["title"],
-            year=m["date"][:4],
-            poster=bool(m["poster"]),
-            revision=r["revision"],
-            genres=m.get("genres", [])[:3],
-            rating=m.get("rating"),
-            overview=m.get("overview", "")[:180],
-            original=m.get("original", ""),
+        info = (
+            dict(title=m["title"])
+            if titles_only
+            else dict(
+                object=r["object"],
+                title=m["title"],
+                year=m["date"][:4],
+                poster=bool(m["poster"]),
+                revision=r["revision"],
+                genres=m.get("genres", [])[:3],
+                rating=m.get("rating"),
+                overview=m.get("overview", "")[:180],
+                original=m.get("original", ""),
+            )
         )
         direct[r["object"]] = info
         # Do not guess when same-season links disagree.
@@ -1056,44 +1105,95 @@ def library_details(db, owner, items, subscriptions):
         candidates = shared.get(key, {})
         fallback = next(iter(candidates.values())) if len(candidates) == 1 else None
         if info := direct.get(item["id"], fallback):
-            item["metadata"] = info
+            if titles_only:
+                item["title"] = info["title"]
+            else:
+                item["metadata"] = info
 
 
 @router.get("/me/records")
-@router.get("/me/subscriptions")
-def listing(
+def records(
     req: Request,
     store: Store,
     number: int = Query(1, alias="page", ge=1, le=1000000),
     pageSize: int = Query(20, ge=1, le=50),
 ):
     with store.transaction() as db:
-        u = actor(db, req)
-        query = (
-            READ
-            if req.url.path.endswith("records")
-            else "SELECT id,work,season,start,created,title,policy,status,summary,checked,revision,due FROM subscriptions WHERE owner=? AND status!='removed'"
-        )
+        uid = actor(db, req)["id"]
         data = page(
-            db,
-            query,
-            (u["id"],),
-            "created DESC,r.id DESC" if query == READ else "created DESC,id DESC",
-            number,
-            pageSize,
+            db, RECORD_LIST, (uid,), "r.created DESC,r.id DESC", number, pageSize
         )
-        data["items"] = [present(r) for r in data["items"]]
-        if query != READ:
-            rows = snapshot(db)
-            for sub in data["items"]:
-                if sub["sourceMode"] == "global":
-                    sub["sources"] = list(
-                        follow_sources(
-                            rows, u, req.app.state.hub, sub["category"], sub["sample"]
-                        )
-                    )
-        library_details(db, u["id"], data["items"], query != READ)
-        return data
+        library_details(db, uid, data["items"], False, titles_only=True)
+        return dict(
+            items=[record_summary(r) for r in data["items"]],
+            total=data["total"],
+            nextPage=data["nextPage"],
+        )
+
+
+SUB_READ = """SELECT id,work,season,start,created,title,policy,status,summary,checked,revision,due
+ FROM subscriptions WHERE owner=? AND status!='removed'"""
+
+
+@router.get("/me/subscriptions/{sid}")
+def subscription_detail(sid: str, req: Request, store: Store):
+    with store.transaction() as db:
+        u = actor(db, req)
+        row = db.execute(SUB_READ + " AND id=?", (u["id"], sid)).fetchone()
+        if not row:
+            fail(404, "NOT_FOUND", "订阅不存在")
+        sub = present(row)
+        if sub["sourceMode"] == "global":
+            sub["sources"] = list(
+                follow_sources(
+                    snapshot(db), u, req.app.state.hub, sub["category"], sub["sample"]
+                )
+            )
+        library_details(db, u["id"], [sub], True)
+        return sub
+
+
+@router.get("/me/subscriptions")
+def listing(
+    req: Request,
+    store: Store,
+    number: int = Query(1, alias="page", ge=1, le=1000000),
+    pageSize: int = Query(20, ge=1, le=50),
+    shelf: bool = False,
+):
+    with store.transaction() as db:
+        uid = actor(db, req)["id"]
+        data = page(db, SUB_READ, (uid,), "created DESC,id DESC", number, pageSize)
+        items = [present(r) for r in data["items"]]
+        library_details(db, uid, items, True)
+        keys = ("id", "title", "season", "start", "status", "recordedEpisodes")
+        if not shelf:
+            keys += (
+                "legacy",
+                "startMode",
+                "advance",
+                "quality",
+                "automatic",
+                "interval",
+                "due",
+                "revision",
+            )
+        for item in items:
+            if not shelf:
+                item["editable"] = item["sourceMode"] == "global" or bool(
+                    item["sources"]
+                )
+            if "metadata" in item:
+                item["metadata"] = {
+                    k: item["metadata"][k]
+                    for k in ("object", "title", "year", "poster", "revision", "rating")
+                }
+        fields = (*keys, "metadata") if shelf else (*keys, "metadata", "editable")
+        return dict(
+            items=[{k: r[k] for k in fields if k in r} for r in items],
+            total=data["total"],
+            nextPage=data["nextPage"],
+        )
 
 
 @router.get("/me/tasks/summary")

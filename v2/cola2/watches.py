@@ -124,25 +124,15 @@ def create(body: Watch, req: Request, store: Store):
 def listing(req: Request, store: Store):
     with store.transaction() as db:
         user = actor(db, req)
-        items = []
-        rows = snapshot(db)
-        for r in db.execute(
-            "SELECT id,spec,revision,enabled,due,checked,summary,queued FROM watches WHERE owner=? ORDER BY rowid DESC",
-            (user["id"],),
-        ):
-            row = dict(r)
-            row.update(json.loads(row.pop("spec")))
-            sources = [s for s in rows if s["id"] in row["sites"]]
-            if not row["followOrder"]:
-                sources.sort(key=lambda s: row["sites"].index(s["id"]))
-            row["labels"] = [
-                s["label"] if permit(s, user) else "已停用" for s in sources
-            ]
-            try:
-                row["targets"] = targets(db, user["id"], row)
-            except packs.ERRORS:
-                row["targets"] = []
-            items.append(row)
+        items = [
+            dict(r)
+            for r in db.execute(
+                """SELECT id,revision,enabled,due,checked,substr(summary,1,72) summary,
+            queued,json_extract(spec,'$.query') query,json_extract(spec,'$.kind') kind
+            FROM watches WHERE owner=? ORDER BY rowid DESC""",
+                (user["id"],),
+            )
+        ]
         feeds = []
         for s in snapshot(db):
             if not permit(s, user):
@@ -158,17 +148,44 @@ def listing(req: Request, store: Store):
                         **dict(r) if r else {"summary": "等待建立基线"},
                     )
                 )
-        return dict(
-            items=items,
-            feeds=feeds,
-            subscriptions=[
-                dict(r)
-                for r in db.execute(
-                    "SELECT id,title,season,json_extract(policy,'$.spec.kind') kind FROM subscriptions WHERE owner=? AND status!='removed'",
-                    (user["id"],),
-                )
-            ],
-        )
+        return dict(items=items, feeds=feeds)
+
+
+@router.get("/subscriptions")
+def options(req: Request, store: Store):
+    with store.transaction() as db:
+        uid = actor(db, req)["id"]
+        return [
+            dict(r)
+            for r in db.execute(
+                """SELECT id,title,season,json_extract(policy,'$.spec.kind') kind
+            FROM subscriptions WHERE owner=? AND status!='removed'""",
+                (uid,),
+            )
+        ]
+
+
+@router.get("/{wid}")
+def watch_detail(wid: str, req: Request, store: Store):
+    with store.transaction() as db:
+        user = actor(db, req)
+        r = db.execute(
+            "SELECT spec,summary FROM watches WHERE id=? AND owner=?", (wid, user["id"])
+        ).fetchone()
+        if not r:
+            fail(404, "NOT_FOUND", "监听规则不存在")
+        row = json.loads(r["spec"])
+        row["summary"] = r["summary"]
+        rows = snapshot(db)
+        sources = [s for s in rows if s["id"] in row["sites"]]
+        if not row["followOrder"]:
+            sources.sort(key=lambda s: row["sites"].index(s["id"]))
+        row["labels"] = [s["label"] if permit(s, user) else "已停用" for s in sources]
+        try:
+            row["targets"] = targets(db, user["id"], row)
+        except packs.ERRORS:
+            row["targets"] = []
+        return row
 
 
 @router.post("/{wid}/{action}")

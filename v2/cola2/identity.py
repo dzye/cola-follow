@@ -373,7 +373,7 @@ def users(
         actor(db, req, True)
         return page(
             db,
-            f"""SELECT {FIELDS} FROM users WHERE (instr(lower(username),lower(?)) OR instr(lower(display),lower(?)))
+            """SELECT id,username,display,role,status,revision,last_login FROM users WHERE (instr(lower(username),lower(?)) OR instr(lower(display),lower(?)))
         AND (?='' OR role=?) AND CASE WHEN ?='' THEN status<>'deleted' ELSE status=? END""",
             (q, q, role, role, status, status),
             "created DESC,rowid DESC",
@@ -400,7 +400,7 @@ def events(
         actor(db, req, True)
         return page(
             db,
-            "SELECT * FROM audit WHERE ?='' OR target=?",
+            "SELECT id,actor,action,at FROM audit WHERE ?='' OR target=?",
             (uid, uid),
             "id DESC",
             pageNumber,

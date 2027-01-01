@@ -118,7 +118,9 @@ class Agent(unittest.IsolatedAsyncioTestCase):
         panel = (await self.c.get("me/agent")).json()
         self.assertEqual(len(panel["keys"]), 2)
         self.assertNotIn(a["token"], json.dumps(panel))
-        self.assertIn("SCOPE", {e["outcome"] for e in panel["events"]})
+        self.assertNotIn("events", panel)
+        events = (await self.c.get("me/agent/events")).json()
+        self.assertIn("SCOPE", {e["outcome"] for e in events})
         self.assertNotIn("远岸", json.dumps(panel, ensure_ascii=False))
 
     async def test_revocation(self):
