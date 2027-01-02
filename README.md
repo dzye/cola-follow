@@ -5,7 +5,7 @@
 本版一并更新列表分页与筛选布局、站点选择、加载反馈、空状态和错误提示。源码、测试与部署说明见 [v2](v2/)。签到接收器支持十一站，C411 仅记录每日访问。配对与本地核验接口见[签到说明](checkin/README.md)。
 
 ```sh
-docker pull mikey9302/cola-follow:2.0.0-rc18
+docker pull mikey9302/cola-follow:2.0.0-rc19
 docker pull mikey9302/cola-follow:checkin-0.3.4
 ```
 

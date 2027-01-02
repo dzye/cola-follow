@@ -1171,6 +1171,14 @@ main
 .edit-body .line {
   flex-wrap: wrap;
 }
+.edit-body :is(.line, .row, .foot):has(> [data-slot="button"]):not(:has(> :not([data-slot="button"]))) {
+  justify-content: flex-end;
+}
+.edit-body > [data-slot="button"],
+.edit-body form > [data-slot="button"] {
+  justify-self: end;
+  margin-inline-start: auto;
+}
 .edit-body .field {
   min-width: 0;
 }

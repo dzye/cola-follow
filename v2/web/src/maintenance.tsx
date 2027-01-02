@@ -686,7 +686,7 @@ function SeasonRule({ r, refresh }: { r: Rule; refresh: () => void }) {
               </>
             )}
             <Message text={job.error} />
-            <div>
+            <div className="line">
               <Button loading={job.busy}>
                 {preview ? "确认保存规则" : "预览影响"}
               </Button>

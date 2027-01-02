@@ -108,7 +108,9 @@ function Editor({ view, back }: { view: View; back: () => void }) {
           分钟内有效。请私下交给本人，在登录页选择「激活账号或重置密码」。
         </p>
         <output className="code">{code}</output>
-        <Button onClick={back}>已保存，返回列表</Button>
+        <div className="line">
+          <Button onClick={back}>已保存，返回列表</Button>
+        </div>
       </EditorDialog>
     );
   return (
