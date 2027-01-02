@@ -386,7 +386,7 @@ def create(
         folder="" if s["adapter"] == "sample" else path[len(hub.path) :],
     )
     body = delivery.Choice(verificationId=media_id, episode=first, automatic=True)
-    sub = delivery.subscribe_rule(db, u, item, body)
+    sub = delivery.subscribe_rule(db, u, item, body, hub)
     policy = json.loads(sub["policy"])
     policy["startMode"] = mode
     sid = sub["id"]
@@ -444,7 +444,7 @@ def execute(db, u, s, hub, key, op, args, result):
             action = "pause" if op == "pause_subscription" else "resume"
             if action == "resume" and (
                 policy["sources"][s["id"]] != s["revision"]
-                or policy.get("version") != hub.version
+                or not hub.accepts_follow(policy)
             ):
                 fail(409, "STALE", "来源已变化，请先在网页复核")
             status = subscriptions.change_owned(db, sub, action)

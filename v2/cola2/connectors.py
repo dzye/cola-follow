@@ -256,7 +256,31 @@ class Hub:
             for k in ("rss", "rss_bt")
         ):
             raise ValueError("invalid RSS binding")
-        self.version = digest(json.dumps(bindings, sort_keys=True) + str(self.client))
+        self._bindings = bindings
+        self.version = self.binding_version(bindings)
+        self.follow_aliases = {}
+
+    def binding_version(self, keys):
+        data = {k: self._bindings[k] for k in keys if k in self._bindings}
+        return digest(json.dumps(data, sort_keys=True) + str(self.client))
+
+    def follow_version(self, sources):
+        # Include missing/sample source names explicitly. Order and revisions are
+        # verified separately by the normal permissions and source selection path.
+        return "follow:" + digest(
+            json.dumps(sorted(sources)) + self.binding_version(sources)
+        )
+
+    def accepts_follow(self, policy):
+        version = policy.get("version")
+        sources = policy.get("sources") or {}
+        if not version or not sources or policy.get("legacy"):
+            return False
+        current = self.follow_version(sources)
+        return (
+            version in (self.version, current)
+            or self.follow_aliases.get((version, tuple(sorted(sources)))) == current
+        )
 
     def secret(self, s):
         return binding(self.sites, s).get("token")

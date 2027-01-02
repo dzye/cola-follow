@@ -645,7 +645,7 @@ def subscribe_rule(db, u, item, body, hub=None):
         if body.preferredGroup is not None
         else item.get("releaseGroup", ""),
         "site": item["site"],
-        "version": item["version"],
+        "version": hub.follow_version(sources) if hub else item["version"],
         "automatic": body.automatic,
     }
     return save_subscription(

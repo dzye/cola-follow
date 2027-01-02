@@ -400,7 +400,7 @@ def install(db, store, p):
                 restored=True,
                 automatic=True,
                 generation=p.key("resume", k),
-                version=hub.version,
+                version=hub.follow_version(sources),
                 sources=sources,
                 site=order[0],
                 folder=path[len(hub.path) :],

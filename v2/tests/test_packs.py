@@ -362,11 +362,16 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         from cola2.subscriptions import ordered_sites
 
         with patch.object(
-            self.hub.library, "lookup",
-            return_value=[dict(id=11, type="tv", title="Harbor", original="", date="", poster="")],
+            self.hub.library,
+            "lookup",
+            return_value=[
+                dict(id=11, type="tv", title="Harbor", original="", date="", poster="")
+            ],
         ):
             hits = await self.c.post("me/series/search", json={"query": "Harbor"})
-        body = dict(candidate=hits.json()[0]["candidate"], sources={"green": 1, "blue": 1})
+        body = dict(
+            candidate=hits.json()[0]["candidate"], sources={"green": 1, "blue": 1}
+        )
         result = await self.c.post("me/series", json=body)
         self.assertEqual(result.status_code, 201, result.text)
         path = "me/subscriptions/" + result.json()["id"]
@@ -378,9 +383,19 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.ts = int(time.time())
         with patch("cola2.subscriptions.releases", return_value=[]) as fetch:
             await self.check(0)
-            self.assertEqual([call.args[4]["id"] for call in fetch.call_args_list], ["green", "blue"])
-        changed = await self.c.patch(path, headers={"If-Match": str(sub["revision"])},
-            json=dict(start=1, automatic=False, sourceMode="custom", sources={"blue": 1, "green": 1}))
+            self.assertEqual(
+                [call.args[4]["id"] for call in fetch.call_args_list], ["green", "blue"]
+            )
+        changed = await self.c.patch(
+            path,
+            headers={"If-Match": str(sub["revision"])},
+            json=dict(
+                start=1,
+                automatic=False,
+                sourceMode="custom",
+                sources={"blue": 1, "green": 1},
+            ),
+        )
         self.assertTrue(changed.is_success, changed.text)
         self.assertEqual((await self.c.get(path)).json()["sources"], ["blue", "green"])
 
@@ -468,6 +483,77 @@ class Packs(unittest.IsolatedAsyncioTestCase):
                 sorted(f["name"] for f in self.fake.files(key)),
                 ["Harbor - S01E02.mkv", "Harbor - S01E03.mkv"],
             )
+
+    async def test_restore_only_proven_additions(self):
+        from cola2.connectors import Hub
+
+        self.release("blue", 8, [1])
+        await self.submit(
+            [1], sub=True, automatic=True, sourceMode="custom", sources={"blue": 1}
+        )
+        h = self.hub
+        with self.store.transaction(True) as db:
+            sub = db.execute("SELECT * FROM subscriptions").fetchone()
+            policy = json.loads(sub["policy"])
+            self.assertTrue(policy["version"].startswith("follow:"))
+
+            def changed(key):
+                sites = {**h.sites, key: dict(h.sites[key], token="changed")}
+                other = Hub(sites=sites)
+                other.client = h.client
+                return other
+
+            self.assertTrue(changed("green").accepts_follow(policy))
+            self.assertFalse(changed("blue").accepts_follow(policy))
+            self.assertFalse(Hub(sites=h.sites).accepts_follow(policy))
+            old = h.binding_version(["blue"])
+            policy.update(version=old, restored=True)
+            policy.pop("sourceMode")
+            db.execute(
+                "UPDATE subscriptions SET policy=?,summary=?,due=?",
+                (
+                    json.dumps(policy),
+                    "接入配置已变化，请重新核验并订阅",
+                    int(time.time()) + 1800,
+                ),
+            )
+        subscriptions.restore_bindings(self.store, h)
+        self.assertFalse(h.accepts_follow(policy))
+        h.applied["site:green"] = 1
+        with self.store.transaction(True) as db:
+            db.execute(
+                "INSERT INTO audit(actor,target,action,at,request_id) VALUES(?,?,?,?,?)",
+                (
+                    sub["owner"],
+                    sub["owner"],
+                    "connection-save-site:green",
+                    int(time.time()),
+                    "added",
+                ),
+            )
+        subscriptions.restore_bindings(self.store, h)
+        self.assertTrue(h.accepts_follow(policy))
+        self.assertFalse(h.accepts_follow(dict(policy, version="unknown")))
+        self.assertFalse(h.accepts_follow(dict(policy, sources={"green": 1})))
+        with self.store.transaction(True) as db:
+            row = db.execute("SELECT * FROM subscriptions").fetchone()
+            self.assertEqual(json.loads(row["policy"]), policy)
+            self.assertLessEqual(row["due"], int(time.time()) + 120)
+            self.assertEqual(row["start"], sub["start"])
+            db.execute("UPDATE subscriptions SET due=0")
+        subscriptions.tick(self.store, h, None)
+        self.assertEqual(len(self.fake.tasks), 1)
+        with self.store.transaction() as db:
+            self.assertNotIn(
+                "接入配置已变化",
+                db.execute("SELECT summary FROM subscriptions").fetchone()[0],
+            )
+        for key in ("green", "blue"):
+            other = changed(key)
+            other.base_config = {}
+            other.applied = {}
+            subscriptions.restore_bindings(self.store, other)
+            self.assertEqual(other.accepts_follow(policy), key == "green")
 
     async def test_global_priority_and_custom_scope(self):
         first = self.release("blue", 8, [1])

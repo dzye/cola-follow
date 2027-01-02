@@ -118,7 +118,7 @@ def reserve_series(body: Reservation, req: Request, store: Store):
             quality=body.quality,
             preferredGroup="",
             site=next(iter(sources), ""),
-            version=hub.version,
+            version=hub.follow_version(sources),
             automatic=body.automatic,
         )
         sub = save_subscription(db, u, work, body.season, body.start, title, policy)
@@ -429,7 +429,7 @@ def scan(store, hub, sink, sub, run_id):
     from .switching import monitor
 
     policy = json.loads(sub["policy"])
-    if not policy or policy["version"] != hub.version:
+    if not hub.accepts_follow(policy):
         fail(409, "POLICY", "接入配置已变化，请重新核验并订阅")
     cache = {}
     try:
@@ -714,7 +714,7 @@ def update(sid: str, body: EditRule, req: Request, store: Store):
         sub = owned(db, user["id"], sid)
         revision(req, sub)
         policy = json.loads(sub["policy"])
-        if not policy or policy["version"] != hub.version:
+        if not hub.accepts_follow(policy):
             fail(409, "LEGACY", "来源身份已变化，请移除后重新核验并订阅")
         rows = snapshot(db)
         local = sub["work"] in CATALOG
@@ -745,6 +745,7 @@ def update(sid: str, body: EditRule, req: Request, store: Store):
         policy.update(
             sourceMode=body.sourceMode or "custom",
             sources=body.sources,
+            version=hub.follow_version(body.sources),
             automatic=body.automatic,
             interval=body.interval,
             switch=body.switch,
@@ -858,3 +859,56 @@ def start_worker(store, hub, sink):
         worker.join()
 
     return end
+
+
+def restore_bindings(store, hub):
+    """Recover only provable site additions. Never re-sign an unknown policy."""
+    with store.transaction(True) as db:
+        historical = {hub.version: set(hub.sites)}
+        keys = set(hub.sites)
+        base = hub.base_config.get("sites") or {}
+        for row in db.execute(
+            "SELECT action FROM audit WHERE action LIKE 'connection-save-site:%' ORDER BY id DESC"
+        ):
+            key = row[0].split(":", 1)[1]
+            if key not in keys or key in base or hub.applied.get("site:" + key) != 1:
+                continue
+            keys.remove(key)
+            historical[hub.binding_version(keys)] = keys.copy()
+
+        aliases = {}
+        for sub in db.execute(
+            "SELECT policy FROM subscriptions WHERE status!='removed'"
+        ):
+            p = json.loads(sub["policy"])
+            v = p.get("version")
+            scope = tuple(sorted(p.get("sources") or {}))
+            if not v or v.startswith("follow:") or not scope or p.get("legacy"):
+                continue
+            encoded = json.dumps(scope)
+            row = db.execute(
+                "SELECT binding FROM follow_bindings WHERE original=? AND scope=?",
+                (v, encoded),
+            ).fetchone()
+            if row:
+                aliases[v, scope] = row[0]
+                continue
+            if v not in historical or not set(scope) <= historical[v]:
+                continue
+            binding = hub.follow_version(scope)
+            db.execute(
+                "INSERT INTO follow_bindings VALUES(?,?,?)", (v, encoded, binding)
+            )
+            aliases[v, scope] = binding
+        hub.follow_aliases = aliases
+        # Leave pauses and future schedules alone unless the last poll failed
+        # at this exact gate. Give the deployment health checks time to complete.
+        failed = db.execute("""SELECT id,policy FROM subscriptions WHERE status='active'
+            AND due IS NOT NULL AND summary='接入配置已变化，请重新核验并订阅'""").fetchall()
+        for sub in failed:
+            p = json.loads(sub["policy"])
+            if p.get("automatic") and hub.accepts_follow(p):
+                db.execute(
+                    "UPDATE subscriptions SET due=min(due,?) WHERE id=?",
+                    (now() + 120, sub["id"]),
+                )

@@ -97,6 +97,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
                         app.state.sink = sink or delivery.Sandbox(
                             root / "sandbox.sqlite3"
                         )
+                    subscriptions.restore_bindings(store, app.state.hub)
                     delivery.recover(store, app.state.sink, app.state.hub)
                     app.state.receiver = attendance.Client()
                     observer = tasks.start(
@@ -136,7 +137,7 @@ def build(root=ROOT / ".runtime", sink=None, assets=ROOT / "web" / "dist", hub=N
 
     app = FastAPI(
         title="Cola 2" if production else "Cola 2 · 本地开发",
-        version="2.0.0-rc17" if production else "2.0.0-dev",
+        version="2.0.0-rc18" if production else "2.0.0-dev",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
